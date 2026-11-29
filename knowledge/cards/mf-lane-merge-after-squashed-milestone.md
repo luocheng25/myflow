@@ -27,6 +27,9 @@ src 与 tests 都冲突。
   变了，`mf try` 判 oracle_modified。改建 `--from M<k> --merge L@N` 的集成 lane（代码取 lane、文档 / 用例取
   收尾，可 `git merge -s ours` 后 `git checkout <收尾> -- <文档/用例>`），`ms prep --lane <int>` 不需要 mf try。
   给 lane 的提示词写明“文档留给复核”可避免。
+- 变体（mega-tp-a8w4-shared M3，2026-11-29）：多条 lane 都从同一个收尾前候选出发、改了同一批文件，逐文件取边会丢另一条的改动。
+  改为按真实起点做三方合并：`git merge-file -p <当前> <起点版本> <lane 版本>`（任务 tools/merge_lane_3way.sh），
+  合并后用“独立算一遍三方合并结果再 cmp”核对；预检冲突数时先 `rc=$?` 再打印，`echo "$(…): $?"` 永远是 0。
 
 **怎么验证**：`git log -1 --format=%P` 两个父提交分别是收尾提交与 int 头；对收尾提交的 diff 只剩 int 的增量文件。
 

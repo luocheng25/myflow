@@ -102,6 +102,7 @@ description: >-
 
 ## 语言
 推送到 pyhip 的文档和卡片（卡片会进提交信息）一律用中文；代码、标识符、命令保留原文。
+给编排者的结果回复用中文（用户 11-29）；推送到 aiter 时文档、卡片与提交信息也用中文，代码注释与 docstring 按 aiter 惯例用英文。
 
 ## 子 agent
 需要再派子 agent 时，一律用 Claude Opus 5.5、推理强度 max（runSubagent 传 `model="Claude Opus 5.5 (copilot)"`），不用默认模型。

@@ -35,12 +35,21 @@ description: >-
 - 写 / 改流水线 kernel（多 region、LDS 多 buffer、异步 DMA）按 `/opt/myflow/templates/KERNEL_SOURCE.md`：模块 docstring 写
   Tile / Schedule / K step 的 region 表 / Naming / Pipeline rules；region 写成 with 块、每条搬运行尾注明 `# DMA X(k+2)` / `# LR X(k)`；
   改了流水线，同一次提交更新 docstring 的 region 表、`in_flight` 推导和受影响的规则。
+- compute bound kernel（大 M 的 Gate/Up / Down 等）改写时逐条对照下面 11 条（用户 11-29、11-30），实现报告里逐条写明“已做 / 试过无效 / 不适用”及证据（遮盖效果以 ATT 为准）：
+  1. 8 wave，4 wave 为一组：一组 compute，另一组 memory；2. memory stage 里面不要包含任何 VALU，尽量使用 SALU；3. 将地址计算移到循环外面，尽量精简地址计算；
+  4. 可以将 compute stage 和 memory stage 切分更细，以节省寄存器；5. compute stage 中 MFMA 和 VALU 充分交织，使 MFMA 和 VALU 可以 co-issue；但 v_pk_ 指令无法 co-issue，要避免；
+  6. 适当增加 prefetch，在 LDS 和寄存器够用的前提下减少等待内存的时间；7. 适当控制 prefetch 数目，使 workgroup 发出的 VMEM in-flight 数目不要过多（一般每 CU 最好不超过 48）；
+  8. Down 每一小块的 epilogue 的 VALU 可以适当延迟，和 MFMA co-issue；9. 通过分析 ATT，观察遮盖效果；
+  10. 参考例子（流水排布以及遮盖等技巧）：https://github.com/luocheng25/aiter/blob/luocheng/moe-a8w4-roofline/aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/gemm2_8x1.py；
+  11. WG 优先用大 tile（比如 256x256），计算 / 访存比更高；如果资源（VGPR / LDS）不够，再降低 tile（用户 11-30 补充）。
+  实测补充：乒乓须持久化或 ≥2 CTA/CU（否则序言 / 收尾露出）；编译器会自动生成 v_pk_mul_f32，加 `-packed-fp32-ops` 才能避开（经验卡 gfx942-mfma-valu-coissue-pingpong）。
 - 发现规律或坑：`mf note <task> --lane <lane> --kind finding|deadend "…（证据 A7）" [--file 笔记]`；本线历史：`mf status <task> --lane <lane>`。
 - 同一操作做第二次时，写成脚本放进 `<task_dir>/tools/`，第一行 docstring 写“用途 + 用法”。
+- 语言（用户 11-29）：给编排者的最终回复、实现报告、`mf note` / `mf try --idea` 用中文；代码、标识符、命令保持原文，代码注释与 docstring 按仓库惯例。
 - 需要再派子 agent（例如只读调研）时，一律用 Claude Opus 5.5、推理强度 max（runSubagent 传 `model="Claude Opus 5.5 (copilot)"`），不用默认模型。
 
 ## 结束（达标 / 方向到顶 / 被拒绝）
 1. `mf lane set <task> <lane> --status done|abandoned|blocked --reason "结论 + 证据"`
 2. 写实现报告 `<task_dir>/notes/<lane>-report.md`（≤20 行）：做了什么 / 为什么 / 与 brief 的差异 / 新逻辑需要哪些用例覆盖 / 已知问题。
    收尾的复核据此写入口文档和卡片。
-3. 最后回复 ≤10 行：最佳尝试编号与自测加速、关键改动、停下的原因、未解决的问题。
+3. 最后回复（中文）≤10 行：最佳尝试编号与自测加速、关键改动、停下的原因、未解决的问题。

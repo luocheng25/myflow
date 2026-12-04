@@ -272,6 +272,8 @@ class MilestoneTest(MilestoneBase):
         self.assertIn("TB/s", bad)
         self.assertIn("详细数据", bad)
         self.assertEqual(ms.doc_problems(self.st(), "## 性能\n1.9 TB/s\n<!-- mf:perf -->\n<!-- /mf:perf -->\n"), [])
+        self.assertIn("渲染：第 6 行「## 5」", " ".join(ms.doc_problems(
+            self.st(), "## 性能\n1.9 TB/s\n<!-- mf:perf -->\n</details>\n<!-- /mf:perf -->\n## 5\n")))
 
     def test_bench_part_follows_what_the_script_entry_runs(self):
         src = ("import json\nimport os\n\nA = 1\nB = 2\n\n\ndef f():\n    return A\n\n\ndef test_x():\n    assert f() == 1\n"
@@ -845,6 +847,27 @@ class RelayAndProgressTest(MilestoneBase):
 class SettingsAndRenderingTest(Base):
     """User requests 11-22: configurable data locations; plain-text commit messages that link the rendered entry
     document; Markdown rendered in mf serve."""
+
+    def test_entry_blocks_keep_the_next_section_rendered_on_github(self):
+        """GitHub (cmark-gfm) keeps a raw-HTML block open until a blank line. The perf block ends with </details>: with no
+        blank line before the end marker the document's next heading showed as literal text (slim M8 README section 5)."""
+        body = "<details><summary>x</summary>\n\n| a |\n|---|\n| 1 |\n\n</details>"
+        new = render.fill_blocks("## 4\n<!-- mf:perf -->\nold\n<!-- /mf:perf -->\n## 5. 测试\n", {"perf": body})
+        self.assertIn("</details>\n\n<!-- /mf:perf -->\n## 5.", new)
+        self.assertEqual(render.fill_blocks(new, {"perf": body}), new)
+        self.assertEqual(ms.render_problems(new), [])
+        bad = ms.render_problems(new.replace("</details>\n\n", "</details>\n"))
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("第 11 行「## 5. 测试」在第 9 行 `</details>` 开始的 HTML 块里", bad[0])
+        # fenced code and comments are not HTML blocks; a blank line closes one; one report per block
+        ok = "```\n<div>\n## code\n```\n<!--\n<details>\n-->\n## h\n<div>\n\n## h2\n"
+        self.assertEqual(ms.render_problems(ok), [])
+        self.assertEqual(len(ms.render_problems("<div>\n# a\n| b |\n\n<p>\n- c\n")), 2)
+        # a table glued to a list item is the item's text; cells split at every unescaped |, code spans included
+        self.assertIn("紧接在第 1 行的列表项后", ms.render_problems("- x\n| a | b |\n|---|---|\n")[0])
+        self.assertEqual(ms.render_problems("- x\n\n| a | b |\n|---|---|\n- y\n  | a |\n  |---|\n"), [])
+        self.assertIn("表头有 3 列、分隔行有 2 列", ms.render_problems("| `a|b` | c |\n|---|---|\n")[0])
+        self.assertEqual(ms.render_problems("| `a\\|b` | c |\n|---|---|\ntext\n---\n"), [])
 
     def test_config_sets_where_task_data_lives(self):
         other = self.tmp / "elsewhere"

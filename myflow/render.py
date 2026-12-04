@@ -680,10 +680,12 @@ def perf_line(st: State, perf: dict, limit: int = 6) -> str:
 
 
 def fill_blocks(text: str, blocks: dict) -> str:
+    """The blank line before the end marker closes a raw-HTML block the body may end with (the perf block's </details>):
+    without it GitHub keeps the end marker and the document's next lines (a heading...) as literal HTML."""
     import re
     for name, body in blocks.items():
         pat = re.compile(r"(<!-- mf:%s -->)(.*?)(<!-- /mf:%s -->)" % (name, name), re.S)
-        text = pat.sub(lambda m_: f"{m_.group(1)}\n{body}\n{m_.group(3)}", text)
+        text = pat.sub(lambda m_: f"{m_.group(1)}\n{body}\n\n{m_.group(3)}", text)
     return text
 
 

@@ -101,6 +101,70 @@ def doc_core_lines(text: str) -> int:
     return len(_reader_text(text).splitlines())
 
 
+# CommonMark HTML block start condition 6 (GitHub renders with cmark-gfm): a line starting with a block-level tag opens a
+# raw-HTML block that runs to the next blank line, so Markdown right below it is shown as literal text
+_HTML_BLOCK = re.compile(
+    r"^ {0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|"
+    r"dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|"
+    r"link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|"
+    r"thead|title|tr|track|ul)(?:[ \t>]|/>|$)", re.I)
+_MD_BLOCK = re.compile(r"^ {0,3}(?:#{1,6}(?:[ \t]|$)|\||>|[-*+][ \t]|\d{1,9}[.)][ \t]|```|~~~)")
+_MD_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_MD_HEADING = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_MD_ITEM = re.compile(r"^( {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+)|^ {0,3}>")
+_MD_TABLE_RULE = re.compile(r"^ {0,3}\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")
+
+
+def _table_cells(row: str) -> int:
+    """Cells of a GFM table row: every unescaped | splits, inside code spans too; one leading / trailing | is a border."""
+    cells = re.split(r"(?<!\\)\|", row.strip())
+    return len(cells) - (cells[0] == "") - (len(cells) > 1 and cells[-1] == "")
+
+
+def render_problems(text: str) -> list:
+    """Markdown GitHub would show as literal text (one report per block):
+    - a heading / table / list / quote / fence line inside a raw-HTML block, i.e. below a <details>, </details>, <div>...
+      line with no blank line in between;
+    - a table right below a list item or quote with no blank line: its rows become the item's lazy continuation text;
+    - a table whose header and delimiter rows have different cell counts (an unescaped | inside a cell)."""
+    out, fence, comment, html, item = [], None, False, None, None
+    lines = text.splitlines()
+    for n, ln in enumerate(lines, 1):
+        if fence:
+            fence = None if ln.strip().startswith(fence) else fence
+        elif comment:
+            comment = "-->" not in ln
+        elif html:
+            if not ln.strip():
+                html = None
+            elif html[1] and _MD_BLOCK.match(ln):
+                out.append(f"第 {n} 行「{ln.strip()[:40]}」在第 {html[0]} 行 `{html[1]}` 开始的 HTML 块里，"
+                           "GitHub 会原样显示（HTML 行后空一行）")
+                html = (html[0], "")
+        elif not ln.strip() or _MD_HEADING.match(ln):
+            item = None
+        elif _MD_FENCE.match(ln):
+            fence, item = _MD_FENCE.match(ln).group(1), None
+        elif ln.lstrip().startswith("<!--"):
+            comment = "-->" not in ln.split("<!--", 1)[1]
+        elif _HTML_BLOCK.match(ln):
+            html, item = (n, ln.strip()[:30]), None
+        elif _MD_ITEM.match(ln):
+            item = (n, _MD_ITEM.match(ln).group(1))  # group 1: a list item's marker; None: a quote
+        elif n > 1 and "|" in ln and "|" in lines[n - 2] and _MD_TABLE_RULE.match(ln):
+            head = lines[n - 2]
+            inside = item and ((len(head) - len(head.lstrip(" ")) >= len(item[1])) if item[1]
+                               else head.lstrip(" ").startswith(">"))
+            if item and n - 1 > item[0] and not inside:
+                out.append(f"第 {n - 1} 行的表格紧接在第 {item[0]} 行的{'列表项' if item[1] else '引用'}后、中间没有空行，"
+                           "GitHub 不会渲染成表格（表格前空一行）")
+            elif _table_cells(head.lstrip(" >")) != _table_cells(ln):
+                out.append(f"第 {n - 1} 行的表头有 {_table_cells(head.lstrip(' >'))} 列、分隔行有 {_table_cells(ln)} 列，"
+                           "GitHub 不会渲染成表格（格内的 | 写成 \\|）")
+            item = None
+    return out
+
+
 def doc_problems(st: State, text: str) -> list:
     """What makes the entry document longer or harder to read than a design document should be: over the line budget,
     lines that say more than one thing, and process traces (they belong in commit messages and mf's report)."""
@@ -124,6 +188,7 @@ def doc_problems(st: State, text: str) -> list:
         out.append(f"性能节没有 {' / '.join(miss)}：每档写本实现与对照的 {' / '.join(want)}（含占峰值）")
     if "<!-- mf:perf -->" not in text and not re.search(r"\]\([^)]*perf[^)]*\)", core, re.I):
         out.append("没有逐 case 详细数据：保留 <!-- mf:perf --> 生成块，或链接到详细数据文件")
+    out += ["渲染：" + p for p in render_problems(text)]
     return out
 
 
@@ -1028,6 +1093,10 @@ def cmd_review(a):
         print(f"[mf] ⚠ 卡片 {n} 行 > {CARD_MAX_LINES}：卡片要一屏读完，细节放入口文档或深度参考", file=sys.stderr)
     for p in (doc_problems(st, entry_text) if entry_text else []):
         print(f"[mf] ⚠ 入口文档：{p}。按设计文档标准精简（skill myflow-review）", file=sys.stderr)
+    for f in changed:
+        if f != entry and f.lower().endswith(".md") and is_doc(f, pins) and (wt / f).is_file():
+            for p in render_problems((wt / f).read_text(encoding="utf-8", errors="replace")):
+                print(f"[mf] ⚠ {f} 渲染：{p}", file=sys.stderr)
     data.update(card=str(d / "card.md"), card_hash=file_hash(d / "card.md"))
     append_event(tdir, "ms.role", (a.summary or "")[:300], by="agent", **data)
     print(f"{a.id} 复核已记录（会话 {a.session}；改动 {len(changed)} 个文件）")

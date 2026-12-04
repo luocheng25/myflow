@@ -173,10 +173,12 @@ def doc_problems(st: State, text: str) -> list:
     lines, cap = [ln for ln in core.splitlines() if ln.strip()], doc_budget(st)
     width = int(st.task["doc"].get("max_line_chars") or DOC_MAX_LINE_CHARS)
     out = [f"{len(lines)} 行（不含 mf 生成块与空行）> 预算 {cap}"] if len(lines) > cap else []
-    seen = [len(re.sub(r"\]\([^)]*\)", "]", ln)) for ln in lines]  # a link's target is not read
+    # a link's target is not read; table rows are not prose: fitting them into the width made writers abbreviate
+    # (the slim M8 path table needed six abbreviations explained before it could be read)
+    seen = [len(re.sub(r"\]\([^)]*\)", "]", ln)) for ln in lines if not ln.lstrip().startswith("|")]
     long_ = [n for n in seen if n > width]
     if long_:
-        out.append(f"{len(long_)} 行超过 {width} 字（最长 {max(long_)}；一行只说一件事，链接地址不计）")
+        out.append(f"{len(long_)} 行超过 {width} 字（最长 {max(long_)}；一行只说一件事，链接地址与表格行不计）")
     traces = [f"{label} ×{n}" for label, pat in DOC_TRACES for n in [len(re.findall(pat, core))] if n]
     if traces:
         out.append("过程痕迹：" + "、".join(traces) + "（放提交信息或 mf 报告，设计文档只写当前设计）")

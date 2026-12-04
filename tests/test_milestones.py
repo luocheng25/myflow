@@ -989,7 +989,8 @@ class CliAndDirectionTest(Base):
             return next(d for d in guard.direction(self.st()) if d["code"] == "quality")
 
         self.assertEqual(quality()["level"], "ok", quality())  # 2 lines a reader sees; a link target is not read
-        doc.write_text(doc.read_text() + "\n\n" * 5 + "more\n" * 3 + "x" * 130 + "\nsee runs/abc/out.log and V3\n")
+        doc.write_text(doc.read_text() + "\n\n" * 5 + "more\n" * 2 + "| " + "y" * 200 + " |\n" + "x" * 130
+                       + "\nsee runs/abc/out.log and V3\n")  # a long table row is not prose
         q = quality()
         self.assertEqual(q["level"], "warn")
         for needle in ("7 行（不含 mf 生成块与空行）> 预算 5", "1 行超过 120 字（最长 130", "runs/ 日志路径 ×1", "（A7、V3） ×1"):

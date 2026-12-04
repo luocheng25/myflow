@@ -32,9 +32,8 @@ description: >-
 - 因权限 / 沙箱无法运行 mf 时：不要绕过、不要自己计时；把代码留在 worktree（或写明路径），汇报阻塞原因和需要编排者执行的命令。
 - 连续失败达到上限：`git -C <wt> reset --hard <最佳尝试的 commit>` 后换思路；同一类改法（算法 / 访存 / 计算 / launch）连续 3 次无效就换类别。
 - 不重试已被否定的想法：先看 `mf status <task>` 里已放弃的 lane 和死路记录。
-- 写 / 改流水线 kernel（多 region、LDS 多 buffer、异步 DMA）按 `/opt/myflow/templates/KERNEL_SOURCE.md`：模块 docstring 写
-  Tile / Schedule / K step 的 region 表 / Naming / Pipeline rules；region 写成 with 块、每条搬运行尾注明 `# DMA X(k+2)` / `# LR X(k)`；
-  改了流水线，同一次提交更新 docstring 的 region 表、`in_flight` 推导和受影响的规则。
+- 写 / 改 kernel 按 `/opt/myflow/templates/KERNEL_SOURCE.md`（用户 12-04）：源码只留接口契约与关键不变量，设计叙述（region 表、理由、实测）
+  写在 kernels.md；改了流水线，同一次提交更新 kernels.md 对应卡片与受影响的不变量注释。
 - compute bound kernel（大 M 的 Gate/Up / Down 等）改写时逐条对照下面 11 条（用户 11-29、11-30），实现报告里逐条写明“已做 / 试过无效 / 不适用”及证据（遮盖效果以 ATT 为准）：
   1. 8 wave，4 wave 为一组：一组 compute，另一组 memory；2. memory stage 里面不要包含任何 VALU，尽量使用 SALU；3. 将地址计算移到循环外面，尽量精简地址计算；
   4. 可以将 compute stage 和 memory stage 切分更细，以节省寄存器；5. compute stage 中 MFMA 和 VALU 充分交织，使 MFMA 和 VALU 可以 co-issue；但 v_pk_ 指令无法 co-issue，要避免；

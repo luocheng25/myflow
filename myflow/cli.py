@@ -413,6 +413,7 @@ def cmd_freeze(a):
         _set(tdir, [("base", base)], "freeze 解析基线提交", "mf")
         st = State(tdir)
         t = st.task
+    t0 = time.time()  # goalposts are read now: an `mf set` during the runs is replayed onto them (guard)
     wt = tdir / "wt" / "_baseline"
     ensure_worktree(repo, wt, base)
     reset_detached(wt, base, "fd")
@@ -455,7 +456,7 @@ def cmd_freeze(a):
         append_event(tdir, "run.end", "", by="mf", run=run_dir.name)
     med, noise = combine_runs(runs)
     append_event(tdir, "freeze", f"基线 {base[:10]}：{len(med)} cases，噪声 {render.pct(noise)}", by="mf",
-                 base=base, protect=protect, contract=contract_hash(t), goalposts=goalposts(t), baseline=med,
+                 base=base, protect=protect, contract=contract_hash(t), goalposts=goalposts(t), t0=t0, baseline=med,
                  parse=t["parse"], metric={k: t["metric"][k] for k in ("direction", "aggregate", "weights") if k in t["metric"]},
                  baseline_quick=quick, noise=noise, runs=runs, **where, repeats=a.repeats, run=str(run_dir),
                  correctness_log=c["log"])

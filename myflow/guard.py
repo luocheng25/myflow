@@ -144,8 +144,9 @@ def alerts(st, now=None) -> list:
         add("crit", "contract", "冻结后 task.json 的度量契约（命令/解析/环境/保护文件/基线）被改动，基线已失效：需重新 mf freeze")
     if st.freeze:
         expected = dict(st.freeze.get("goalposts") or {})
+        since = st.freeze.get("t0", st.freeze["t"])  # the snapshot is from the freeze's start
         for c in st.changes:
-            if c["t"] >= st.freeze["t"]:
+            if c["t"] >= since:
                 for k, v in flatten(c["key"], c["new"]).items():
                     if k in expected or any(k.startswith(e + ".") for e in expected):
                         expected[k] = v

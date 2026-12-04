@@ -228,6 +228,29 @@ class AntiCheatTest(Base):
         self.assertIn("goalpost", {a["code"] for a in guard.alerts(self.st())})
         self.assertTrue(tdir.exists())
 
+    def test_goalpost_set_during_freeze_is_not_a_direct_edit(self):
+        self.ready()
+        bench, calls = cli._bench, []
+
+        def bench_and_set(*args, **kw):  # an `mf set` while the freeze's benchmark runs
+            if not calls:
+                calls.append(1)
+                self.ok("set", "t1", "budget.max_attempts=7", "--why", "per SPEC")
+            return bench(*args, **kw)
+
+        cli._bench = bench_and_set
+        try:
+            self.ok("freeze", "t1")
+        finally:
+            cli._bench = bench
+        codes = {a["code"] for a in guard.alerts(self.st())}
+        self.assertNotIn("goalpost_edit", codes)
+        task = self.st().dir / "task.json"
+        data = json.loads(task.read_text())
+        data["budget"]["max_attempts"] = 9  # edited by hand: still reported
+        task.write_text(json.dumps(data))
+        self.assertIn("goalpost_edit", {a["code"] for a in guard.alerts(self.st())})
+
 
 class AntiStuckTest(Base):
     def test_lane_stall_is_refused(self):

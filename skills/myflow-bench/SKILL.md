@@ -13,7 +13,10 @@ description: >-
 - bench：每个 case 打印一行 `MF_METRIC case=<名字> value=<数字> [unit=us] [flops=<F>] [bytes=<B>]`；同一 case 多行取中位数。
   也可用 `parse.mode=regex`（命名组 case/value）或 `json`（`{run}/metrics.json`），见 `/opt/myflow/templates/task.example.json`。
 - 对照实现（同进程、同协议计时）：每个 case 打印 `MF_REF case=<名字> impl=<名字> value=<数字> [unit=us] [flops=] [bytes=]`，
-  只进表格不进指标；只取第一个 impl。
+  只进表格不进指标。mf 在**整次运行**里只认第一个出现的 impl 名（不是每个 case 各自的第一个）：其余 impl 的行全部丢弃，
+  没有这个 impl 的 case 对照列显示“—”。所以要进表的对照，每个 case 都第一个打印、全程同名；多个对照时其余的只留在日志里。
+- 对比数据的来源写进 SPEC（用户 12-03，见 kernel-opt 第 14 条）：基线必须写明是哪份冻结代码；额外对照可选，写明实现、版本或提交、
+  调用方式，以及它是否就是进 mf 表的那个 MF_REF impl。
 - 吞吐（用户 11-22：性能数据含对照一律带 TFLOPS 与带宽）：F = 每次调用的运算量（GEMM 计 2·M·N·K），
   B = 每次调用最少必须搬运的字节（用到的权重 / 输入各读一次、输出写一次，按各实现自己的数据格式算）。
   mf 据此在 STATUS.md 逐 case、REPORT.md、入口文档生成块和 try / 复核输出里给出每个实现的 TB/s、TFLOPS；
@@ -34,6 +37,8 @@ description: >-
   每次 `mf try` 都先跑，整套控制在 1–2 分钟内。
 - `commands.verify_extra` = **其他覆盖测试**：边界 shape（非对齐、最小、最大、交界两侧）、报错、graph 等前两类覆盖不了的；
   prep 与收尾时在干净 worktree 跑。前两类能覆盖的不再加。
+- **用 shape 做覆盖**（用户 12-03）：三类用例都优先靠选不同的 shape 走到不同路径；shape 能覆盖的路径不写专门用例
+  （不打桩、不建模拟模块、不为单个分支写专门的 job），只在参数表里加 shape。整个测试文件（三类合计）超过约 1000 行，一般就是过度设计。
 - 三类测试放同一个文件（注释分区）：基本功能标 `@pytest.mark.basic`，`correctness` 用 `-m basic`、`verify_extra` 用 `-m "not basic"`；
   bench 写成该文件的 `__main__` 脚本入口（`commands.bench` = `python <文件>`，函数名不以 `test` 开头，pytest 不收集），
   性能测试区域放在最后一个 test / fixture 之后（mf 据此把它及其用到的顶层定义算作 bench，其余算用例）；

@@ -53,6 +53,10 @@ description: >-
     - **性能测试**：bench 的 case 集（`commands.bench`），每个分档至少一个 case，主规模维度按 2 的幂细扫（如 batch 1、2、4…32768，用户 11-23：性能数据是最重要的交付物）；
     - **其他覆盖测试**：只测前两类覆盖不了的（边界与交界、报错、逐位格式、graph、编译缓存……），每条写明前两类为什么覆盖不了；
       能覆盖的不再加，除非特殊说明（写明原因）。放进 `commands.verify_extra`（prep 与收尾时在干净 worktree 跑）；
+    - **用 shape 做覆盖**（用户 12-03）：三类用例都优先靠选不同的 shape（形状、M、配置）走到不同代码路径；
+      shape 能覆盖到的路径，就不为它写专门的用例（不为单个分支写打桩、模拟模块、专门的 job 或开关组合），
+      只在已有用例的参数表里加 / 换一个 shape；专门用例只留给 shape 覆盖不了的（报错、逐位格式、graph、跨调用状态……）。
+      整个测试文件（三类合计）超过约 1000 行，一般就是过度设计：先合并成按 shape 参数化的少数几个用例；
     - **只用一个测试文件**（用户 11-23）：基本功能、其他覆盖与性能测试三类都放进同一个文件（SPEC 里定名），用注释分区（区内按算子或路径分小节）；
       基本功能用例标 `@pytest.mark.basic`（marker 注册在仓库的 pytest 配置里），`commands.correctness` = `pytest <文件> -m basic`，
       `commands.verify_extra` = `pytest <文件> -m "not basic"`；性能测试是该文件的脚本入口（`__main__`，打印 MF_METRIC，
@@ -63,9 +67,16 @@ description: >-
       违反原则时才问用户：放宽容差、删掉仍需要的覆盖、加与已有用例重复的用例。
     派实现者和复核时，把这条原样写进 prompt。
 14. 入口文档 = 给 tech lead 的设计文档（用户 11-22；标准见 skill `myflow-review`）：10 分钟读完，能回答做什么、整体怎么做、
-    为什么这样做、做到什么程度、风险与下一步；只写当前设计，过程写进提交信息。第 4 节写明基线与对照的来源：
+    为什么这样做、做到什么程度、风险与下一步；只写当前设计，过程写进提交信息。第 2 节“总体设计”写成路径表 + kernel 表
+    （用户 12-03：共几条路径、每条路径依次调用哪些 kernel，再逐个解释 kernel 做什么、任务划分、特点与解决什么问题；写法见 skill `myflow-review`）。第 4 节写明基线与对照的来源：
     冻结基线由 mf 生成块给出；性能对照写实现、版本或提交、调用方式、各档实际选中的 kernel、是否同进程同协议；
-    精度参考写参考实现与容差。spec 阶段就把对照来源写进 SPEC。核心 kernel 的 Gluon 风格分阶段函数（放置、预取、barrier、wave 分工与算什么）、完整任务划分与逐拍流水线（指令级）写在同目录 `kernels.md`；流水线 kernel 的源码写法（docstring、命名、region、不变量）见 `/opt/myflow/templates/KERNEL_SOURCE.md`。
+    精度参考写参考实现与容差。spec 阶段就把对照来源写进 SPEC。kernel 的逻辑设计写在同目录 `kernels.md`（用户 12-04 修订）：自上而下讲清“怎么做、为什么这样做”，每个 kernel 一张卡片（定位 → 输入 / 输出 → 任务划分 → 数据放置 → 流水线 → 要点）；流水线写全，每个关键数字写约束、理由和实测例子（含试过不行的），流水线 kernel 配阶段时间线图；不写能一一对应到代码的细节。写法见 skill `myflow-review`。kernels.md 新写或大改后要过“听讲测试”（问题集模板 `/opt/myflow/templates/TEACHBACK.md`，≥80% 能答、0 答不了）。流水线 kernel 的源码写法（docstring、命名、region、不变量）见 `/opt/myflow/templates/KERNEL_SOURCE.md`。
+    **对比数据的来源**（用户 12-03）：每个新任务在 SPEC 里写明，并在需求确认时一起问用户：
+    - **基线**（必须）：冻结的是哪份代码（分支 / 提交 / tag）、bench 怎么调用它；mf 表里的“基线”列就是它；
+    - **额外对照**（可选）：哪个实现、哪个版本或提交、怎么调用（同进程同协议，还是别处的数字）、为什么要比它；
+      mf 表里的“对照”列只显示**整次 bench 里第一个出现的 MF_REF impl**，其余 MF_REF 不进表。所以要进表的对照必须在每个 case
+      第一个打印、全程同一个 impl 名；需要多个对照时，SPEC 写明哪个进 mf 表、其余怎么汇报。
+    - 汇报、文档和卡片里提到“对照”时写出实现名（例如“对照 = mega_tp_m7，旧 TP 层”），不要只写“对照”。
 15. 子 agent 模型（用户 11-22）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用
     Claude Opus 5.5、推理强度 max：runSubagent 传 `model="Claude Opus 5.5 (copilot)"`（实测即 max）；其他运行时选同一模型与 max。
     不要用默认模型；子 agent 再派子 agent 时同样如此，派发时把这条写进 prompt。
@@ -75,7 +86,7 @@ description: >-
 ## 流程
 | 阶段 | 做什么 | 命令 / 产出 |
 |---|---|---|
-| 1 spec | 读需求和代码；写 `SPEC.md`，重点写第 7 节“我的理解与假设”、第 8 节“待你回答的问题”，并写明性能对照与精度参考的来源、推送目标（URL + 分支）；用 `mf set` 填 commands（`correctness` = 基本功能测试，`verify_extra` = 其他覆盖测试，见第 13 条）/ parse / scope / metric / perf（器件峰值 `perf.peak_tbps`、`perf.peak_tflops`；bench 写法含 flops / bytes / MF_REF，见 skill `myflow-bench`）以及 `doc.entry`、`doc.paths`、`tests.paths`、`git.url`、`git.branch`（先设好再问：批准需求即同时批准推送目标，之后不再单独问） | `mf new <id> --repo R --goal G --target X [--from /opt/myflow/templates/task.example.json]` → `mf brief --ask`（mf 会附上推送目标）→ 等用户 → `mf decide --gate spec` |
+| 1 spec | 读需求和代码；写 `SPEC.md`，重点写第 7 节“我的理解与假设”、第 8 节“待你回答的问题”，并写明对比数据的来源（基线必须、额外对照可选，见第 14 条）与精度参考的来源、推送目标（URL + 分支）；用 `mf set` 填 commands（`correctness` = 基本功能测试，`verify_extra` = 其他覆盖测试，见第 13 条）/ parse / scope / metric / perf（器件峰值 `perf.peak_tbps`、`perf.peak_tflops`；bench 写法含 flops / bytes / MF_REF，见 skill `myflow-bench`）以及 `doc.entry`、`doc.paths`、`tests.paths`、`git.url`、`git.branch`（先设好再问：批准需求即同时批准推送目标，之后不再单独问） | `mf new <id> --repo R --goal G --target X [--from /opt/myflow/templates/task.example.json]` → `mf brief --ask`（mf 会附上推送目标）→ 等用户 → `mf decide --gate spec` |
 | 2 freeze | 冻结基线（正确性必须先在基线通过）。**新算子**基线上还没有它：先做 bootstrap M0（见下），再以 M0 冻结 | `mf freeze <id>` |
 | 3 survey（只在新的算子类别 / 没有可用经验时） | 先查经验卡（`mf kb search <词>`；索引是 `mf config` 所示 kb 目录下的 INDEX.md）；再按 `survey.repos` 每个 repo 派一个只读 explore 子 agent 找同类实现 | `survey.md`（≤1 页表：来源·技术·适用性·预计收益·证据）→ `mf note <id> --kind survey --file survey.md` |
 | 4 plan | 估上限（roofline / Amdahl）；按“收益×把握÷成本”排序；**本轮的里程碑计划卡**；选互不冲突（改不同文件）的 lane | `mf ms plan <id> M<k> --title … --type perf --expect 1.10 --basis "…" --ceiling X --goal G1 --hours 8`（再计划下一个，作为“下一步”）；`mf lane new <id> L1 --direction "…"`；`mf ms plan … --ask`（与承诺一致时 mf 只通知，否则等用户） |

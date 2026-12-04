@@ -1,11 +1,11 @@
 ---
 name: moe-down-token-atomic-bf16-gfx942
 kind: dead-end
-summary: gfx942 上把 MoE prefill Down 的“写路由行 + 按 token 归约”改成收尾直接按 token 原子累加更慢：bf16 原子只有每 lane 4 B 的 pk_add，指令 ×4，正确版慢 32–66%、理想整行版仍慢 9–23%，且结果不再确定
-applies: gfx942 MI308X, FlyDSL, MoE 两阶段 prefill Down 的 TP 版（C 写 bf16 路由行、X 归约后 RS），A8W4（fp8 激活 × mxfp4 权重），bf16 输出
+summary: TP 版 MoE prefill Down（归约与 C 重叠）改成收尾按 token 原子累加更慢：bf16 原子每 lane 仅 4 B、指令 ×4，慢 9–66% 且结果不确定；单卡链里归约是独立 kernel、输出留 MALL 时相反
+applies: gfx942 MI308X, FlyDSL, MoE 两阶段 prefill Down 的 TP 版（C 写 bf16 路由行、X 归约后 RS），A8W4（fp8 激活 × mxfp4 权重），bf16 输出；不适用于单卡链（route_sum 独立 kernel）
 confidence: medium
-evidence: task mega-tp-a8w4-shared lane L12（notes/L12-report.md，kernel 配对 run 20261130-045222-L12-run-aa6e，精度仿真 run 20261130-045932-L12-run-fd4d，代码 notes/L12-atom.diff）
-source: mega-tp-a8w4-shared（DeepSeek-V4.1 H5120 TP4，DP 与 AR 两种布局），2026-11-30
+evidence: task mega-tp-a8w4-shared lane L12（notes/L12-report.md，kernel 配对 run 20261130-045222-L12-run-aa6e，精度仿真 run 20261130-045932-L12-run-fd4d，代码 notes/L12-atom.diff）；对照 task moe-a8w4-glue M30（单卡 H<5120 原子收尾，V2 同卡 ABBA 整链 1.070×）
+source: mega-tp-a8w4-shared（DeepSeek-V4.1 H5120 TP4，DP 与 AR 两种布局），2026-11-30；适用边界 2026-12-01 补
 ---
 **场景**：TP 版 Down（C/X/Y 三类 WG，见 tp-comm-hidden-in-down-wg-specialization）里 C 把每个路由
 行写成 bf16，X 再按 token 读 topk 行求和后 RS。想省掉路由行和 X 的求和：C 收尾直接原子加到
@@ -23,6 +23,9 @@ out[token]，X 只拷贝一行。
   不同；f32 原子误差更小、几乎可复现，但原子指令再 ×2（未计时）。
 - 解决：保留路由行 + X 槽序 f32 求和（确定、各卡一致）；要减 Down 收尾改走
   moe-down-epilogue-rta-rowscale-to-reducer。
+- 适用边界（12-01）：单卡 prefill 链里 route_sum 是独立 kernel、routes 出 MALL 时，同样的 bf16x2
+  原子收尾整链快 5–10%（moe-a8w4-glue M30）——省的是 routes 的 HBM 写读和一次 launch；TP 版的 X
+  求和本来与 C 重叠，原子只增不省（原因 3）。先看被省掉的归约在不在关键路径上，再决定试不试。
 - 若再试的实现坑：首版 VGPR 262>256 掉到 1 wave/SIMD、慢 2×，因 LICM 把各行组的 bpermute 地址和
   64 位地址提出循环；bpermute 地址加 `block << 8`（硬件只用 bits 7:2）挡住提升，原子用 saddr +
   `arith.extui`（typed Int64 是符号扩展，出不了 saddr）。

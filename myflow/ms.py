@@ -97,8 +97,9 @@ def _reader_text(text: str) -> str:
 
 
 def doc_core_lines(text: str) -> int:
-    """Lines of an entry document that people have to read, without mf's generated blocks."""
-    return len(_reader_text(text).splitlines())
+    """Lines of an entry document that people have to read: without mf's generated blocks and blank lines (blank lines
+    are free, so the budget never pushes writers to drop the ones GitHub's rendering needs)."""
+    return sum(1 for ln in _reader_text(text).splitlines() if ln.strip())
 
 
 # CommonMark HTML block start condition 6 (GitHub renders with cmark-gfm): a line starting with a block-level tag opens a
@@ -169,9 +170,9 @@ def doc_problems(st: State, text: str) -> list:
     """What makes the entry document longer or harder to read than a design document should be: over the line budget,
     lines that say more than one thing, and process traces (they belong in commit messages and mf's report)."""
     core = _reader_text(text)
-    lines, cap = core.splitlines(), doc_budget(st)
+    lines, cap = [ln for ln in core.splitlines() if ln.strip()], doc_budget(st)
     width = int(st.task["doc"].get("max_line_chars") or DOC_MAX_LINE_CHARS)
-    out = [f"{len(lines)} 行（不含 mf 生成块）> 预算 {cap}"] if len(lines) > cap else []
+    out = [f"{len(lines)} 行（不含 mf 生成块与空行）> 预算 {cap}"] if len(lines) > cap else []
     seen = [len(re.sub(r"\]\([^)]*\)", "]", ln)) for ln in lines]  # a link's target is not read
     long_ = [n for n in seen if n > width]
     if long_:
@@ -702,7 +703,7 @@ def role_prompts(st: State, m: dict) -> str:
     wt, pins = prep["wt"], prep["pins"]
     d = ms_dir(st, mid)
     entry = st.task["doc"].get("entry")
-    entry_p = (f"{wt}/{entry}（给 tech lead 的设计文档，标准见 skill myflow-review：不含 mf 生成块 ≤{doc_budget(st)} 行）"
+    entry_p = (f"{wt}/{entry}（给 tech lead 的设计文档，标准见 skill myflow-review：不含 mf 生成块与空行 ≤{doc_budget(st)} 行）"
                if entry else "（未设置 doc.entry：只写卡片）")
     split = pins.get("bench_split") or []
     tp = (", ".join(pins["tests"]) + "（且在 scope.protect 内、不是 bench"

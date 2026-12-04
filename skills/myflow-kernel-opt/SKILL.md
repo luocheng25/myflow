@@ -65,8 +65,8 @@ description: >-
     派实现者和复核时，把这条原样写进 prompt。
 14. 入口文档 = 给 tech lead 的设计文档（用户 11-22；标准与写法见 skill `myflow-review`）：10 分钟读完，能回答做什么、整体怎么做、为什么这样做、
     做到什么程度、风险与下一步；只写当前设计，过程写进提交信息。第 2 节按分解的维度写、先骨架后清单（步骤图 → 分档与核心手段 → 变体 → 分层 → 查阅表，用户 12-04）；第 4 节写明基线、性能对照（实现、版本或提交、
-    调用方式、各档实际选中的 kernel、是否同进程同协议）与精度参考（参考实现与容差）的来源。kernel 的逻辑设计写在同目录 `kernels.md`（用户 12-04：讲清怎么做、
-    为什么，流水线写全并附约束与实测依据；新写或大改后过听讲测试；模板 `/opt/myflow/templates/KERNELS.md`、`TEACHBACK.md`）；流水线 kernel 的源码写法见 `/opt/myflow/templates/KERNEL_SOURCE.md`。
+    调用方式、各档实际选中的 kernel、是否同进程同协议）与精度参考（参考实现与容差）的来源。kernel 的逻辑设计写在同目录 `kernels.md`（用户 12-04：从前往后、分两层——展开层讲主线，
+    理由与实测折叠在每节末尾；新写、大改或删减后过听讲测试；模板 `/opt/myflow/templates/KERNELS.md`、`TEACHBACK.md`）；流水线 kernel 的源码写法见 `/opt/myflow/templates/KERNEL_SOURCE.md`。
     **对比数据的来源**（用户 12-03）：每个新任务在 SPEC 第 3 节写明基线（必须：哪份代码、bench 怎么调用）与额外对照（可选：实现、版本、调用方式、为什么比它），需求确认时一起问；
     mf 表“对照”列只取整次 bench 第一个出现的 MF_REF impl（写法见 skill `myflow-bench`）。汇报、文档、卡片提到对照时写出实现名（如“对照 = mega_tp_m7，旧 TP 层”）。
 15. 子 agent 模型（用户 11-22）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用

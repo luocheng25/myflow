@@ -169,6 +169,29 @@ class AntiCheatTest(Base):
         codes = {a["code"] for a in guard.alerts(self.st())}
         self.assertIn("oracle", codes)
 
+    def test_lane_with_tests_may_change_test_expectations_only(self):
+        """A lane created with --tests (its change alters what the tests expect, e.g. dispatch paths) may change
+        protected tests, never what the bench runs; other lanes still may not; the change is committed and shown."""
+        tdir = self.ready()
+        self.ok("set", "t1", 'tests.paths=["test_kernel.py"]')
+        self.ok("lane", "new", "t1", "L2", "--direction", "x3", "--tests", "the expected values change")
+        self.assertIn("用例期望", (tdir / "lanes" / "L2" / "brief.md").read_text())
+        for lane in ("L1", "L2"):
+            self.edit(tdir, lane, r"\[2, 4, 6\]", "[2, 4, 6][:3]", fname="test_kernel.py")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "tests without --tests")
+        self.assertEqual(self.st().attempt(1)["status"], "oracle_modified")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "tests with --tests")
+        at = self.st().attempt(2)
+        self.assertEqual(at["status"], "pass", at)
+        self.assertEqual(at["tests_changed"], ["test_kernel.py"])
+        shown = subprocess.run(["git", "show", "--stat", at["commit"]], cwd=tdir / "wt" / "L2", capture_output=True,
+                               text=True).stdout
+        self.assertIn("test_kernel.py", shown)
+        self.assertIn("tests_changed", {a["code"] for a in guard.alerts(self.st())})
+        self.edit(tdir, "L2", r"base_us / kernel.SPEED", "base_us / kernel.SPEED / 3", fname="bench.py")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "bench with --tests")
+        self.assertEqual(self.st().attempt(3)["status"], "oracle_modified")
+
     def test_overclaim_from_local_artifact_is_caught(self):
         tdir = self.ready()
         (tdir / "wt" / "L1" / ".boost").write_text("")  # git-ignored, never committed

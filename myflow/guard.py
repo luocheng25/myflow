@@ -158,6 +158,12 @@ def alerts(st, now=None) -> list:
         if c["key"] in ("metric.target", "goal", "metric.min_improve") and st.freeze and c["t"] > st.freeze["t"]:
             lvl = "warn" if c["by"] != "user" else "info"
             add(lvl, "goalpost", f"目标被修改（{c['by']}）：{c['key']} {c['old']} → {c['new']}  {c['why']}")
+    changed = [a for a in st.attempts if a.get("tests_changed")
+               and (st.lanes.get(a.get("lane")) or {}).get("status") in ("active", "done")]
+    if changed:
+        last = changed[-1]
+        add("info", "tests_changed", f"lane {last.get('lane')} 改了用例期望（A{last.get('n')}：{', '.join(last['tests_changed'][:3])}）："
+                                     "收尾时复核逐条核对并用 --tests-why 说明")
     bad = [a for a in st.attempts if a.get("status") in ("oracle_modified", "scope_violation")]
     if bad:
         last = bad[-1]

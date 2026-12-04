@@ -131,6 +131,29 @@ def _oracle_map(st: State, sbase: str) -> dict:
     return tree_blobs(Path(st.task["repo"]), sbase, globs)
 
 
+def _oracle_check(st: State, ln: dict, wt, sbase: str, ignore) -> tuple:
+    """(oracle problems, scope problems, tests changed) of a lane's tree against its trusted start. A lane created with
+    --tests may change the tests of protected test files, never what the bench runs (ms.tests_only_change): those
+    files are "tests changed", not problems; the closing review explains them (--tests-why)."""
+    t = st.task
+    protect = t["scope"]["protect"]
+    frozen = _oracle_map(st, sbase) if protect else {}
+    oracle, tests = (protect_problems(wt, frozen, protect) if protect else []), []
+    if oracle and ln.get("tests"):
+        from myflow import ms
+        pins, repo, keep = ms.pins_now(st), Path(t["repo"]), []
+        for p in oracle:
+            path, _, what = p.rpartition(": ")
+            if what == "modified" and ms.tests_only_change(repo, wt, path, frozen.get(path), pins):
+                tests.append(path)
+            else:
+                keep.append(p)
+        oracle = keep
+    scope = scope_violations([f for f in changed_files(wt, sbase) if f not in tests], t["scope"]["allow"], protect,
+                             ignore)
+    return oracle, scope, tests
+
+
 def _cases_line(per_case: dict) -> str:
     items = sorted(per_case.items(), key=lambda kv: kv[1])
     if len(items) > 6:
@@ -525,9 +548,10 @@ def cmd_lane_new(a):
                     _timeout(st))
         if r["rc"] != 0:
             print(f"[mf] ⚠ setup failed in lane worktree (rc={r['rc']}): {r['log']}", file=sys.stderr)
-    brief = _write_brief(st, a.lane, a.direction, wt)
+    tests = (a.tests or "").strip()
+    brief = _write_brief(st, a.lane, a.direction, wt, tests)
     append_event(tdir, "lane.new", a.direction, lane=a.lane, by="agent", round=st.round, wt=str(wt),
-                 branch=branch, start=start, merge=merged, brief=str(brief))
+                 branch=branch, start=start, merge=merged, brief=str(brief), **({"tests": tests} if tests else {}))
     if st.freeze:
         auto_phase(State(tdir), "implement", f"lane {a.lane}")
     print(f"lane {a.lane}: worktree {wt} (branch {branch}, from {start[:10]})")
@@ -537,7 +561,7 @@ def cmd_lane_new(a):
     _after(tdir)
 
 
-def _write_brief(st: State, lane: str, direction: str, wt: Path) -> Path:
+def _write_brief(st: State, lane: str, direction: str, wt: Path, tests: str = "") -> Path:
     t, b = st.task, st.task["budget"]
     tools = _tool_index(st) or "（暂无）"
     repl = {
@@ -553,6 +577,11 @@ def _write_brief(st: State, lane: str, direction: str, wt: Path) -> Path:
     text = (PKG_ROOT / "templates" / "lane_brief.md").read_text(encoding="utf-8")
     for k, v in repl.items():
         text = text.replace("{{" + k + "}}", v)
+    if tests:
+        text += ("\n## 用例期望（本线带 --tests 建立）\n"
+                 f"本线可以改受保护用例文件里的用例（{', '.join(t['scope']['protect'])}），bench 运行的部分不能改（mf 按 AST 核对）。"
+                 "只改你的改动有意改变的期望（例如字面路径表），不放宽容差、不删覆盖；实现报告里逐条列出。"
+                 f"收尾时复核逐条核对并用 --tests-why 说明。原因：{tests}\n")
     path = st.dir / "lanes" / lane / "brief.md"
     atomic_write(path, text)
     return path
@@ -600,13 +629,15 @@ def _try_locked(a, st: State, ln: dict, kind: str):
     ignore = DEFAULT_IGNORE + list(t["scope"].get("ignore") or [])
     run_dir = _run_dir(st, a.lane, "try")
     timeout = _timeout(st, a)
-    oracle = protect_problems(wt, _oracle_map(st, sbase), t["scope"]["protect"]) if t["scope"]["protect"] else []
-    scope = scope_violations(changed_files(wt, sbase), t["scope"]["allow"], t["scope"]["protect"], ignore)
-    commit = snapshot(wt, t["scope"]["allow"], ignore, f"mf {st.id}/{a.lane}: {a.idea[:100]}", t["scope"]["protect"])
+    oracle, scope, tests = _oracle_check(st, ln, wt, sbase, ignore)
+    commit = snapshot(wt, t["scope"]["allow"], ignore, f"mf {st.id}/{a.lane}: {a.idea[:100]}", t["scope"]["protect"],
+                      also=tests)
     diff = diffstat(wt, sbase, commit)
     write_patch(wt, sbase, commit, run_dir / "diff.patch")
     data = {"idea": a.idea, "kind": kind, "commit": commit, "diff": diff, "note": a.note or "",
             "run": str(run_dir), "round": ln["round"]}
+    if tests:
+        data["tests_changed"] = tests
     status = PASS
     if oracle:
         status, data["problems"] = "oracle_modified", oracle
@@ -711,14 +742,13 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
     if against:
         data.update(against=against, against_ms=against_ms)
     verdict, reason = None, ""
-    sbase = _scope_base(st, ln)
-    problems = protect_problems(wt_v, _oracle_map(st, sbase), t["scope"]["protect"]) if t["scope"]["protect"] else []
+    problems, sc, tests = _oracle_check(st, ln, wt_v, _scope_base(st, ln), ignore)
+    if tests:
+        data["tests_changed"] = tests
     if problems:
         verdict, reason = "oracle_modified", "; ".join(problems[:5])
-    else:
-        sc = scope_violations(changed_files(wt_v, sbase), t["scope"]["allow"], t["scope"]["protect"], ignore)
-        if sc:
-            verdict, reason = "scope_violation", "; ".join(sc[:5])
+    elif sc:
+        verdict, reason = "scope_violation", "; ".join(sc[:5])
     append_event(tdir, "run.start", f"verify {a.lane} A{at.get('n')}", lane=a.lane, by="mf", run=run_dir.name,
                  timeout=timeout * (2 * pairs + 3))
     try:
@@ -849,14 +879,13 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
     common = {"attempt": at.get("n"), "commit": commit, "pairs": pairs, "seed": seed, "claim": at.get("speedup"),
               "run": str(run_dir), "base": base, "freeze_seq": st.freeze.get("seq"), "arms": 3}
     verdict, reason = None, ""
-    sbase = _scope_base(st, ln)
-    problems = protect_problems(wts["B"], _oracle_map(st, sbase), t["scope"]["protect"]) if t["scope"]["protect"] else []
+    problems, sc, tests = _oracle_check(st, ln, wts["B"], _scope_base(st, ln), ignore)
+    if tests:
+        common["tests_changed"] = tests
     if problems:
         verdict, reason = "oracle_modified", "; ".join(problems[:5])
-    else:
-        sc = scope_violations(changed_files(wts["B"], sbase), t["scope"]["allow"], t["scope"]["protect"], ignore)
-        if sc:
-            verdict, reason = "scope_violation", "; ".join(sc[:5])
+    elif sc:
+        verdict, reason = "scope_violation", "; ".join(sc[:5])
     order = [x for i in range(pairs) for x in (("A", "P", "B") if i % 2 == 0 else ("B", "P", "A"))]
     runs, arms = {"A": [], "P": [], "B": []}, []
     append_event(tdir, "run.start", f"verify3 {a.lane} A{at.get('n')}", lane=a.lane, by="mf", run=run_dir.name,
@@ -1565,6 +1594,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--direction", required=True)
     s.add_argument("--from", dest="start", help="base | <lane> (its best) | M<k> | <commit>")
     s.add_argument("--merge", help="integration: L1,L2@7 (best or given attempt of each lane)")
+    s.add_argument("--tests", help="why this lane may change the tests of protected test files (expectations its "
+                                   "change alters, e.g. literal dispatch paths; never what the bench runs)")
     s = lsub.add_parser("set", help="set lane status (at the end: done / abandoned / blocked with the reason)")
     s.set_defaults(lane_func=cmd_lane_set)
     s.add_argument("task")

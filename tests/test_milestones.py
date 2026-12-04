@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import subprocess
 import time
@@ -287,6 +288,19 @@ class MilestoneTest(MilestoneBase):
         self.assertNotEqual(ms.bench_part(src.replace("import os\n", "import os\nos.environ['X'] = '1'\n")), p)
         self.assertIsNone(ms.bench_part(src.replace("if __name__ == '__main__':\n    print(json.dumps(g()))\n", "")))
         self.assertIsNone(ms.bench_part(src + "\n\ndef test_late():\n    pass\n"))  # the bench region must come last
+
+    def test_bench_part_ignores_comprehension_variables(self):
+        """A test-only table built with comprehensions is not pulled into the bench by loop variables whose names the
+        bench reuses as locals (the TP test's PATHS: `for s, m, p, q in BASIC` vs the bench's `s = SHAPES[...]`)."""
+        src = ('ROWS = "a 1"\nTABLE = [line.split() for line in ROWS.splitlines()]\nOF = {s: m for s, m in TABLE}\n'
+               "\n\ndef test_x():\n    assert OF['a'] == '1'\n\n\ndef bench():\n    s, m, line = 1, 2, 3\n"
+               "    return s + m + line\n\n\nif __name__ == '__main__':\n    bench()\n")
+        p = ms.bench_part(src)
+        self.assertNotIn("ROWS", p)
+        self.assertEqual(ms.bench_part(src.replace("a 1", "a 2").replace("'1'", "'2'")), p)
+        self.assertEqual(ms._top_names(ast.parse("X = [s for s in Y]").body[0]), {"X"})
+        self.assertEqual(ms._top_names(ast.parse("X = [(z := s) for s in Y]").body[0]), {"X", "z"})
+        self.assertEqual(ms._top_names(ast.parse("F = lambda q: q").body[0]), {"F"})
 
     def test_review_edits_the_tests_of_a_file_that_also_holds_the_bench(self):
         """User request 11-23: one test file per operator, its performance test being the file's script entry (the

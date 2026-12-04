@@ -476,7 +476,8 @@ class State:
             self.lanes[lane] = {"name": lane, "direction": ev.get("title", ""), "hyp": d.get("hyp"),
                                 "status": "active", "reason": "", "t_new": ev["t"], "t_last": ev["t"],
                                 "round": d.get("round", self.round), "wt": d.get("wt"), "branch": d.get("branch"),
-                                "start": d.get("start"), "attempts": [], "merge": d.get("merge")}
+                                "start": d.get("start"), "attempts": [], "merge": d.get("merge"),
+                                "tests": d.get("tests")}
         elif k == "lane.set" and lane in self.lanes:
             self.lanes[lane].update(status=d.get("status", "active"), reason=ev.get("title", ""))
         elif k == "attempt":

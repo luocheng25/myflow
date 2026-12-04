@@ -215,19 +215,29 @@ def non_runtime(pins: dict):
     return lambda p: is_doc(p, pins) or is_test(p, pins)
 
 
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+
+
 def _top_names(node) -> set:
-    """Names a top-level statement binds (imports, assignments, def / class), not looking into function bodies."""
-    out, todo = set(), [node]
+    """Names a top-level statement binds (imports, assignments, def / class), not looking into function bodies or
+    lambdas, and without the loop variables of comprehensions (their own scope; a `:=` in one still binds here)."""
+    out, todo = set(), [(node, False)]
     while todo:
-        n = todo.pop()
+        n, inner = todo.pop()
         if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             out.add(n.name)
             continue
+        if isinstance(n, ast.Lambda):
+            continue
         if isinstance(n, (ast.Import, ast.ImportFrom)):
             out |= {(x.asname or x.name).split(".")[0] for x in n.names}
-        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+        elif isinstance(n, ast.NamedExpr):
+            out.add(n.target.id)
+            todo.append((n.value, inner))
+            continue
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and not inner:
             out.add(n.id)
-        todo.extend(ast.iter_child_nodes(n))
+        todo.extend((c, inner or isinstance(n, _COMPREHENSIONS)) for c in ast.iter_child_nodes(n))
     return out
 
 
@@ -286,6 +296,23 @@ def _bench_fp(repo, blobs: dict, path: str) -> str:
     blob = blobs.get(path)
     part = bench_part(git(["cat-file", "blob", blob], repo)) if blob and path.endswith(".py") else None
     return sha16(part) if part is not None else f"whole:{blob}"
+
+
+def tests_only_change(repo, wt, path: str, blob, pins: dict) -> bool:
+    """A change to protected test file `path` (frozen as `blob`) in worktree `wt` that leaves what the bench runs as it
+    was (lanes created with --tests): the file is under tests.paths and the bench command does not run it, or it also
+    holds the bench and its bench part (bench_part) is the same."""
+    if not blob or not (match(path, pins["tests"]) and match(path, pins["protect"])):
+        return False
+    if not _bench_ref(path, pins):
+        return True
+    if not path.endswith(".py"):
+        return False
+    try:
+        new = bench_part((Path(wt) / path).read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        return False
+    return new is not None and new == bench_part(git(["cat-file", "blob", blob], repo))
 
 
 def bench_split(repo, treeish: str, pins: dict) -> list:

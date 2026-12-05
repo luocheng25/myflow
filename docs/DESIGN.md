@@ -56,6 +56,7 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 | 本地未提交产物、旧 .pyc 造成虚高 | 复核在干净 worktree；每次运行前清 `__pycache__`、`PYTHONDONTWRITEBYTECODE=1` | verify / runner |
 | 换卡、换时段、挑好数 | 复核：同一张卡上冻结基线与候选交错 ABBA，取配对比值中位数；全部原始数据保留；同一尝试被复核 ≥3 次 → warn | verify / guard |
 | 噪声当收益 | 判定阈值 = max(min_improve, 2×噪声)；逐 case 回退单列 | verify |
+| 被干扰的窗口把回退藏进噪声 | 噪声超过 `verify.max_noise`（默认 3%）的复核判 `noisy`（无效）：不作验收依据、不计挑结果，机器安静后重测（读取时也检查，旧记录同样适用） | verify / ms prep |
 | 基线被换掉 | 加速比分母永远是冻结基线（GEAK 的反作弊不变量） | freeze |
 | 中途换测量工具/命令 | 度量契约哈希；改了即 crit，必须重新冻结 | guard |
 | 别人在用这张卡 | 空闲门禁（前后各一次；遥测未知不算空闲）；可加 `commands.gate`（如 PTL/时钟） | runner |

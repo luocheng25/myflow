@@ -31,6 +31,14 @@ PROGRESS_NOTES = ("finding", "survey", "plan", "summary", "deadend", "lesson")
 PASS = "pass"
 VALID_VERDICTS = ("improved", "no_gain", "regression")
 
+
+def verify_valid(v: dict, task: dict) -> bool:
+    """A verify is a measurement only when it reached a verdict in a quiet window: noise over verify.max_noise means
+    other jobs disturbed it (its 2×noise band then hides any regression), so it counts as no result and re-running
+    it is not shopping. Checked on read too, so verifies recorded before the limit existed obey it."""
+    return (v.get("verdict") in VALID_VERDICTS and bool(v.get("speedup"))
+            and (v.get("noise") or 0.0) <= float(task.get("verify", {}).get("max_noise", 0.03)))
+
 DEFAULTS = {
     "id": "",
     "title": "",
@@ -64,7 +72,7 @@ DEFAULTS = {
         "timeout_s": 1800,
     },
     "freeze": {"repeats": 3},
-    "verify": {"pairs": 4, "clean": "fd", "max_case_regress": 0.02},
+    "verify": {"pairs": 4, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03},
     "gates": {"spec": "ask", "plan": "ask", "integrate": "notify", "report": "notify"},
     "survey": {"repos": []},
     # milestones (docs/DESIGN-v2-milestones.md): url is pinned by the user's first push approval
@@ -591,8 +599,7 @@ class State:
         min_imp = float(t["metric"].get("min_improve", 0.02))
         # incremental verifies (`--against` a milestone) measure M_prev -> candidate, not frozen base -> candidate;
         # verifies from an earlier freeze were measured against another baseline (re-freeze = new epoch)
-        valid = [v for v in self.verifies if v.get("verdict") in VALID_VERDICTS and v.get("speedup")
-                 and not v.get("against") and self.same_epoch(v)]
+        valid = [v for v in self.verifies if verify_valid(v, t) and not v.get("against") and self.same_epoch(v)]
         latest_v = {v.get("attempt"): v for v in valid}  # later verifies of the same attempt win
 
         def effective(a):  # what we believe now: a verified number overrides the lane's own measurement

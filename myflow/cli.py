@@ -833,8 +833,13 @@ def _judge(res: dict, t: dict, data: dict, against) -> tuple:
                 per_case={c: {k: (round(v, 6) if isinstance(v, float) else v) for k, v in d.items()}
                           for c, d in res["per_case"].items()})
     verdict, reason = None, ""
+    max_noise = float(t["verify"].get("max_noise", 0.03))
     if res["missing"] or sp is None:
         verdict, reason = "error", f"missing cases: {', '.join(res['missing'][:8])}"
+    elif noise > max_noise:  # a disturbed window: its 2×noise band would call almost anything "no gain"
+        data["regressed"] = []
+        return "noisy", (f"噪声 ±{noise:.1%} 超过上限 ±{max_noise:.0%}（verify.max_noise）：测量窗口受其他作业干扰，"
+                         f"结果无效（不计入挑结果）；机器安静后重跑")
     elif sp >= 1 + max(mi, 2 * noise):
         verdict = "improved"
     elif sp <= 1 - max(0.01, 2 * noise):

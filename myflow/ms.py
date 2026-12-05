@@ -25,8 +25,8 @@ import urllib.parse
 from pathlib import Path, PurePosixPath
 
 from myflow import cli, guard, render
-from myflow.core import (LANG_ZH, MS_TERMINAL, PASS, PKG_ROOT, VALID_VERDICTS, MfError, MfRefused, State, append_event,
-                         atomic_write, cjk_share, file_hash, gate_key, lang_rule, sha16, task_dir_of)
+from myflow.core import (LANG_ZH, MS_TERMINAL, PASS, PKG_ROOT, MfError, MfRefused, State, append_event, atomic_write,
+                         cjk_share, file_hash, gate_key, lang_rule, sha16, task_dir_of, verify_valid)
 from myflow.gitops import (DEFAULT_IGNORE, commit_tree, delete_tag, ensure_worktree, git, github_web, is_ancestor,
                            ls_tree, make_tag, match, merge, numstat, push_atomic, ref_sha, remote_head, remote_tag,
                            reset_detached, rev_parse, runtime_tree_hash, snapshot, stage_worktree, tree_diff_names,
@@ -454,8 +454,8 @@ def _pick_verify(st: State, attempt, against=None):
     keyed on the commit, so re-running `mf try` on the same code does not reset the history. `attempt` may be an
     attempt number or a commit (an integration lane's head, which needs no `mf try`)."""
     at = {"commit": attempt} if isinstance(attempt, str) else (st.attempt(attempt) or {})
-    vs = [v for v in st.verifies if v.get("commit") == at.get("commit") and v.get("verdict") in VALID_VERDICTS
-          and v.get("speedup") and (v.get("against") or None) == against and st.same_epoch(v)]
+    vs = [v for v in st.verifies if v.get("commit") == at.get("commit") and verify_valid(v, st.task)
+          and (v.get("against") or None) == against and st.same_epoch(v)]
     if not vs:
         return None, None
     verdicts = [v["verdict"] for v in vs]

@@ -18,8 +18,8 @@ import unicodedata
 from pathlib import Path
 
 from myflow import guard
-from myflow.core import (MS_TERMINAL, PASS, PHASE_ZH, PHASES, VALID_VERDICTS, MfError, State, all_task_dirs,
-                         atomic_write, home)
+from myflow.core import (MS_TERMINAL, PASS, PHASE_ZH, PHASES, MfError, State, all_task_dirs, atomic_write, home,
+                         verify_valid)
 from myflow.gitops import github_web, is_ancestor
 from myflow.runner import combine_perf, parse_perf
 
@@ -29,7 +29,7 @@ LANE_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf",
 STATUS_ZH = {"pass": "通过", "fail_correctness": "正确性失败", "fail_setup": "构建失败", "timeout": "超时",
              "scope_violation": "越界改动", "oracle_modified": "改了oracle", "gate_failed": "门禁失败",
              "bench_error": "bench出错", "incomplete": "case缺失", "improved": "有提升", "no_gain": "无显著变化",
-             "regression": "变慢", "error": "出错"}
+             "regression": "变慢", "error": "出错", "noisy": "噪声过大（无效）"}
 
 
 def esc(s) -> str:
@@ -1011,7 +1011,7 @@ def svg_chart(st: State, w: int = 900, h: int = 260) -> str:
             out.append(f"<line x1='{x:.1f}' x2='{x:.1f}' y1='{T}' y2='{h - B}' stroke='#bbb' stroke-dasharray='2,3'/>"
                        f"<text x='{x + 3:.1f}' y='{T + 10}' font-size='10' fill='#888'>R{r}</text>")
         last_round = r
-    latest_v = {v.get("attempt"): v for v in cum_v if v.get("verdict") in VALID_VERDICTS and v.get("speedup")}
+    latest_v = {v.get("attempt"): v for v in cum_v if verify_valid(v, st.task)}
     best, path = None, []
     for a in pts:  # trusted best-so-far: a verified number overrides the lane's own measurement
         s = latest_v[a["n"]]["speedup"] if a.get("n") in latest_v else (
@@ -1033,7 +1033,7 @@ def svg_chart(st: State, w: int = 900, h: int = 260) -> str:
         else:
             out.append(f"<a href='#A{a.get('n')}'><text x='{x:.1f}' y='{h - B - 2}' font-size='11' text-anchor='middle' "
                        f"fill='#cf222e'>×<title>{tip}</title></text></a>")
-    vcol = {"improved": "#1a7f37", "no_gain": "#888", "regression": "#cf222e"}
+    vcol = {"improved": "#1a7f37", "no_gain": "#888", "regression": "#cf222e", "noisy": "#d4a72c"}
     for v in cum_v:
         if not v.get("speedup") or not v.get("attempt"):
             continue

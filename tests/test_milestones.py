@@ -1042,6 +1042,30 @@ class CliAndDirectionTest(Base):
         self.assertIn("不一致", problem or "")
         self.assertIn("verify_shopping", {a["code"] for a in guard.alerts(self.st())})
 
+    def test_noisy_verify_is_no_result(self):
+        """A window disturbed by other jobs (noise over verify.max_noise) gives no verdict: its 2×noise band would pass
+        a 5% regression as "no gain". It is not picked, not counted as shopping, and a quiet re-run is used."""
+        tdir = self.ready()
+        t = self.st().task
+        res = {"speedup": 0.95, "noise": 0.09, "missing": [],
+               "per_case": {"c1": {"speedup": 0.95, "noise": 0.09}}}
+        verdict, reason = cli._judge(res, t, {}, None)
+        self.assertEqual(verdict, "noisy")
+        self.assertIn("verify.max_noise", reason)
+        self.assertEqual(cli._judge(dict(res, noise=0.004), t, {}, None)[0], "regression")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "x")
+        st = self.st()
+        commit, seq = st.attempt(1)["commit"], st.freeze["seq"]
+        for verdict, sp, noise in (("no_gain", 0.95, 0.095), ("noisy", 0.94, 0.12), ("regression", 0.985, 0.003)):
+            append_event(tdir, "verify", "", lane="L1", by="mf", counter="verify", attempt=1, commit=commit,
+                         verdict=verdict, speedup=sp, noise=noise, freeze_seq=seq)
+        v, problem = ms._pick_verify(self.st(), 1)
+        self.assertIsNone(problem)  # the old no_gain at ±9.5% predates the limit and is ignored on read as well
+        self.assertEqual(v["speedup"], 0.985)
+        self.assertNotIn("verify_shopping", {a["code"] for a in guard.alerts(self.st())})
+        self.ok("set", "t1", "verify.max_noise=0.2")  # a task may loosen the limit; then the repeats disagree again
+        self.assertIn("不一致", ms._pick_verify(self.st(), 1)[1] or "")
+
     def test_quality_signal_is_the_entry_document_budget(self):
         """User request 11-22: the entry document is a design document a tech lead reads in 10 minutes: within its line
         budget, one thing per line, no process traces. mf's blocks and the template's comment hints are not read."""

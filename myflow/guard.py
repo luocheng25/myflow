@@ -8,8 +8,8 @@ from __future__ import annotations
 import subprocess
 import time
 
-from myflow.core import (LANG_ZH, MS_TERMINAL, PHASES, VALID_VERDICTS, audit_chain, file_hash, flatten, goalposts,
-                         lang_rule)
+from myflow.core import (LANG_ZH, MS_TERMINAL, PHASES, audit_chain, file_hash, flatten, goalposts, lang_rule,
+                         verify_valid)
 
 LEVELS = ["crit", "ask", "warn", "info"]
 PHASE_HOURS = {"spec": 4, "survey": 4, "plan": 3}
@@ -257,7 +257,7 @@ def alerts(st, now=None) -> list:
     noise_floor = 0.05
     cum_v = [v for v in st.verifies if not v.get("against")]
     for v in cum_v:
-        if v.get("verdict") in VALID_VERDICTS and v.get("claim") and v.get("speedup"):
+        if verify_valid(v, st.task) and v.get("claim"):
             tol = max(noise_floor, 3 * (v.get("noise") or 0))
             if v["claim"] > v["speedup"] * (1 + tol):
                 add("warn", "overclaim", f"A{v.get('attempt')} [{v.get('lane')}] 自测 {v['claim']:.3f}× 未复现：复核 {v['speedup']:.3f}×")
@@ -265,6 +265,8 @@ def alerts(st, now=None) -> list:
             add("warn", "case_regress", f"A{v.get('attempt')} 复核：{len(v['regressed'])} 个 case 变慢超阈值（{', '.join(v['regressed'][:3])}…）")
     counts = {}
     for v in st.verifies:  # per (code, what it was compared against): re-running until one passes is shopping
+        if not verify_valid(v, st.task):  # a refused machine gate or a disturbed window gave no result to pick
+            continue
         key = (v.get("commit") or v.get("attempt"), v.get("against_ms") or v.get("against"))
         counts.setdefault(key, []).append((v.get("attempt"), v.get("verdict")))
     for (_, vs), runs in counts.items():

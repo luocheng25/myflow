@@ -9,11 +9,13 @@ import argparse
 import ast
 import fcntl
 import json
+import math
 import os
 import random
 import re
 import shlex
 import shutil
+import statistics
 import sys
 import time
 from contextlib import contextmanager
@@ -28,8 +30,8 @@ from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_workt
                            protect_problems, reset_detached, rev_parse, scope_violations, snapshot, tree_blobs,
                            write_patch)
 from myflow.runner import (Lease, abba_order, analyze_abba, build_env, combine_runs, expand, gate_passes,
-                           gate_snapshot, install_signal_handlers, lease_holders, parse_metrics, parse_pool, run_cmd,
-                           smi_snapshot, speedup, tail)
+                           gate_snapshot, install_signal_handlers, lease_holders, parse_metrics, parse_perf, parse_pool,
+                           run_cmd, smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
 # user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
@@ -409,6 +411,58 @@ def _slim(res: dict) -> dict:
     return {k: res[k] for k in keep if k in res}
 
 
+def _freeze_ref(st: State) -> dict:
+    """Per case, the reference implementation's time at freeze (MF_REF, timed in the same process as the metric):
+    the median over the freeze's bench runs. Empty when the bench prints no reference."""
+    vals = {}
+    for log in sorted(Path(str((st.freeze or {}).get("run") or "/nonexistent")).glob("bench*/out.log")):
+        for c, d in parse_perf(log.read_text(encoding="utf-8", errors="replace"), st.task.get("perf") or {}).items():
+            if d.get("ref_us"):
+                vals.setdefault(c, []).append(d["ref_us"])
+    return {c: statistics.median(v) for c, v in vals.items()}
+
+
+def _regime(st: State, log, ref0: dict):
+    """Geomean over cases of this run's reference time / its freeze time; None when too few cases have one."""
+    d = parse_perf(Path(str(log)).read_text(encoding="utf-8", errors="replace"), st.task.get("perf") or {})
+    cs = [c for c in d if c in ref0 and d[c].get("ref_us")]
+    if len(cs) < max(3, len(ref0) // 2):
+        return None
+    return math.exp(sum(math.log(d[c]["ref_us"] / ref0[c]) for c in cs) / len(cs))
+
+
+def _bench_steady(st: State, ctx: dict, lease: Lease, out_dir: Path, timeout: int, ref0: dict, redone: list) -> dict:
+    """_bench, redone while the machine is in another state: the run's reference implementation (fixed code timed in
+    the same process) is off its freeze time by more than verify.max_regime. Seen: a host-level clock cap made whole
+    runs 15-22% slower for 10-30 minutes with every GPU idle around the run. The criterion ignores the measured code,
+    so a redo is not shopping; the disturbed runs are kept next to the run (`<run>~<k>`) and listed in abba.json."""
+    v = st.task["verify"]
+    lim, tries, wait = float(v.get("max_regime", 0.02)), int(v.get("regime_retries", 8)), int(v.get("regime_wait_s", 300))
+    for k in range(tries + 1):
+        r = _bench(st, ctx, "bench", lease, out_dir, timeout)
+        if not ref0 or r["rc"] != 0 or r["timeout"] or not r["gate_ok"]:
+            return r
+        g = r["regime"] = _regime(st, r["log"], ref0)
+        if g is None or abs(g - 1) <= lim:
+            return r
+        if k == tries:
+            r["regime_failed"] = True
+            return r
+        kept = out_dir.with_name(f"{out_dir.name}~{k + 1}")
+        shutil.rmtree(kept, ignore_errors=True)
+        out_dir.rename(kept)
+        redone.append({"run": out_dir.name, "regime": round(g, 4), "log": str(kept / "out.log")})
+        print(f"[mf] {out_dir.name}：对照实现是冻结时的 {g:.3f}×（超出 ±{lim:.0%}）：机器状态不同，{wait}s 后重跑这一轮", flush=True)
+        time.sleep(wait)
+    return r
+
+
+def _regime_reason(r: dict, label: str, st: State) -> str:
+    v = st.task["verify"]
+    return (f"{label} 重跑 {v.get('regime_retries', 8)} 次后对照实现仍是冻结时的 {r.get('regime', 0):.3f}×"
+            f"（超出 ±{float(v.get('max_regime', 0.02)):.0%}）：机器状态没有恢复，结果无效；稍后重跑")
+
+
 def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "correctness") -> dict:
     cmd = st.task["commands"].get(key)
     if not cmd:
@@ -777,16 +831,17 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
         if verdict is None:
             verdict, reason = _checked(st, a.lane, commit, ctx_b, wt_v, run_dir, timeout, seed, data)
         if verdict is None:
-            a_runs, b_runs, arms = [], [], []
-            fz_gpu = st.freeze.get("gpu")
+            a_runs, b_runs, arms, redone = [], [], [], []
+            fz_gpu, ref0 = st.freeze.get("gpu"), _freeze_ref(st)
             with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "verify"), gpu_cfg=t["gpu"],
                        prefer=a.gpu if a.gpu is not None else fz_gpu, wait_s=t["gpu"].get("wait_s", 3600)) as L:
                 data.update(L.gpu_fields())
                 for i, arm in enumerate(abba_order(pairs)):
                     ctx = ctx_a if arm == "A" else ctx_b
-                    r = _bench(st, ctx, "bench", L, run_dir / f"{i + 1:02d}{arm}", timeout)
+                    r = _bench_steady(st, ctx, L, run_dir / f"{i + 1:02d}{arm}", timeout, ref0, redone)
                     arms.append({"arm": arm, "log": r["log"], "metrics": r["metrics"], "gate_ok": r["gate_ok"],
-                                 "gate_before": r["gate_before"], "gate_after": r["gate_after"], "rc": r["rc"]})
+                                 "gate_before": r["gate_before"], "gate_after": r["gate_after"], "rc": r["rc"],
+                                 "regime": r.get("regime")})
                     if r["rc"] != 0 or r["timeout"]:
                         verdict, reason = ("timeout" if r["timeout"] else "error"), f"bench {arm} rc={r['rc']} ({r['log']})"
                         break
@@ -794,8 +849,14 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
                         verdict, reason = "gate_failed", (f"{render.gpu_txt(L.gpu, L.gpus)} busy at run {i + 1}{arm}: "
                                                           f"{r['gate_before']} / {r['gate_after']}")
                         break
+                    if r.get("regime_failed"):
+                        verdict, reason = "noisy", _regime_reason(r, f"run {i + 1}{arm}", st)
+                        break
                     (a_runs if arm == "A" else b_runs).append(r["metrics"])
-            atomic_write(run_dir / "abba.json", json.dumps({"order": abba_order(pairs), "arms": arms}, indent=1))
+            if redone:
+                data["redone"] = redone
+            atomic_write(run_dir / "abba.json", json.dumps({"order": abba_order(pairs), "arms": arms, "redone": redone},
+                                                           indent=1))
             if verdict is None:
                 verdict, reason = _judge(analyze_abba(a_runs, b_runs, t["metric"]), t, data, against)
     finally:
@@ -924,10 +985,12 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
             with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "verify"), gpu_cfg=t["gpu"],
                        prefer=a.gpu if a.gpu is not None else st.freeze.get("gpu"), wait_s=t["gpu"].get("wait_s", 3600)) as L:
                 common.update(L.gpu_fields())
+                ref0, redone = _freeze_ref(st), []
                 for i, arm in enumerate(order):
-                    r = _bench(st, ctx[arm], "bench", L, run_dir / f"{i + 1:02d}{arm}", timeout)
+                    r = _bench_steady(st, ctx[arm], L, run_dir / f"{i + 1:02d}{arm}", timeout, ref0, redone)
                     arms.append({"arm": arm, "log": r["log"], "metrics": r["metrics"], "gate_ok": r["gate_ok"],
-                                 "gate_before": r["gate_before"], "gate_after": r["gate_after"], "rc": r["rc"]})
+                                 "gate_before": r["gate_before"], "gate_after": r["gate_after"], "rc": r["rc"],
+                                 "regime": r.get("regime")})
                     if r["rc"] != 0 or r["timeout"]:
                         verdict, reason = ("timeout" if r["timeout"] else "error"), f"bench {arm} rc={r['rc']} ({r['log']})"
                         break
@@ -935,8 +998,13 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
                         verdict, reason = "gate_failed", (f"{render.gpu_txt(L.gpu, L.gpus)} busy at run {i + 1}{arm}: "
                                                           f"{r['gate_before']} / {r['gate_after']}")
                         break
+                    if r.get("regime_failed"):
+                        verdict, reason = "noisy", _regime_reason(r, f"run {i + 1}{arm}", st)
+                        break
                     runs[arm].append(r["metrics"])
-            atomic_write(run_dir / "abba.json", json.dumps({"order": order, "arms": arms}, indent=1))
+                if redone:
+                    common["redone"] = redone
+            atomic_write(run_dir / "abba.json", json.dumps({"order": order, "arms": arms, "redone": redone}, indent=1))
     finally:
         append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
     for against, against_ms, ref in ((None, None, "A"), (prev, prev_ms, "P")):

@@ -1066,6 +1066,48 @@ class CliAndDirectionTest(Base):
         self.ok("set", "t1", "verify.max_noise=0.2")  # a task may loosen the limit; then the repeats disagree again
         self.assertIn("不一致", ms._pick_verify(self.st(), 1)[1] or "")
 
+    def test_run_in_another_machine_state_is_redone(self):
+        """A host-level clock cap slowed whole runs by 15-22% with every GPU idle around them. The bench's reference
+        implementation (fixed code, same process) shows it: a run whose reference is off its freeze time by more than
+        verify.max_regime is kept aside and redone; still off after verify.regime_retries -> no result."""
+        from unittest import mock
+        self.ready()
+        st = self.st()
+        fz = self.tmp / "freeze-run"
+        for b in ("bench1", "bench2", "bench3"):
+            (fz / b).mkdir(parents=True)
+            (fz / b / "out.log").write_text("".join(f"MF_REF case=c{i} impl=r value={10 + i} unit=us\n" for i in range(4)))
+        st.freeze["run"] = str(fz)
+        ref0 = cli._freeze_ref(st)
+        self.assertEqual(ref0["c2"], 12.0)
+        regimes = iter([1.2, 1.18, 1.0])
+
+        def fake_bench(st_, ctx, key, lease, out_dir, timeout):
+            out_dir.mkdir(parents=True, exist_ok=True)
+            g = next(regimes)
+            (out_dir / "out.log").write_text("".join(f"MF_REF case=c{i} impl=r value={(10 + i) * g} unit=us\n"
+                                                     for i in range(4)))
+            return {"rc": 0, "timeout": False, "gate_ok": True, "log": str(out_dir / "out.log"), "metrics": {"c0": g}}
+
+        redone = []
+        with mock.patch.object(cli, "_bench", fake_bench), mock.patch.object(cli.time, "sleep") as slept:
+            r = cli._bench_steady(st, {}, None, self.tmp / "v" / "03B", 60, ref0, redone)
+        self.assertAlmostEqual(r["regime"], 1.0)
+        self.assertNotIn("regime_failed", r)
+        self.assertEqual([x["run"] for x in redone], ["03B", "03B"])
+        self.assertTrue((self.tmp / "v" / "03B~1" / "out.log").exists() and (self.tmp / "v" / "03B~2").exists())
+        self.assertEqual(slept.call_count, 2)
+        st.task["verify"]["regime_retries"] = 1
+        regimes = iter([1.2, 1.2])
+        with mock.patch.object(cli, "_bench", fake_bench), mock.patch.object(cli.time, "sleep"):
+            r = cli._bench_steady(st, {}, None, self.tmp / "v" / "05P", 60, ref0, [])
+        self.assertTrue(r["regime_failed"])
+        self.assertIn("机器状态没有恢复", cli._regime_reason(r, "run 5P", st))
+        regimes = iter([1.3])
+        with mock.patch.object(cli, "_bench", fake_bench), mock.patch.object(cli.time, "sleep"):
+            r = cli._bench_steady(st, {}, None, self.tmp / "v" / "06A", 60, {}, [])  # no MF_REF at freeze: no check
+        self.assertNotIn("regime", r)
+
     def test_quality_signal_is_the_entry_document_budget(self):
         """User request 11-22: the entry document is a design document a tech lead reads in 10 minutes: within its line
         budget, one thing per line, no process traces. mf's blocks and the template's comment hints are not read."""

@@ -72,7 +72,8 @@ DEFAULTS = {
         "timeout_s": 1800,
     },
     "freeze": {"repeats": 3},
-    "verify": {"pairs": 4, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03},
+    "verify": {"pairs": 4, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03, "max_regime": 0.02,
+               "regime_retries": 8, "regime_wait_s": 300},
     "gates": {"spec": "ask", "plan": "ask", "integrate": "notify", "report": "notify"},
     "survey": {"repos": []},
     # milestones (docs/DESIGN-v2-milestones.md): url is pinned by the user's first push approval

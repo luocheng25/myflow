@@ -116,11 +116,13 @@ def _scope_base(st: State, ln: dict) -> str:
         repo = Path(st.task["repo"])
         fb = st.freeze["base"]
         for m in reversed(st.closed_ms):
-            c = m["close"]["commit"]
-            if c == start or is_ancestor(repo, c, start):
-                if fb != c and is_ancestor(repo, c, fb) and (fb == start or is_ancestor(repo, fb, start)):
-                    return fb  # re-frozen after that milestone (the measurement changed): the new freeze is the oracle
-                return c
+            # its close commit, or its prep candidate (pipelining: the lane started while it was being closed; the
+            # candidate's own test changes, from a --tests lane, were checked at prep and explained at close)
+            for c in (m["close"]["commit"], (m.get("prep") or {}).get("candidate")):
+                if c and (c == start or is_ancestor(repo, c, start)):
+                    if fb != c and is_ancestor(repo, c, fb) and (fb == start or is_ancestor(repo, fb, start)):
+                        return fb  # re-frozen after that milestone (the measurement changed): the new freeze is the oracle
+                    return c
     return st.freeze["base"]
 
 

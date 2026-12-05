@@ -635,6 +635,35 @@ class MilestoneTest(MilestoneBase):
         self.assertTrue(ms.is_ancestor(self.repo, c1, prep["candidate"]))  # M1's documents are in
         self.assertAlmostEqual(prep["inc"]["speedup"], 1.6 / 1.3, delta=0.06)
 
+    def test_pipeline_after_a_lane_that_changed_test_expectations(self):
+        """A --tests lane changed a protected test in M1; the next lane started from M1's candidate while M1 was being
+        reviewed. Once M1 is closed that change is part of the trusted start: the next lane's attempts and M2's
+        verification must not report it as an oracle change."""
+        tdir = self.ready()
+        self.configure()
+        self.ok("lane", "new", "t1", "T1", "--direction", "x1.3", "--tests", "the expected value changes")
+        self.edit(tdir, "T1", r"^SPEED = .*", "SPEED = 1.3")
+        self.edit(tdir, "T1", r"\[2, 4, 6\]", "[2, 4, 6][:3]", fname="test_kernel.py")
+        self.ok("try", "t1", "--lane", "T1", "--idea", "1.3 with its test expectation")
+        self.assertEqual(self.st().lanes["T1"]["attempts"][-1]["status"], "pass")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.6", "--type", "perf", "--expect", "1.2", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "T1")
+        cand1 = self.st().milestones["M1"]["prep"]["candidate"]
+        self.ok("lane", "new", "t1", "L2", "--direction", "more speed")  # while M1 is being reviewed
+        self.assertEqual(self.st().lanes["L2"]["start"], cand1)
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        d, wt = tdir / "milestones" / "M1", tdir / "wt" / "_ms"
+        entry = wt / "docs" / "ENTRY.md"
+        entry.write_text(entry.read_text() + "\n设计说明\n")
+        (d / "card.md").write_text("### M1\n**What**: raise SPEED\n**Why**: toy\n")
+        self.ok("ms", "review", "t1", "M1", "--session", "review-M1", "--card", d / "card.md", "-m", "doc updated",
+                "--tests-why", "the expected value follows the change")
+        self.ok("ms", "close", "t1", "M1", "--next", "M2")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        self.assertEqual(self.st().lanes["L2"]["attempts"][-1]["status"], "pass")
+        self.assertIn("流水线", self.ok("ms", "prep", "t1", "M2", "--lane", "L2"))
+
     def test_bootstrap_new_operator_then_freeze_at_m0(self):
         entry = "docs/设计.md"  # non-ASCII paths must survive git's path quoting
         self.ok("new", "b1", "--repo", self.repo, "--goal", "new op")

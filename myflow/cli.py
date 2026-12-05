@@ -1319,8 +1319,10 @@ def cmd_report(a):
          f"- 目标：{t.get('goal', '')}（目标 {st.target:g}×，指标 {t['metric'].get('name')}，{t['metric'].get('direction')}）",
          f"- 基线：`{(st.freeze or {}).get('base', '')}` · 生成：{render.hm(time.time())} · 本报告所有数字来自 mf 记录（下面的审计从原始日志重算过）", ""]
     summ = [n for n in st.notes if n["kind"] == "summary"]
-    if summ:
-        L += ["## 摘要（agent）", *[f"- {n['title']}" for n in summ[-3:]], ""]
+    if summ:  # a summary covers the whole task so far, so the latest one supersedes the earlier ones
+        n, f = summ[-1], summ[-1].get("file")
+        more = f"（详见 [{Path(f).name}]({os.path.relpath(f, st.dir)})）" if f else ""
+        L += ["## 摘要（agent）", f"- {n['title']}{more}", ""]
     L.append("## 最终结果（独立复核）")
     if final:
         cs = render.case_order(final.get("per_case", {}))

@@ -128,11 +128,17 @@ class FlowTest(Base):
         self.assertFalse(v.get("mismatch"))
         self.assertGreaterEqual(st.progress(), 0.9)
         self.assertIn("1.5", self.ok("status", "t1", "A1"))
+        self.ok("note", "t1", "--kind", "summary", "first summary, superseded")
+        (tdir / "notes").mkdir(exist_ok=True)
+        (tdir / "notes" / "sum.md").write_text("details\n")
+        self.ok("note", "t1", "--kind", "summary", "--file", str(tdir / "notes" / "sum.md"), "latest summary")
         out = self.ok("report", "t1", "--done")
         self.assertIn("审计通过", out)
         self.assertTrue(self.st().done())
         report = (tdir / "REPORT.md").read_text()
         self.assertIn("1.5", report)
+        self.assertIn("- latest summary（详见 [sum.md](notes/sum.md)）", report)  # the latest supersedes the rest
+        self.assertNotIn("first summary", report)
         # every implementation compared gets TB/s and TFLOPS (share of the configured peak), and the reference row
         for needle in ("| 对照 µs | 新/对照 | 基线 TB/s | 新 TB/s | 对照 TB/s | 基线 TFLOPS | 新 TFLOPS | 对照 TFLOPS |",
                        "对照 = ref", "占峰值"):

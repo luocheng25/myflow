@@ -494,11 +494,13 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
     seq = (st.freeze or {}).get("seq")  # a speedup against an earlier freeze is not against this base
     cums = [(m.get("prep") or {}).get("cum") for m in done if (m.get("prep") or {}).get("freeze_seq") in (None, seq)]
     best = max((c["speedup"] for c in cums if c), default=None)
+    now_cum = next((c["speedup"] for c in reversed(cums) if c), None)  # the shipped code's (latest milestone's)
     label = next_plan(st, nxt) if nxt else next_label(st, exclude=(current or {}).get("id"))
     n_done = len(st.closed_ms) + (1 if current else 0)
     summary_txt = (f"> 由 mf 生成（{hm(time.time())}）· 目标：{st.task.get('goal', '')}（{st.target:g}× 相对冻结基线）· "
                    f"已完成 {n_done} 个里程碑" + (f"（含本提交 {current['id']}）" if current else "")
-                   + f" · 最佳累计 {fx(best)}" + (f" · 下一步：{label}" if label else ""))
+                   + f" · 累计 {fx(now_cum)}" + (f"（最佳 {fx(best)}）" if best is not None and best != now_cum else "")
+                   + (f" · 下一步：{label}" if label else ""))
     perf = ["（尚无复核数据）"]
     latest = next((m for m in reversed(done) if (m.get("prep") or {}).get("cum")), None)
     fz = st.freeze or {}

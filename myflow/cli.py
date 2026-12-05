@@ -1226,7 +1226,17 @@ def cmd_report(a):
              and st.same_epoch(v)]
     if a.lane:
         cands = [v for v in cands if v.get("lane") == a.lane]
-    final = max(cands, key=lambda v: v["speedup"]) if cands else None
+    best = max(cands, key=lambda v: v["speedup"]) if cands else None
+    # the result is the shipped code: the latest closed milestone's cumulative verify (a later milestone may trade
+    # speed for something else with the user's approval); the best verify is only the fallback without milestones
+    shipped, seq = None, (st.freeze or {}).get("seq")
+    for m in ([] if a.lane else reversed(st.closed_ms)):
+        c = (m.get("prep") or {}).get("cum") or {}
+        v = next((x for x in st.verifies if c.get("v") and x.get("n") == c["v"]), None)
+        if v and m["prep"].get("freeze_seq") in (None, seq):
+            shipped = (m, v)
+            break
+    final = shipped[1] if shipped else best
     L = [f"# 报告：{st.id} — {t.get('title', '')}", "",
          f"- 目标：{t.get('goal', '')}（目标 {st.target:g}×，指标 {t['metric'].get('name')}，{t['metric'].get('direction')}）",
          f"- 基线：`{(st.freeze or {}).get('base', '')}` · 生成：{render.hm(time.time())} · 本报告所有数字来自 mf 记录（下面的审计从原始日志重算过）", ""]
@@ -1237,9 +1247,14 @@ def cmd_report(a):
     if final:
         cs = render.case_order(final.get("per_case", {}))
         heads, extra, legend = render.perf_cols(st, cs, *render.verify_perf(st, final))
-        L += [f"**{render.fx(final['speedup'])}**（A{final.get('attempt')} [{final.get('lane')}]，提交 `{final['commit'][:12]}`，"
-              f"ABBA {final.get('pairs')} 对，{render.gpu_txt(final.get('gpu'), final.get('gpus'))}，噪声 {render.pct(final.get('noise'))}，结论 {final.get('verdict')}）", "",
-              "| case | 基线 µs | 新 µs | 加速 | 噪声 |" + "".join(f" {h} |" for h in heads), "|---" * (5 + len(heads)) + "|"]
+        who = (f"最后收尾的里程碑 {shipped[0]['id']}（推送的代码），" if shipped else "") + \
+            (f"A{final.get('attempt')} " if final.get("attempt") is not None else "") + f"[{final.get('lane')}]"
+        L += [f"**{render.fx(final['speedup'])}**（{who}，提交 `{final['commit'][:12]}`，V{final.get('n')}，"
+              f"ABBA {final.get('pairs')} 对，{render.gpu_txt(final.get('gpu'), final.get('gpus'))}，噪声 {render.pct(final.get('noise'))}，结论 {final.get('verdict')}）", ""]
+        if best and best is not final:
+            L += [f"最佳复核：{render.fx(best['speedup'])}（V{best.get('n')}，[{best.get('lane')}]，提交 `{best['commit'][:12]}`）"
+                  "——不是推送的代码，只作参考。", ""]
+        L += ["| case | 基线 µs | 新 µs | 加速 | 噪声 |" + "".join(f" {h} |" for h in heads), "|---" * (5 + len(heads)) + "|"]
         for c in cs:
             d = final["per_case"][c]
             L.append(f"| {c} | {d.get('a'):g} | {d.get('b'):g} | {render.fx(d.get('speedup'))} | {render.pct(d.get('noise'))} |"
@@ -1247,7 +1262,7 @@ def cmd_report(a):
         if legend:
             L += ["", legend]
         patch = tdir / "final.patch"
-        write_patch(Path(t["repo"]), st.freeze["base"], final["commit"], patch)
+        write_patch(Path(t["repo"]), st.freeze["base"], shipped[0]["close"]["commit"] if shipped else final["commit"], patch)
         L += ["", f"补丁：`{patch}`（git diff 基线..最终提交）", ""]
     elif (st.freeze or {}).get("baseline"):
         # nothing verified against this freeze yet (e.g. just re-frozen on a finer bench): the frozen code per case

@@ -262,7 +262,7 @@ class MilestoneTest(MilestoneBase):
         c3 = self.st().milestones["M3"]["close"]["commit"]
         self.assertIn("bench.py", git("diff", "--stat", c1, c3, cwd=self.repo))
         self.assertIn(f"重新冻结于 `{x[:10]}`", git("show", f"{c3}:docs/ENTRY.md", cwd=self.repo))
-        self.assertIn("最佳累计 —", git("show", f"{c3}:docs/ENTRY.md", cwd=self.repo))  # M1's 1.3x was another base
+        self.assertIn("累计 —", git("show", f"{c3}:docs/ENTRY.md", cwd=self.repo))  # M1's 1.3x was another base
         self.ok("report", "t1")
         self.assertIn(f"本冻结轮次（`{x[:10]}`）还没有复核过的候选", (tdir / "REPORT.md").read_text())
         self.assertEqual(render.sweep_gaps(["tp2_m1", "tp2_m16", "tp4_m1", "tp4_m2", "tp4_m4", "x"]),
@@ -663,6 +663,31 @@ class MilestoneTest(MilestoneBase):
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
         self.assertEqual(self.st().lanes["L2"]["attempts"][-1]["status"], "pass")
         self.assertIn("流水线", self.ok("ms", "prep", "t1", "M2", "--lane", "L2"))
+
+    def test_report_states_the_shipped_milestone_not_the_best_verify(self):
+        """The final result is the latest closed milestone's cumulative verify (the code that was pushed); a faster
+        verify that never closed (or a later milestone traded speed away with approval) is only mentioned."""
+        tdir = self.ready()
+        self.configure()
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.roles("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.ok("ms", "close", "t1", "M1", "--next", "await-user")
+        self.ok("lane", "new", "t1", "L2", "--direction", "more speed")
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        self.verify("L2")  # faster, but never shipped
+        self.ok("report", "t1")
+        report = (tdir / "REPORT.md").read_text()
+        final = report.split("## 最终结果（独立复核）", 1)[1].split("\n\n", 2)
+        self.assertIn("最后收尾的里程碑 M1（推送的代码）", final[0] + final[1])
+        self.assertRegex(final[0] + final[1], r"\*\*1\.[23]\d*×\*\*")
+        self.assertIn("最佳复核：1.", report)
+        self.assertIn("不是推送的代码", report)
+        c1 = self.st().milestones["M1"]["close"]["commit"]
+        self.assertIn("累计 1.", git("show", f"{c1}:docs/ENTRY.md", cwd=self.repo))
 
     def test_bootstrap_new_operator_then_freeze_at_m0(self):
         entry = "docs/设计.md"  # non-ASCII paths must survive git's path quoting

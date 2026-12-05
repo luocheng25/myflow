@@ -207,6 +207,23 @@ class AntiCheatTest(Base):
         self.assertEqual([m["lane"] for m in ln["merge"]], ["L1"])
         self.assertTrue((tdir / "wt" / "int" / "kernel.py").read_text().count("<<<<<<<") == 1)
 
+    def test_probe_lane_is_exempt_from_stall_and_best(self):
+        """A measurement lane (--probe) measures what removing an optimization costs: slower by design, so it is never
+        refused for "no improvement", never makes the task look stalled, and its attempts are not the task's best."""
+        tdir = self.ready(max_no_improve=2)
+        self.ok("lane", "new", "t1", "P", "--direction", "cost of x", "--probe", "--from", "base")
+        self.assertIn("探测 lane", (tdir / "lanes" / "P" / "brief.md").read_text())
+        self.edit(tdir, "P", r"^SPEED = .*", "SPEED = 0.9")
+        for i in range(3):
+            self.ok("try", "t1", "--lane", "P", "--idea", f"probe {i}")
+        st = self.st()
+        self.assertFalse(st.lanes["P"]["stalled"])
+        self.assertFalse(st.all_stalled)
+        self.assertNotIn("stall", {a["code"] for a in guard.alerts(st)})
+        self.assertIsNone(st.best_self)  # L1 has no attempt; the probe's do not count
+        self.ok("lane", "set", "t1", "L1", "--status", "active", "--probe", "--reason", "now a probe")
+        self.assertTrue(self.st().lanes["L1"]["probe"])
+
     def test_overclaim_from_local_artifact_is_caught(self):
         tdir = self.ready()
         (tdir / "wt" / "L1" / ".boost").write_text("")  # git-ignored, never committed

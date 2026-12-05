@@ -553,9 +553,10 @@ def cmd_lane_new(a):
         if r["rc"] != 0:
             print(f"[mf] ⚠ setup failed in lane worktree (rc={r['rc']}): {r['log']}", file=sys.stderr)
     tests = (a.tests or "").strip()
-    brief = _write_brief(st, a.lane, a.direction, wt, tests)
+    brief = _write_brief(st, a.lane, a.direction, wt, tests, a.probe)
     append_event(tdir, "lane.new", a.direction, lane=a.lane, by="agent", round=st.round, wt=str(wt),
                  branch=branch, start=start, merge=merged, brief=str(brief), **({"tests": tests} if tests else {}),
+                 **({"probe": True} if a.probe else {}),
                  **({"conflict": conflict[0]} if conflict else {}))
     if conflict:
         item, commit, rest, e = conflict
@@ -571,7 +572,7 @@ def cmd_lane_new(a):
     _after(tdir)
 
 
-def _write_brief(st: State, lane: str, direction: str, wt: Path, tests: str = "") -> Path:
+def _write_brief(st: State, lane: str, direction: str, wt: Path, tests: str = "", probe: bool = False) -> Path:
     t, b = st.task, st.task["budget"]
     tools = _tool_index(st) or "（暂无）"
     repl = {
@@ -592,6 +593,9 @@ def _write_brief(st: State, lane: str, direction: str, wt: Path, tests: str = ""
                  f"本线可以改受保护用例文件里的用例（{', '.join(t['scope']['protect'])}），bench 运行的部分不能改（mf 按 AST 核对）。"
                  "只改你的改动有意改变的期望（例如字面路径表），不放宽容差、不删覆盖；实现报告里逐条列出。"
                  f"收尾时复核逐条核对并用 --tests-why 说明。原因：{tests}\n")
+    if probe:
+        text += ("\n## 探测 lane（只测量、永不合入）\n本线只改派发 / 门槛 / 配置来测“去掉某个优化”的代价；无提升是预期，"
+                 "不计停滞、不受连续无提升上限限制，也不计入任务的最佳自测。\n")
     path = st.dir / "lanes" / lane / "brief.md"
     atomic_write(path, text)
     return path
@@ -603,7 +607,8 @@ def cmd_lane_set(a):
     _lane(st, a.lane)
     if a.status in ("abandoned", "blocked", "done") and not a.reason:
         raise MfError("--reason is required (why stopped / what evidence); it becomes the lane's epitaph")
-    append_event(tdir, "lane.set", " ".join(a.reason or []), lane=a.lane, by="agent", status=a.status)
+    append_event(tdir, "lane.set", " ".join(a.reason or []), lane=a.lane, by="agent", status=a.status,
+                 **({"probe": True} if a.probe else {}))
     print(f"lane {a.lane}: {a.status}")
     _after(tdir, a.lane)
 
@@ -1621,12 +1626,15 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--merge", help="integration: L1,L2@7 (best or given attempt of each lane)")
     s.add_argument("--tests", help="why this lane may change the tests of protected test files (expectations its "
                                    "change alters, e.g. literal dispatch paths; never what the bench runs)")
+    s.add_argument("--probe", action="store_true", help="measurement lane, never merged (e.g. the cost of removing an "
+                                                       "optimization): exempt from stall detection and the best self-test")
     s = lsub.add_parser("set", help="set lane status (at the end: done / abandoned / blocked with the reason)")
     s.set_defaults(lane_func=cmd_lane_set)
     s.add_argument("task")
     s.add_argument("lane")
     s.add_argument("--status", required=True, choices=["active", "paused", "done", "abandoned", "blocked"])
     s.add_argument("--reason", nargs="+")
+    s.add_argument("--probe", action="store_true", help="mark the lane as a measurement lane (see lane new --probe)")
 
     s = cmd("try", cmd_try, "snapshot the lane worktree, run the frozen correctness + bench, record the attempt")
     s.add_argument("task")

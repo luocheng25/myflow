@@ -193,7 +193,7 @@ def alerts(st, now=None) -> list:
             continue
         if mni and ln["stalled"] and not st.all_stalled:
             add("warn", "stall", f"lane {ln['name']} 连续 {ln['no_improve']} 次无提升（上限 {mni}）：该线 try 已被拒绝，换方向或停掉")
-        elif mni and ln["no_improve"] >= max(3, int(0.6 * mni)):
+        elif mni and not ln.get("probe") and ln["no_improve"] >= max(3, int(0.6 * mni)):
             add("warn", "stall", f"lane {ln['name']} 连续 {ln['no_improve']}/{mni} 次无提升：当前方向可能到顶")
         if ln.get("fail_streak", 0) >= int(b.get("max_fail_streak") or 4):
             add("warn", "fail_streak", f"lane {ln['name']} 连续失败 {ln['fail_streak']} 次：回到最佳版本、换思路")

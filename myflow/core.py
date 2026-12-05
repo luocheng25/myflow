@@ -477,9 +477,11 @@ class State:
                                 "status": "active", "reason": "", "t_new": ev["t"], "t_last": ev["t"],
                                 "round": d.get("round", self.round), "wt": d.get("wt"), "branch": d.get("branch"),
                                 "start": d.get("start"), "attempts": [], "merge": d.get("merge"),
-                                "tests": d.get("tests")}
+                                "tests": d.get("tests"), "probe": bool(d.get("probe"))}
         elif k == "lane.set" and lane in self.lanes:
             self.lanes[lane].update(status=d.get("status", "active"), reason=ev.get("title", ""))
+            if d.get("probe"):
+                self.lanes[lane]["probe"] = True
         elif k == "attempt":
             a = dict(d, t=ev["t"], lane=lane, seq=ev["seq"])
             self.attempts.append(a)
@@ -608,7 +610,8 @@ class State:
                     n += 1
             return n
 
-        full = [a for a in self.attempts if a.get("kind", "full") == "full"]
+        probes = {n for n, ln in self.lanes.items() if ln.get("probe")}  # measurement lanes: never merged, slower by design
+        full = [a for a in self.attempts if a.get("kind", "full") == "full" and a.get("lane") not in probes]
         passing = [a for a in full if a.get("status") == PASS and a.get("speedup")]
         self.best_self = max(passing, key=lambda a: a["speedup"]) if passing else None
         self.no_improve = streak(full)
@@ -627,8 +630,9 @@ class State:
             ln["best_self"] = max(lp, key=lambda a: a["speedup"]) if lp else None
             lv = [v for v in valid if v.get("lane") == ln["name"]]
             ln["best_verified"] = max(lv, key=lambda v: v["speedup"]) if lv else None
-            ln["stalled"] = bool(max_ni) and ln["status"] == "active" and ln["no_improve"] >= max_ni
-        active = [ln for ln in self.lanes.values() if ln["status"] == "active" and ln["attempts"]]
+            ln["stalled"] = (bool(max_ni) and ln["status"] == "active" and not ln.get("probe")
+                             and ln["no_improve"] >= max_ni)
+        active = [ln for ln in self.lanes.values() if ln["status"] == "active" and ln["attempts"] and not ln.get("probe")]
         self.worst_lane = max(active, key=lambda ln: ln["no_improve"]) if active else None
         self.all_stalled = bool(active) and all(ln["stalled"] for ln in active)
         start = self.freeze["t"] if self.freeze else self.created_t

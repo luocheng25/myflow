@@ -192,6 +192,21 @@ class AntiCheatTest(Base):
         self.ok("try", "t1", "--lane", "L2", "--idea", "bench with --tests")
         self.assertEqual(self.st().attempt(3)["status"], "oracle_modified")
 
+    def test_integration_lane_is_recorded_when_a_merge_conflicts(self):
+        """`lane new --merge` that hits a conflict still creates the lane (the message says to resolve and continue)."""
+        tdir = self.ready()
+        self.ok("lane", "new", "t1", "L2", "--direction", "other", "--from", "base")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.2")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.2")
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.3")
+        rc, out = mf("lane", "new", "t1", "int", "--direction", "merge both", "--merge", "L1,L2", "--from", "base")
+        self.assertNotEqual(rc, 0, out)
+        self.assertIn("已建立", out)
+        ln = self.st().lanes["int"]
+        self.assertEqual([m["lane"] for m in ln["merge"]], ["L1"])
+        self.assertTrue((tdir / "wt" / "int" / "kernel.py").read_text().count("<<<<<<<") == 1)
+
     def test_overclaim_from_local_artifact_is_caught(self):
         tdir = self.ready()
         (tdir / "wt" / "L1" / ".boost").write_text("")  # git-ignored, never committed

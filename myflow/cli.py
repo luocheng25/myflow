@@ -524,11 +524,9 @@ def cmd_lane_new(a):
     wt = tdir / "wt" / a.lane
     branch = f"mf/{st.id}/{a.lane}"
     ensure_worktree(repo, wt, start, branch)
-    merged = []
-    for item in (a.merge or "").split(","):
-        item = item.strip()
-        if not item:
-            continue
+    merged, conflict = [], None
+    items = [x.strip() for x in (a.merge or "").split(",") if x.strip()]
+    for i, item in enumerate(items):
         name, _, n = item.partition("@")
         src = _lane(st, name)
         if n:
@@ -541,9 +539,13 @@ def cmd_lane_new(a):
             if not pick:
                 raise MfError(f"lane {name} has no passing attempt to merge")
             commit = pick["commit"]
-        merge(wt, commit, f"mf {st.id}/{a.lane}: merge {item}")
+        try:
+            merge(wt, commit, f"mf {st.id}/{a.lane}: merge {item}")
+        except MfError as e:  # record the lane anyway: whoever resolves the conflict continues in it
+            conflict = (item, commit, items[i + 1:], e)
+            break
         merged.append({"lane": name, "commit": commit})
-    if st.task["commands"].get("setup"):
+    if st.task["commands"].get("setup") and not conflict:
         run_dir = _run_dir(st, a.lane, "setup")
         ctx = _ctx(st, a.lane, wt, run_dir)
         r = run_cmd(expand(st.task["commands"]["setup"], ctx), wt, build_env(st.task, ctx), run_dir / "out.log",
@@ -553,7 +555,13 @@ def cmd_lane_new(a):
     tests = (a.tests or "").strip()
     brief = _write_brief(st, a.lane, a.direction, wt, tests)
     append_event(tdir, "lane.new", a.direction, lane=a.lane, by="agent", round=st.round, wt=str(wt),
-                 branch=branch, start=start, merge=merged, brief=str(brief), **({"tests": tests} if tests else {}))
+                 branch=branch, start=start, merge=merged, brief=str(brief), **({"tests": tests} if tests else {}),
+                 **({"conflict": conflict[0]} if conflict else {}))
+    if conflict:
+        item, commit, rest, e = conflict
+        more = f"；之后还要合并：{', '.join(rest)}" if rest else ""
+        raise MfError(f"lane {a.lane} 已建立（{wt}），但合并 {item}（{commit[:10]}）冲突：在该 worktree 里解决冲突并提交{more}，"
+                      f"然后照常 mf try 或 mf ms prep --lane {a.lane}。\n{e}")
     if st.freeze:
         auto_phase(State(tdir), "implement", f"lane {a.lane}")
     print(f"lane {a.lane}: worktree {wt} (branch {branch}, from {start[:10]})")

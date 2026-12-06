@@ -37,6 +37,8 @@ src 与 tests 都冲突。
   lane 改的文件与中间各次收尾改的文件不相交时，更省事的是 `mf lane new int --from M<k>`（不合并），`git checkout <尝试提交> -- <lane 文件>` 提交成线性提交；
   核对“lane 文件对尝试、其余对收尾”两个 diff 都为空，再 `mf try --no-bench`、`ms prep --lane int --attempt N`。这样能并行多条 lane、按完成先后收尾。
 
+- 变体（mega-tp-a8w4-trim M13b–M17，2026-12-06）：下一条 lane 从上一条 lane 的最佳尝试接力（未等收尾），第一次集成冲突：kernel 文件取 lane、文档与用例取收尾，再分别 `git diff` 核对为空；之后每条集成 lane 的合并提交都以上一条 lane 的尝试为父，接力的下一条从它的子提交出发，合并不再冲突。
+
 **第二层（下一里程碑的代码依赖上一收尾改的用例时）**：mf 的流水线“从收尾中的候选出发、下次 prep 自动合并收尾”只在收尾提交不改下一候选
 需要的用例时成立。prep 先用候选**自带**的测试文件跑 verify_extra，通过后才合并收尾；而 lane 的 oracle 是它出发时的测试文件，自己并入收尾又会判
 oracle_modified。所以：上一收尾为下一里程碑去耦了用例时，下一条集成 lane 要等收尾后 `--from M<k> --merge <lane>@<尝试>` 建（集成 lane 没有

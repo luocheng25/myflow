@@ -4,7 +4,7 @@ kind: technique
 summary: gfx942 compute bound MFMA kernel：关 packed-fp32（自动生成的 v_pk 不能与 MFMA 同发），收尾 / 解码 VALU 与读 1:2–3 穿插进 MFMA；乒乓须持久化；遮盖靠同 CU 多个相位不同的 WG
 applies: gfx942 MI308X, FlyDSL, FP8 MFMA 的 compute bound GEMM / MoE kernel（prefill Gate/Up / Down、shared GEMM、流式大块 Down），VALU 收尾或 FP4 解码与 MFMA 抢发射
 confidence: high
-evidence: task moe-a8w4-roofline M19 LHV19 A65、M20 LIF20p A73 / LIF20h A74 / LIF20s A69、M21 LPP21（放弃）、M23 LPS23 A85 / LSD23 A87、M26 LPG26 A91 / LPD26（放弃）、M27 LSG27（放弃）；notes/CB-pdn.md、CB-sdn.md、CB-stm.md、CB-pgu.md、M26-LPG26-report.md、M26-LPD26-report.md
+evidence: task mega-tp-a8w4-trim probe4 / M18（L18 A56）；task moe-a8w4-roofline M19 LHV19 A65、M20 LIF20p A73 / LIF20h A74 / LIF20s A69、M21 LPP21（放弃）、M23 LPS23 A85 / LSD23 A87、M26 LPG26 A91 / LPD26（放弃）、M27 LSG27（放弃）；notes/CB-pdn.md、CB-sdn.md、CB-stm.md、CB-pgu.md、M26-LPG26-report.md、M26-LPD26-report.md
 source: moe-a8w4-roofline，2026-11-29（用户给的 compute bound 10 条逐条落实）
 ---
 **场景**：MFMA 忙只有 60–78%，ATT 显示 VALU 大多不落在 MFMA 忙时、VMEM 发射被卡、或每 CU 只有 1 个 WG。
@@ -24,6 +24,7 @@ source: moe-a8w4-roofline，2026-11-29（用户给的 compute bound 10 条逐条
   写回重的 MoE Down 也不行：乒乓把一组的写回与 LDS 读集中成段内突发，任何发射停顿经 barrier 停住另一组；共享解码要 ≥128 行同 expert，
   跨 expert 单元占 9–21%；K576 VGPR 256 已满 → prefill Down 只算整单元也仅 0.89–1.03×（4 wave 多 WG 互相遮盖更好）。
 - 编译器坑：LLVM 会把无副作用的 MFMA / 解码移出各自的段，要用空 asm 钉住；同一调度区里有这种 asm 时 `sched_group_barrier` 失效，钉住的 asm 须单独成区。
+- 编译器坑 2：按 `sched_group_barrier` 排出的区域 VGPR 压力超过占用档上限（4 wave 时 128）时，调度器整段回退成源顺序（调试输出 `Reverting scheduling`），穿插失效、读与解码成块落在 MFMA 后；只改一个阶段还会让 RA 多溢出。把读挪到 MFMA 中段、缩短寄存器活跃期压回上限内（prefill Gate/Up 64 行 tile：129 → 121 / 122，溢出 5 → 0，kernel 0.98×）。
 
 **怎么验证**：ISA 数 v_pk 条数；ATT 看 MFMA 忙、VALU 落在 MFMA 忙时的比例、VMEM 发射停顿、每 CU 在途；每项单独做同卡 ABBA，逐位核对，有收益再叠加。
 

@@ -110,17 +110,18 @@ def _resolve_commit(st: State, ref: str) -> str:
 
 
 def _scope_base(st: State, ln: dict) -> str:
-    """Scope/oracle checks are relative to a trusted start: the newest closed milestone (created only by mf ms close)
-    that the lane's start descends from, else the frozen base. Every change after it is checked. Without this,
-    docs/tests legitimately added by a milestone would flag every later attempt."""
+    """Scope/oracle checks are relative to a trusted start: the newest milestone the lane's start descends from, else
+    the frozen base. Every change after it is checked. Without this, docs/tests legitimately added by a milestone would
+    flag every later attempt. Trusted: a closed milestone's close commit (created only by mf ms close) or prep
+    candidate, and the prep candidate of the milestone being closed (pipelining: the lane started while it was
+    reviewed; a --tests lane's test changes in it were checked at prep and are explained at its close; if it is
+    dropped instead, the lane falls back to the older milestones and those changes are flagged again)."""
     start = ln.get("start")
     if start:
         repo = Path(st.task["repo"])
         fb = st.freeze["base"]
-        for m in reversed(st.closed_ms):
-            # its close commit, or its prep candidate (pipelining: the lane started while it was being closed; the
-            # candidate's own test changes, from a --tests lane, were checked at prep and explained at close)
-            for c in (m["close"]["commit"], (m.get("prep") or {}).get("candidate")):
+        for m in ([st.open_ms] if st.open_ms else []) + list(reversed(st.closed_ms)):
+            for c in ((m.get("close") or {}).get("commit"), (m.get("prep") or {}).get("candidate")):
                 if c and (c == start or is_ancestor(repo, c, start)):
                     if fb != c and is_ancestor(repo, c, fb) and (fb == start or is_ancestor(repo, fb, start)):
                         return fb  # re-frozen after that milestone (the measurement changed): the new freeze is the oracle

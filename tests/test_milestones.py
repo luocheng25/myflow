@@ -637,8 +637,8 @@ class MilestoneTest(MilestoneBase):
 
     def test_pipeline_after_a_lane_that_changed_test_expectations(self):
         """A --tests lane changed a protected test in M1; the next lane started from M1's candidate while M1 was being
-        reviewed. Once M1 is closed that change is part of the trusted start: the next lane's attempts and M2's
-        verification must not report it as an oracle change."""
+        reviewed. While M1 is closing and once it is closed, that change is part of the trusted start: the next lane's
+        attempts and M2's verification must not report it as an oracle change."""
         tdir = self.ready()
         self.configure()
         self.ok("lane", "new", "t1", "T1", "--direction", "x1.3", "--tests", "the expected value changes")
@@ -653,6 +653,8 @@ class MilestoneTest(MilestoneBase):
         self.ok("lane", "new", "t1", "L2", "--direction", "more speed")  # while M1 is being reviewed
         self.assertEqual(self.st().lanes["L2"]["start"], cand1)
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6 while M1 is reviewed")  # the closing candidate is trusted
+        self.assertEqual(self.st().lanes["L2"]["attempts"][-1]["status"], "pass")
         d, wt = tdir / "milestones" / "M1", tdir / "wt" / "_ms"
         entry = wt / "docs" / "ENTRY.md"
         entry.write_text(entry.read_text() + "\n设计说明\n")

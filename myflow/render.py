@@ -29,7 +29,8 @@ LANE_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf",
 STATUS_ZH = {"pass": "通过", "fail_correctness": "正确性失败", "fail_setup": "构建失败", "timeout": "超时",
              "scope_violation": "越界改动", "oracle_modified": "改了oracle", "gate_failed": "门禁失败",
              "bench_error": "bench出错", "incomplete": "case缺失", "improved": "有提升", "no_gain": "无显著变化",
-             "regression": "变慢", "error": "出错", "noisy": "噪声过大（无效）"}
+             "regression": "变慢", "error": "出错", "noisy": "噪声过大（无效）",
+             "dirty_run": "运行中被改动（无效）"}
 
 
 def esc(s) -> str:

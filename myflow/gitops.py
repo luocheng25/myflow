@@ -96,10 +96,15 @@ def _identity(wt) -> list:
     return ["-c", "user.name=myflow", "-c", "user.email=myflow@localhost"]
 
 
+def pending_files(wt, allow, ignore, protect=(), also=()) -> list:
+    """The uncommitted in-scope files snapshot() would commit (protected files only when listed in `also`)."""
+    return [f for f in uncommitted_files(wt)
+            if f in also or (not match(f, ignore) and not match(f, protect) and (not allow or match(f, allow)))]
+
+
 def snapshot(wt, allow, ignore, message: str, protect=(), also=()) -> str:
     """Commit in-scope uncommitted changes (only those; protected files only when listed in `also`) and return HEAD."""
-    files = [f for f in uncommitted_files(wt)
-             if f in also or (not match(f, ignore) and not match(f, protect) and (not allow or match(f, allow)))]
+    files = pending_files(wt, allow, ignore, protect, also)
     if files:
         git(["add", "-A", "--", *files], wt)
         if git(["diff", "--cached", "--name-only"], wt):

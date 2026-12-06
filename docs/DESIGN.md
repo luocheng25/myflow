@@ -52,7 +52,7 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 | 报告里写一个没测过的数 | 看板/报告只显示 `mf` 产生的数；报告附审计（`mf report` 从原始日志重算） | render / report |
 | 改测试、bench、容差 | `scope.protect` 的 blob 哈希在 freeze 时冻结；改动、删除、新增同名文件 → `oracle_modified` | try / verify |
 | 改范围外文件 | `scope.allow`；只提交范围内文件 | try 快照 |
-| 在错的代码树上测 | 每次尝试自动快照提交，记录 commit；复核按 commit 建干净 worktree | try / verify |
+| 在错的代码树上测 | 每次尝试自动快照提交，记录 commit；运行结束时工作区若还有范围内的未提交改动（运行期间被改），判 `dirty_run`（无效）；复核按 commit 建干净 worktree | try / verify |
 | 本地未提交产物、旧 .pyc 造成虚高 | 复核在干净 worktree；每次运行前清 `__pycache__`、`PYTHONDONTWRITEBYTECODE=1` | verify / runner |
 | 换卡、换时段、挑好数 | 复核：同一张卡上冻结基线与候选交错 ABBA，取配对比值中位数；全部原始数据保留；同一尝试被复核 ≥3 次 → warn | verify / guard |
 | 噪声当收益 | 判定阈值 = max(min_improve, 2×噪声)；逐 case 回退单列 | verify |

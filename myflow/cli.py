@@ -27,8 +27,8 @@ from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, REFREEZE_KEY
                          goalposts, home, lang_rule, register, registry, save_task, set_key, task_dir_of,
                          CONFIG_KEYS, config_path, load_config, setting, tasks_root)
 from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_worktree, git, is_ancestor, is_repo, merge,
-                           protect_problems, reset_detached, rev_parse, scope_violations, snapshot, tree_blobs,
-                           write_patch)
+                           pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
+                           tree_blobs, write_patch)
 from myflow.runner import (Lease, abba_order, analyze_abba, build_env, combine_runs, expand, gate_passes,
                            gate_snapshot, install_signal_handlers, lease_holders, parse_metrics, parse_perf, parse_pool,
                            run_cmd, smi_snapshot, speedup, tail)
@@ -747,6 +747,11 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                         status, data["problems"] = "incomplete", [f"missing cases: {', '.join(missing[:10])}"]
         finally:
             append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
+        # the run used the live worktree, the record is the snapshot: an edit while it waited or ran breaks the link
+        drift = pending_files(wt, t["scope"]["allow"], ignore, t["scope"]["protect"], also=tests)
+        if drift:
+            status, data["problems"] = "dirty_run", [f"工作区在运行期间被改动（{', '.join(drift[:5])}）：测的不是记录的提交 "
+                                                     f"{commit[:10]}，本次无效；改完再 mf try"]
     ev = append_event(tdir, "attempt", a.idea[:200], lane=a.lane, by="mf", counter="attempt", status=status, **data)
     n = ev["data"]["n"]
     st = State(tdir)

@@ -109,6 +109,26 @@ class FlowTest(Base):
         self.ok("report", "t1", "--done")  # after a stop the open plan question no longer blocks the end
         self.assertTrue(self.st().done())
 
+    def test_try_edited_during_the_run_is_no_result(self):
+        """The snapshot is the record, the run uses the live worktree (it may wait for a lease first): an in-scope edit
+        meanwhile means the recorded commit was not what ran, so the attempt is dirty_run, not pass."""
+        from unittest import mock
+        tdir = self.ready()
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        real = cli._correctness
+
+        def edit_then_run(st, ctx, wt, out, timeout, key="correctness"):
+            self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.4")
+            return real(st, ctx, wt, out, timeout, key)
+
+        with mock.patch.object(cli, "_correctness", edit_then_run):
+            mf("try", "t1", "--lane", "L1", "--idea", "edited while it ran")
+        a = self.st().lanes["L1"]["attempts"][-1]
+        self.assertEqual(a["status"], "dirty_run")
+        self.assertIn("kernel.py", " ".join(a.get("problems") or []))
+        self.ok("try", "t1", "--lane", "L1", "--idea", "the edit, recorded this time")
+        self.assertEqual(self.st().lanes["L1"]["attempts"][-1]["status"], "pass")
+
     def test_full_flow_try_verify_report_done(self):
         tdir = self.ready()
         self.ok("set", "t1", "perf.peak_tbps=1", "perf.peak_tflops=10")  # display only: no re-freeze

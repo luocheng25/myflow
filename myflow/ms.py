@@ -174,6 +174,7 @@ _B_TOKEN = re.compile(r"(?<![\w./-])b(?![\w/-])")
 _B_VARIANT = re.compile(r"(?<![\w./-])b（([^）\n]{1,30})）")
 _CONDITION = re.compile(r"(?:^|(?<=[\s→|（(]))\[[^\]\n]{1,60}\]")
 _SECTION = re.compile(r"^ {0,3}(#{2,4})[ \t]+(.*?)\s*$")
+_LAYOUT = re.compile(r"排布\s*\d+\s*[×xX]\s*\d+")
 
 
 def doc_lines(text: str) -> list:
@@ -254,7 +255,8 @@ def design_problems(text: str) -> list:
       (a paragraph with 图例) or the chart's header line defines; a flowchart is a text fence with → and 序言 / 稳态 /
       收尾 or a b;
     - section numbers that skip or repeat;
-    - a 流水线 item without its flowchart."""
+    - a 流水线 item without its flowchart;
+    - a 任务划分 item (with its indented lines) without the waves' layout 「排布 a×b」."""
     lines, out = doc_lines(text), []
     refs = []
     for n, ln, _, folded in lines:
@@ -311,6 +313,19 @@ def design_problems(text: str) -> list:
                 miss.append(f"第 {n} 行")
     if miss:
         out.append("流水线没有流程图：" + "、".join(miss[:4]) + "（一张「序言 → 稳态 → 收尾」流程图）")
+    nolayout = []
+    for i, (n, ln, fid, folded) in enumerate(lines):
+        if fid is None and not folded and re.match(r"^\s*[-*+] \*\*任务划分\*\*", ln):
+            block = [ln]
+            for _, nxt, f2, _ in lines[i + 1:]:
+                if f2 is not None or not nxt.strip() or not nxt.startswith((" ", "\t")):
+                    break
+                block.append(nxt)
+            if not _LAYOUT.search("\n".join(block)):
+                nolayout.append(f"第 {n} 行")
+    if nolayout:
+        out.append("任务划分没写 wave 排布：" + "、".join(nolayout[:4]) + (f" 等 {len(nolayout)} 处" if len(nolayout) > 4 else "")
+                   + "（写「每个 WG N 个 wave，排布 a×b」与每个 wave 的块，模板 KERNELS.md）")
     return out
 
 

@@ -13,7 +13,7 @@ from myflow.core import PKG_ROOT
 LEGEND = ("图例：`→` 必要先后；`|` 穿插；「等 X」= 用之前等 X 到达；`b` = WG barrier；`b（不等 LDS 写）` = 会合前不等 LDS 写；\n"
           "`[条件]` = 条件成立才做：写在行首管这一行余下的步骤，写在行中只管紧跟的一步。\n")
 CHART = "```text\n序言\n  发读 A(0) → 等 A(0) → b\n稳态：每个 k\n  [k > 0] 等 W(k) → 解码 | MFMA → b（不等 LDS 写）\n收尾\n  写出\n```\n"
-GOOD = ("# k\n\n## 1. 整体\n\n### 1.1 一次调用\n\n- **任务划分**：grid = 64 × 每列块 32 个 X。\n\n## 2. 各步\n\n### 2.1 前端\n\n"
+GOOD = ("# k\n\n## 1. 整体\n\n### 1.1 一次调用\n\n- **任务划分**：grid = 64 × 每列块 32 个 X；每个 WG 4 个 wave，排布 1×4。\n\n## 2. 各步\n\n### 2.1 前端\n\n"
         "#### A. 排序\n\n- **流水线**（图例见下）：\n\n" + CHART + "\n" + LEGEND + "\n#### B. 量化\n\n"
         "- **数据放置**：激活放 LDS（理由与实测见折叠里的表）。\n\n<details><summary>为什么</summary>\n\n"
         "- 各形状的取值见折叠的表（折叠里不算）。\n\n</details>\n")
@@ -54,6 +54,11 @@ class DesignDocTest(unittest.TestCase):
         self.assertIn("第 9 行「B. e」排在 开头 之后", bad[0])
         prose = "## 1. a\n\n- **流水线**：先读、再算、再写。\n"
         self.assertIn("流水线没有流程图：第 3 行", ms.design_problems(prose)[0])
+        # the waves' layout may sit on the item's indented lines; a grid like 5 × 88 is not a layout
+        split = "## 1. a\n\n- **任务划分**：grid = 5 × 88。\n  - 每个 WG 4 个 wave，排布 1×4。\n"
+        self.assertEqual(ms.design_problems(split), [])
+        bare = "## 1. a\n\n- **任务划分**：grid = 5 × 88，每个 WG 4 个 wave。\n\n  - 排布 1×4（空行之后不算）\n"
+        self.assertIn("任务划分没写 wave 排布：第 3 行", ms.design_problems(bare)[0])
 
     def test_expanded_layer_drops_folds_only(self):
         doc = "# t\n\n" + FOLDS + "\n```text\n<details>\n不是折叠\n```\n\n- 展开层\n"

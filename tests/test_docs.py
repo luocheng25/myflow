@@ -13,7 +13,7 @@ from myflow.core import PKG_ROOT
 LEGEND = ("图例：`→` 必要先后；`|` 穿插；「等 X」= 用之前等 X 到达；`b` = WG barrier；`b（不等 LDS 写）` = 会合前不等 LDS 写；\n"
           "`[条件]` = 条件成立才做：写在行首管这一行余下的步骤，写在行中只管紧跟的一步。\n")
 CHART = "```text\n序言\n  发读 A(0) → 等 A(0) → b\n稳态：每个 k\n  [k > 0] 等 W(k) → 解码 | MFMA → b（不等 LDS 写）\n收尾\n  写出\n```\n"
-GOOD = ("# k\n\n## 1. 整体\n\n### 1.1 一次调用\n\n- **任务划分**：grid = 64 × 每列块 32 个 X；WG tile：64 行 × 128 通道；每个 WG 4 个 wave，排布 1×4。\n\n## 2. 各步\n\n### 2.1 前端\n\n"
+GOOD = ("# k\n\n## 1. 整体\n\n### 1.1 一次调用\n\n- **任务划分**：每 CU 4 个 WG；WG tile：64 行 × 128 通道；4 个 wave，排布 1×4。grid = 64 × 每列块 32 个 X。\n\n## 2. 各步\n\n### 2.1 前端\n\n"
         "#### A. 排序\n\n- **流水线**（图例见下）：\n\n" + CHART + "\n" + LEGEND + "\n#### B. 量化\n\n"
         "- **数据放置**：激活放 LDS（理由与实测见折叠里的表）。\n\n<details><summary>为什么</summary>\n\n"
         "- 各形状的取值见折叠的表（折叠里不算）。\n\n</details>\n")
@@ -29,7 +29,7 @@ class DesignDocTest(unittest.TestCase):
         """mega-tp-a8w4-trim M18: the expanded layer pointed to folds for X / Y counts and the legend had no b variant
         and no [condition] scope - the teach-back readers could not answer; these checks find each of them."""
         self.assertEqual(ms.design_problems(kernels_doc()), [])
-        bad = ms.design_problems(GOOD.replace("grid = 64 × 每列块 32 个 X", "grid 由 C、X、Y 组成，取值见折叠的表"))
+        bad = ms.design_problems(GOOD.replace("每列块 32 个 X", "每列块的 X，取值见折叠的表"))
         self.assertEqual(len(bad), 1, bad)
         self.assertIn("展开层把取值推给折叠：第 7 行「取值见折叠」", bad[0])
         quoted = GOOD.replace("grid = 64", "不写「见折叠的表」，grid = 64")  # a template quoting the phrase
@@ -54,15 +54,20 @@ class DesignDocTest(unittest.TestCase):
         self.assertIn("第 9 行「B. e」排在 开头 之后", bad[0])
         prose = "## 1. a\n\n- **流水线**：先读、再算、再写。\n"
         self.assertIn("流水线没有流程图：第 3 行", ms.design_problems(prose)[0])
-        # the waves' layout may sit on the item's indented lines; a grid like 5 × 88 is not a layout
-        split = "## 1. a\n\n- **任务划分**：grid = 5 × 88。\n  - WG tile：16 行 × 128 通道；每个 WG 4 个 wave，排布 1×4。\n"
-        self.assertEqual(ms.design_problems(split), [])
-        bare = "## 1. a\n\n- **任务划分**：grid = 5 × 88，WG tile 16 行 × 128 通道，4 个 wave。\n\n  - 排布 1×4（空行之后不算）\n"
-        self.assertEqual(len(ms.design_problems(bare)), 1)
-        self.assertIn("任务划分没写 wave 排布：第 3 行", ms.design_problems(bare)[0])
-        no_tile = split.replace("WG tile：16 行 × 128 通道；", "")
-        self.assertEqual(ms.design_problems(no_tile), ["任务划分没写 WG tile：第 3 行（写「WG tile：行 × 列」，"
-                                                       "沿 K 分步的加每步多少 K，模板 KERNELS.md）"])
+        # 任务划分's fixed format (user 12-07): first paragraph = WGs per CU, WG tile, wave count, layout; then grid = ...
+        ok = ("## 1. a\n\n- **任务划分**：每 CU 4 个 WG（寄存器 128 → 每 SIMD 4 个 wave）；WG tile：16 行 × 128 通道；\n"
+              "  4 个 wave，排布 1×4。\n  - grid = (5, 88)：440 个 WG。\n  - 其余。\n")
+        self.assertEqual(ms.design_problems(ok), [])
+        for bad_doc, why in ((ok.replace("WG tile：16 行 × 128 通道；", ""), "第 3 行首段缺WG tile"),
+                             (ok.replace("每 CU 4 个 WG（寄存器 128 → 每 SIMD 4 个 wave）；WG tile：16 行 × 128 通道；",
+                                         "WG tile：16 行 × 128 通道；每 CU 4 个 WG；"), "第 3 行首段顺序不对"),
+                             (ok.replace("  - grid = (5, 88)：440 个 WG。\n", "").replace("每 CU", "grid = (5, 88)；每 CU"),
+                              "第 3 行 grid 公式（grid = …）不在首段四项之后"),
+                             ("## 1. a\n\n- **任务划分**：grid = (5, 88)。\n  - 每 CU 4 个 WG；WG tile：16 行 × 128 通道；4 个 wave，排布 1×4。\n",
+                              "第 3 行首段缺每 CU 几个 WG、WG tile、几个 wave、排布 a×b")):
+            got = ms.design_problems(bad_doc)
+            self.assertEqual(len(got), 1, got)
+            self.assertIn("任务划分不合固定格式：" + why, got[0])
 
     def test_expanded_layer_drops_folds_only(self):
         doc = "# t\n\n" + FOLDS + "\n```text\n<details>\n不是折叠\n```\n\n- 展开层\n"

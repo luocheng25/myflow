@@ -175,7 +175,11 @@ _B_VARIANT = re.compile(r"(?<![\w./-])b（([^）\n]{1,30})）")
 _CONDITION = re.compile(r"(?:^|(?<=[\s→|（(]))\[[^\]\n]{1,60}\]")
 _SECTION = re.compile(r"^ {0,3}(#{2,4})[ \t]+(.*?)\s*$")
 _LAYOUT = re.compile(r"排布\s*\d+\s*[×xX]\s*\d+")
-_TILE = re.compile(r"tile[^。；\n]{0,30}?×")
+# 任务划分's fixed first paragraph (user request 12-07), in this order: WGs per CU, WG tile, waves, layout; then grid = ...
+_DIVISION_HEAD = (("每 CU 几个 WG", re.compile(r"每\s*个?\s*CU[^。；，\n]{0,12}?WG")),
+                  ("WG tile", re.compile(r"WG\s*tile[^。；\n]{0,30}?×")),
+                  ("几个 wave", re.compile(r"\d+\s*个\s*wave")), ("排布 a×b", _LAYOUT))
+_GRID = re.compile(r"grid\s*[=＝]")
 
 
 def doc_lines(text: str) -> list:
@@ -257,7 +261,8 @@ def design_problems(text: str) -> list:
       收尾 or a b;
     - section numbers that skip or repeat;
     - a 流水线 item without its flowchart;
-    - a 任务划分 item (with its indented lines) without the waves' layout 「排布 a×b」 or the WG tile 「WG tile：行 × 列」."""
+    - a 任务划分 item off its fixed format: a first paragraph with, in order, WGs per CU, 「WG tile：行 × 列」, the
+      wave count and 「排布 a×b」; then the grid formula (grid = ...); then the rest."""
     lines, out = doc_lines(text), []
     refs = []
     for n, ln, _, folded in lines:
@@ -314,24 +319,31 @@ def design_problems(text: str) -> list:
                 miss.append(f"第 {n} 行")
     if miss:
         out.append("流水线没有流程图：" + "、".join(miss[:4]) + "（一张「序言 → 稳态 → 收尾」流程图）")
-    nolayout, notile = [], []
+    off = []
     for i, (n, ln, fid, folded) in enumerate(lines):
         if fid is None and not folded and re.match(r"^\s*[-*+] \*\*任务划分\*\*", ln):
-            block = [ln]
+            block, head = [ln], [ln]
             for _, nxt, f2, _ in lines[i + 1:]:
                 if f2 is not None or not nxt.strip() or not nxt.startswith((" ", "\t")):
                     break
                 block.append(nxt)
-            text = "\n".join(block)
-            if not _LAYOUT.search(text):
-                nolayout.append(f"第 {n} 行")
-            if not _TILE.search(text):
-                notile.append(f"第 {n} 行")
-    for what, where, how in (("wave 排布", nolayout, "「每个 WG N 个 wave，排布 a×b」与每个 wave 的块"),
-                             ("WG tile", notile, "「WG tile：行 × 列」，沿 K 分步的加每步多少 K")):
-        if where:
-            out.append(f"任务划分没写 {what}：" + "、".join(where[:4]) + (f" 等 {len(where)} 处" if len(where) > 4 else "")
-                       + f"（写{how}，模板 KERNELS.md）")
+                if len(head) == len(block) - 1 and not re.match(r"^\s+[-*+] ", nxt):
+                    head.append(nxt)  # the item's own paragraph, before its first sub-item
+            first, pos, miss, late = "\n".join(head), 0, [], []
+            for name, pat in _DIVISION_HEAD:  # each one after the previous ("每 SIMD 4 个 wave" in the 每 CU part is not the count)
+                m = pat.search(first, pos)
+                if m:
+                    pos = m.end()
+                else:
+                    (late if pat.search(first) else miss).append(name)
+            if miss or late:
+                off.append(f"第 {n} 行首段" + "，".join(x for x in (f"缺{'、'.join(miss)}" if miss else "",
+                                                                   "顺序不对" if late else "") if x))
+            elif not _GRID.search("\n".join(block), pos):
+                off.append(f"第 {n} 行 grid 公式（grid = …）不在首段四项之后")
+    if off:
+        out.append("任务划分不合固定格式：" + "；".join(off[:4]) + (f" 等 {len(off)} 处" if len(off) > 4 else "")
+                   + "（首段依次写每 CU 几个 WG → WG tile → 几个 wave → 排布 a×b，再写 grid 公式，然后其余；模板 KERNELS.md）")
     return out
 
 

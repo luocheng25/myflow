@@ -166,6 +166,168 @@ def render_problems(text: str) -> list:
     return out
 
 
+# layered design documents (template KERNELS.md; user request 12-06, after a teach-back failed on exactly these)
+_FOLD_VALUE_REF = re.compile(r"见[^，。；：、\n]{0,8}折叠[^，。；：\n]{0,4}(?:表|取值)|取值[^，。；\n]{0,2}见[^，。；\n]{0,6}折叠")
+_FOLD_OK = re.compile(r"理由|依据|实测|原因|为什么|证据|出处|排布|全表|清单")  # reasons and full tables belong in folds
+_CHART_MARK = re.compile(r"序言|稳态|收尾")
+_B_TOKEN = re.compile(r"(?<![\w./-])b(?![\w/-])")
+_B_VARIANT = re.compile(r"(?<![\w./-])b（([^）\n]{1,30})）")
+_CONDITION = re.compile(r"(?:^|(?<=[\s→|（(]))\[[^\]\n]{1,60}\]")
+_SECTION = re.compile(r"^ {0,3}(#{2,4})[ \t]+(.*?)\s*$")
+
+
+def doc_lines(text: str) -> list:
+    """(line number, line, fence index or None, folded) per line: a fence line (delimiters included) carries its fence's
+    index; folded = inside a <details> block (written as HTML blocks at the start of a line, as GitHub needs)."""
+    out, fence, fid, depth = [], None, -1, 0
+    for n, ln in enumerate(text.splitlines(), 1):
+        if fence:
+            out.append((n, ln, fid, depth > 0))
+            fence = None if ln.strip().startswith(fence) else fence
+            continue
+        m = _MD_FENCE.match(ln)
+        if m:
+            fence, fid = m.group(1), fid + 1
+            out.append((n, ln, fid, depth > 0))
+            continue
+        html = ln.lstrip().lower()
+        opens = html.count("<details") if html.startswith("<details") else 0
+        closes = html.count("</details>") if html.startswith(("<details", "</details>")) else 0
+        out.append((n, ln, None, depth > 0 or opens > 0))
+        depth = max(0, depth + opens - closes)
+    return out
+
+
+def expanded_layer(text: str) -> str:
+    """The document without its <details> folds: what a reader sees before opening any of them."""
+    keep = "\n".join(ln for _, ln, _, folded in doc_lines(text) if not folded)
+    return re.sub(r"\n{3,}", "\n\n", keep).strip() + "\n"
+
+
+def _legend(lines: list) -> str:
+    """Legend paragraphs: a line with 图例 (not a pointer 图例见…) and the lines that continue its paragraph."""
+    out, i = [], 0
+    while i < len(lines):
+        if lines[i][2] is None and "图例" in lines[i][1] and "图例见" not in lines[i][1]:
+            j = i
+            while j < len(lines) and lines[j][2] is None and lines[j][1].strip() and \
+                    (j == i or not re.match(r"^\s*(?:[-*+] |#|\||<)", lines[j][1])):
+                out.append(lines[j][1])
+                j += 1
+            i = j
+        else:
+            i += 1
+    return "\n".join(out)
+
+
+def _numbering(lines: list) -> list:
+    """Section numbers that skip or repeat: ## N. from 1, ### N.M under ## N. from 1, #### A. from A."""
+    bad, top, sub, letter = [], 0, 0, 0
+    for n, ln, fid, _ in lines:
+        m = None if fid is not None else _SECTION.match(ln)
+        if not m:
+            continue
+        level, title = len(m.group(1)), m.group(2)
+        if level == 2 and re.match(r"\d+\.(?:\s|$)", title):
+            k = int(title.split(".")[0])
+            if k != top + 1:
+                bad.append(f"第 {n} 行「{title[:14]}」排在 {top or '开头'} 之后")
+            top, sub, letter = k, 0, 0
+        elif level == 3 and re.match(r"\d+\.\d+(?:\s|$)", title):
+            a, b = (int(x) for x in title.split()[0].split("."))
+            if (a, b) != (top, sub + 1):
+                bad.append(f"第 {n} 行「{title[:14]}」排在 {top}.{sub} 之后")
+            sub, letter = b, 0
+        elif level == 4 and re.match(r"[A-Z]\.(?:\s|$)", title):
+            k = ord(title[0]) - 64
+            if k != letter + 1:
+                bad.append(f"第 {n} 行「{title[:14]}」排在 {chr(64 + letter) if letter else '开头'} 之后")
+            letter = k
+    return bad
+
+
+def design_problems(text: str) -> list:
+    """What makes a layered design document fail its teach-back (template KERNELS.md):
+    - the expanded layer (flowcharts included) sends the reader to a fold for values (「取值见折叠」「见折叠的表」);
+      reasons, measurements and full tables may live there;
+    - a symbol the flowcharts use (|, b, a variant such as b（不等 LDS 写）, [condition] and its scope) that no legend
+      (a paragraph with 图例) or the chart's header line defines; a flowchart is a text fence with → and 序言 / 稳态 /
+      收尾 or a b;
+    - section numbers that skip or repeat;
+    - a 流水线 item without its flowchart."""
+    lines, out = doc_lines(text), []
+    refs = []
+    for n, ln, _, folded in lines:
+        for m in ([] if folded else _FOLD_VALUE_REF.finditer(ln)):
+            before = re.split(r"[。；]", ln[max(0, m.start() - 30):m.start()])[-1]
+            if not _FOLD_OK.search(before + m.group(0)) and before.count("「") <= before.count("」"):
+                refs.append(f"第 {n} 行「{m.group(0)}」")
+    if refs:
+        out.append("展开层把取值推给折叠：" + "、".join(refs[:4]) + (f" 等 {len(refs)} 处" if len(refs) > 4 else "")
+                   + "（取值与组成写进展开层，折叠只放依据与全表）")
+    fences = {}
+    for i, (n, ln, fid, _) in enumerate(lines):
+        if fid is not None:
+            fences.setdefault(fid, []).append(i)
+    charts = {}
+    for fid, idx in fences.items():
+        info = lines[idx[0]][1].strip().lstrip("`~").strip().lower()
+        body = [lines[i] for i in idx[1:-1]]
+        joined = "\n".join(ln for _, ln, _, _ in body)
+        if info in ("", "text") and "→" in joined and (_CHART_MARK.search(joined) or _B_TOKEN.search(joined)):
+            head = next((lines[i][1] for i in range(idx[0] - 1, -1, -1) if lines[i][1].strip()), "")
+            charts[fid] = (body, head)
+    if charts:
+        legend = _legend(lines)
+        if not legend:
+            out.append(f"{len(charts)} 张流程图没有图例（一段写明 →、|、等、b 与 [条件] 的含义）")
+        else:
+            body = [x for b, _ in charts.values() for x in b]
+            need = []
+            if any("|" in ln for _, ln, _, _ in body) and "|" not in legend:
+                need.append("|")
+            if any(_B_TOKEN.search(ln) for _, ln, _, _ in body) and \
+                    not re.search(r"(?<![\w./-])b`?\s*[=＝：:]", legend):
+                need.append("b")
+            if any(_CONDITION.search(ln) for _, ln, _, _ in body) and not ("[条件]" in legend and "行首" in legend):
+                need.append("[条件] 的作用范围（行首管整行、行中只管紧跟的一步）")
+            for b, head in charts.values():
+                for n, ln, _, _ in b:
+                    for m in _B_VARIANT.finditer(ln):
+                        v = m.group(0)
+                        if re.search(r"等|不", m.group(1)) and v not in legend and v not in head and \
+                                not any(v in x for x in need):
+                            need.append(f"{v}（第 {n} 行）")
+            if need:
+                out.append("流程图用到、图例没有定义：" + "、".join(need) + "（图例或图头写明，模板 KERNELS.md）")
+    bad = _numbering(lines)
+    if bad:
+        out.append("编号不连续：" + "、".join(bad[:4]) + (f" 等 {len(bad)} 处" if len(bad) > 4 else ""))
+    miss = []
+    for i, (n, ln, fid, _) in enumerate(lines):
+        if fid is None and re.match(r"^\s*[-*+] \*\*流水线\*\*", ln):
+            nxt = [x for x in lines[i + 1:i + 4] if x[1].strip()]
+            if not (nxt and nxt[0][2] is not None):
+                miss.append(f"第 {n} 行")
+    if miss:
+        out.append("流水线没有流程图：" + "、".join(miss[:4]) + "（一张「序言 → 稳态 → 收尾」流程图）")
+    return out
+
+
+def design_docs(st: State, wt: Path) -> list:
+    """The task's documents that sit next to its entry document (README + kernels.md ...): [(path, text)]."""
+    entry = st.task["doc"].get("entry")
+    if not entry or not (wt / entry).is_file():
+        return []
+    paths = doc_paths(st)
+    out = []
+    for p in sorted((wt / entry).parent.glob("*.md")):
+        rel = p.relative_to(wt).as_posix()
+        if rel == entry or match(rel, paths):
+            out.append((rel, p.read_text(encoding="utf-8", errors="replace")))
+    return out
+
+
 def doc_problems(st: State, text: str) -> list:
     """What makes the entry document longer or harder to read than a design document should be: over the line budget,
     lines that say more than one thing, and process traces (they belong in commit messages and mf's report)."""
@@ -1124,9 +1286,12 @@ def cmd_review(a):
     for p in (doc_problems(st, entry_text) if entry_text else []):
         print(f"[mf] ⚠ 入口文档：{p}。按设计文档标准精简（skill myflow-review）", file=sys.stderr)
     for f in changed:
-        if f != entry and f.lower().endswith(".md") and is_doc(f, pins) and (wt / f).is_file():
-            for p in render_problems((wt / f).read_text(encoding="utf-8", errors="replace")):
+        if f.lower().endswith(".md") and is_doc(f, pins) and (wt / f).is_file():
+            body = (wt / f).read_text(encoding="utf-8", errors="replace")
+            for p in ([] if f == entry else render_problems(body)):
                 print(f"[mf] ⚠ {f} 渲染：{p}", file=sys.stderr)
+            for p in design_problems(body):
+                print(f"[mf] ⚠ {f}：{p}。改完重新 mf ms review", file=sys.stderr)
     data.update(card=str(d / "card.md"), card_hash=file_hash(d / "card.md"))
     append_event(tdir, "ms.role", (a.summary or "")[:300], by="agent", **data)
     print(f"{a.id} 复核已记录（会话 {a.session}；改动 {len(changed)} 个文件）")

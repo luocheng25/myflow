@@ -87,7 +87,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 2. 用 skill `myflow-learn` 沉淀 ≤3 张经验卡。
 3. 你同意后，`mf report <任务> --done`。
 
-## 命令（20 个；`mf <cmd> -h` 看参数）
+## 命令（21 个；`mf <cmd> -h` 看参数）
 | 谁用 | 命令 | 用途 |
 |---|---|---|
 | 你 | `status [任务] [M3\|A7] [--lane L]` | 总览 / 任务 / 里程碑 / 尝试 / lane |
@@ -100,6 +100,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `freeze` | 冻结基线 |
 | | `ms plan\|bootstrap\|prep\|review\|close\|push\|drop\|revoke` | 里程碑：计划 → 验收 → 复核 → 提交推送；放弃 / 撤回 |
 | | `await` | 后台等到需要编排者处理（问题待转达、留言、该汇报、卡住） |
+| | `teachback prep\|check <任务> [--tag T] [--rev R] [--questions F]` | 设计文档的听讲测试：`prep` 生成全文版、展开层版与三级派发 prompt，`check` 判定并留档（状态信号「听讲」） |
 | | `report [--done]` | 报告 + 审计；`--done` 结束任务 |
 | 实现者 | `lane new\|set` | 开 / 关一条实现线（独立 worktree） |
 | | `try --lane L --idea "…"` | 提交一次尝试：冻结的正确性测试 + bench |

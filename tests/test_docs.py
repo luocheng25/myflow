@@ -1,0 +1,149 @@
+"""Design-document checks and `mf teachback` (user request 12-06), CPU only."""
+
+from __future__ import annotations
+
+import unittest
+
+from test_milestones import MilestoneBase
+from test_myflow import mf
+
+from myflow import guard, ms, teachback
+from myflow.core import PKG_ROOT
+
+LEGEND = ("图例：`→` 必要先后；`|` 穿插；「等 X」= 用之前等 X 到达；`b` = WG barrier；`b（不等 LDS 写）` = 会合前不等 LDS 写；\n"
+          "`[条件]` = 条件成立才做：写在行首管这一行余下的步骤，写在行中只管紧跟的一步。\n")
+CHART = "```text\n序言\n  发读 A(0) → 等 A(0) → b\n稳态：每个 k\n  [k > 0] 等 W(k) → 解码 | MFMA → b（不等 LDS 写）\n收尾\n  写出\n```\n"
+GOOD = ("# k\n\n## 1. 整体\n\n### 1.1 一次调用\n\n- **任务划分**：grid = 64 × 每列块 32 个 X。\n\n## 2. 各步\n\n### 2.1 前端\n\n"
+        "#### A. 排序\n\n- **流水线**（图例见下）：\n\n" + CHART + "\n" + LEGEND + "\n#### B. 量化\n\n"
+        "- **数据放置**：激活放 LDS（理由与实测见折叠里的表）。\n\n<details><summary>为什么</summary>\n\n"
+        "- 各形状的取值见折叠的表（折叠里不算）。\n\n</details>\n")
+FOLDS = "<details><summary>为什么这样排 · 实测</summary>\n\n- 依据：…\n\n</details>\n"
+
+
+def kernels_doc(extra=""):
+    return GOOD + extra + "\n" + FOLDS
+
+
+class DesignDocTest(unittest.TestCase):
+    def test_design_problems_catch_what_failed_a_teachback(self):
+        """mega-tp-a8w4-trim M18: the expanded layer pointed to folds for X / Y counts and the legend had no b variant
+        and no [condition] scope - the teach-back readers could not answer; these checks find each of them."""
+        self.assertEqual(ms.design_problems(kernels_doc()), [])
+        bad = ms.design_problems(GOOD.replace("grid = 64 × 每列块 32 个 X", "grid 由 C、X、Y 组成，取值见折叠的表"))
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("展开层把取值推给折叠：第 7 行「取值见折叠」", bad[0])
+        quoted = GOOD.replace("grid = 64", "不写「见折叠的表」，grid = 64")  # a template quoting the phrase
+        self.assertEqual(ms.design_problems(quoted), [])
+        in_chart = GOOD.replace("  写出\n", "  写出（各形状用哪种见折叠里的表）\n")  # flowcharts are expanded layer too
+        self.assertIn("见折叠里的表", ms.design_problems(in_chart)[0])
+        no_variant = GOOD.replace("`b（不等 LDS 写）` = 会合前不等 LDS 写；", "")
+        self.assertIn("b（不等 LDS 写）（第 21 行）", ms.design_problems(no_variant)[0])
+        no_scope = GOOD.replace("写在行首管这一行余下的步骤，写在行中只管紧跟的一步", "只在条件成立时做")
+        self.assertIn("[条件] 的作用范围", ms.design_problems(no_scope)[0])
+        no_legend = GOOD.replace(LEGEND, "")
+        self.assertIn("1 张流程图没有图例", ms.design_problems(no_legend)[0])
+        diagram = "## 1. 整体\n\n```text\nTP 层 → kernel → 跨卡求和\n```\n"  # arrows only: not a flowchart
+        self.assertEqual(ms.design_problems(diagram), [])
+
+    def test_numbering_and_pipeline_flowchart(self):
+        skip = "## 1. a\n\n### 1.1 b\n\n### 1.3 c\n\n## 3. d\n\n#### B. e\n"
+        bad = ms.design_problems(skip)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn("第 5 行「1.3 c」排在 1.1 之后", bad[0])
+        self.assertIn("第 7 行「3. d」排在 1 之后", bad[0])
+        self.assertIn("第 9 行「B. e」排在 开头 之后", bad[0])
+        prose = "## 1. a\n\n- **流水线**：先读、再算、再写。\n"
+        self.assertIn("流水线没有流程图：第 3 行", ms.design_problems(prose)[0])
+
+    def test_expanded_layer_drops_folds_only(self):
+        doc = "# t\n\n" + FOLDS + "\n```text\n<details>\n不是折叠\n```\n\n- 展开层\n"
+        out = ms.expanded_layer(doc)
+        self.assertNotIn("依据", out)
+        self.assertIn("不是折叠", out)
+        self.assertIn("- 展开层", out)
+
+    def test_teachback_rules_are_the_templates(self):
+        tpl = (PKG_ROOT / "templates" / "TEACHBACK.md").read_text(encoding="utf-8")
+        for rule in teachback.RULES + (teachback.EXTRA[3],):
+            self.assertIn(rule, tpl)
+
+
+class TeachbackTest(MilestoneBase):
+    def test_review_lists_design_problems_of_changed_docs(self):
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", 'doc.paths=["docs/*.md"]')
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.verify("L1")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        wt, d = tdir / "wt" / "_ms", tdir / "milestones" / "M1"
+        (wt / "docs" / "kernels.md").write_text(kernels_doc().replace(LEGEND, ""))
+        (d / "card.md").write_text("### M1\n**What**: raise SPEED\n**Why**: toy\n")
+        out = self.ok("ms", "review", "t1", "M1", "--session", "r1", "--card", d / "card.md", "-m", "doc")
+        self.assertIn("⚠ docs/kernels.md：1 张流程图没有图例", out)
+        self.assertIn("改完重新 mf ms review", out)
+
+    def answers(self, d, tag, counts):
+        for k, (label, n, yes, part, no) in counts.items():
+            (d / tag / f"L{k}.md").write_text(f"{label}；{n} 题：能答 {yes}、部分 {part}、答不了 {no}\n\n## T1\n…\n")
+
+    def test_teachback_prep_check_and_status_signal(self):
+        tdir, wt, _ = self.milestone1()
+        self.ok("set", "t1", 'doc.paths=["docs/*.md"]')
+        (wt / "docs" / "kernels.md").write_text(kernels_doc())
+        rc, out = mf("teachback", "prep", "t1")
+        self.assertEqual(rc, 3, out)  # no questions yet: mf writes a skeleton with «…» to fill
+        q = tdir / "teachback" / "questions.md"
+        self.assertIn("«", q.read_text())
+        rc, out = mf("teachback", "prep", "t1")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("«…» 没填", out)
+        fixed = tdir / "q.md"
+        fixed.write_text("# 题\n## 第 1 级：只读入口文档\n- T1 几步？\n- T2 怎么选？\n## 第 2 级：展开层\n- K1 grid？\n"
+                         "## 第 3 级：全文\n- Q1 为什么？\n- Q2 门槛？\n- Q3 协议？\n- Q4 确定性？\n- Q5 移植？\n")
+        out = self.ok("teachback", "prep", "t1", "--questions", fixed)
+        self.assertIn("听讲 tb1 已备好", out)
+        self.assertIn("设计文档 kernels.md", out)
+        d = tdir / "teachback"
+        self.assertIn("<details>", (d / "tb1" / "full" / "kernels.md").read_text())
+        self.assertNotIn("<details>", (d / "tb1" / "visible" / "kernels.md").read_text())
+        self.assertEqual((d / "tb1" / "visible" / "ENTRY.md").read_text(), (wt / "docs" / "ENTRY.md").read_text())
+        p2 = (d / "tb1" / "prompt-L2.md").read_text()
+        self.assertIn(str(d / "tb1" / "visible" / "kernels.md") + "（已去掉全部 `<details>` 折叠块", p2)
+        self.assertIn("「入口文档 + 设计文档展开层；1 题：能答 a、部分 b、答不了 c」", p2)
+        self.assertIn(teachback.RULES[0], p2)
+        self.assertNotIn("kernels.md", (d / "tb1" / "prompt-L1.md").read_text().split("## 规则")[0])
+        # a reader that ended without writing its file, then a level 3 below 80 %
+        self.answers(d, "tb1", {1: ("只读入口文档", 2, 2, 0, 0), 2: ("展开层", 1, 1, 0, 0)})
+        rc, out = mf("teachback", "check", "t1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("第 3 级没写结果文件 L3.md", out)
+        self.answers(d, "tb1", {3: ("全文", 5, 3, 2, 0)})
+        rc, out = mf("teachback", "check", "t1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("第 3 级（入口文档 + 设计文档全文）：5 题 能答 3、部分 2、答不了 0 ✗", out)
+        sigs = {s["code"]: s for s in guard.direction(self.st())}
+        self.assertEqual(sigs["teachback"]["level"], "warn")
+        self.answers(d, "tb1", {3: ("全文", 5, 4, 1, 0)})
+        out = self.ok("teachback", "check", "t1")
+        self.assertIn("听讲 tb1：2/0/0 · 1/0/0 · 4/1/0 → 通过", out)
+        sigs = {s["code"]: s for s in guard.direction(self.st())}
+        self.assertEqual((sigs["teachback"]["level"], sigs["quality"]["level"]), ("ok", "ok"), sigs)
+        # the design documents outgrow the teach-back: status says so; a later run may not answer fewer questions
+        (wt / "docs" / "kernels.md").write_text(kernels_doc("\n".join(f"- 新增第 {i} 条" for i in range(40))))
+        sig = {s["code"]: s for s in guard.direction(self.st())}["teachback"]
+        self.assertEqual(sig["level"], "info", sig)
+        self.assertIn("kernels.md 改了 40 行", sig["msg"])
+        self.ok("teachback", "prep", "t1")
+        self.answers(d, "tb2", {1: ("只读入口文档", 2, 2, 0, 0), 2: ("展开层", 1, 1, 0, 0), 3: ("全文", 5, 4, 1, 0)})
+        self.ok("teachback", "check", "t1", "--tag", "tb2")
+        (wt / "docs" / "kernels.md").write_text(kernels_doc().replace("grid = 64 × 每列块 32 个 X", "取值见折叠的表"))
+        sig = {s["code"]: s for s in guard.direction(self.st())}["quality"]
+        self.assertEqual(sig["level"], "warn", sig)
+        self.assertIn("kernels.md：展开层把取值推给折叠", sig["msg"])
+
+
+if __name__ == "__main__":
+    unittest.main()

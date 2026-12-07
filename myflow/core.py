@@ -26,7 +26,8 @@ PHASE_ZH = {
 LOOP_PHASES = ("plan", "implement", "verify", "integrate")
 # what counts as moving forward (vs. only being alive) and as telling the user (mf can only see what is recorded)
 PROGRESS_KINDS = ("attempt", "verify", "freeze", "lane.new", "lane.set", "hyp.add", "hyp.set", "ceiling", "ms.plan",
-                  "ms.bootstrap", "ms.prep", "ms.role", "ms.close", "ms.push", "oracle.accept", "phase")
+                  "ms.bootstrap", "ms.prep", "ms.role", "ms.close", "ms.push", "oracle.accept", "phase",
+                  "teachback.prep", "teachback")
 PROGRESS_NOTES = ("finding", "survey", "plan", "summary", "deadend", "lesson")
 PASS = "pass"
 VALID_VERDICTS = ("improved", "no_gain", "regression")
@@ -429,6 +430,7 @@ class State:
         self.bootstrap = None
         self.delegation = None  # user: "decide by the defaults until <time>" (mf decide --delegate)
         self.checks = {}  # correctness passes in clean worktrees, by code+tests key (user request 11-22: run once)
+        self.teachbacks = []  # mf teachback prep / check records, in order
         self.progress_ts, self.last_report_t = [], None
         self.created_t = self.events[0]["t"] if self.events else time.time()
         self.last_t = self.events[-1]["t"] if self.events else self.created_t
@@ -509,6 +511,8 @@ class State:
         elif k == "note":
             self.notes.append({"t": ev["t"], "title": ev.get("title", ""), "lane": lane, "kind": d.get("kind", "info"),
                                "file": d.get("file"), "by": ev["by"]})
+        elif k in ("teachback.prep", "teachback"):
+            self.teachbacks.append(dict(d, kind=k, t=ev["t"], title=ev.get("title", ""), by=ev["by"]))
         elif k == "steer":
             self.steers[d["n"]] = {"n": d["n"], "text": ev.get("title", ""), "lane": lane, "t": ev["t"],
                                    "acked": False, "ack": "", "by": ev["by"]}

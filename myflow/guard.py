@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+from pathlib import Path
 
 from myflow.core import (LANG_ZH, MS_TERMINAL, PHASES, audit_chain, file_hash, flatten, goalposts, lang_rule,
                          verify_valid)
@@ -356,19 +357,25 @@ def direction(st, now=None) -> list:
     else:
         sig("size", "规模", "ok")
 
-    # quality = the entry document stays readable (user request 11-22: easy to understand, not long)
+    # quality = the entry document stays readable (user request 11-22: easy to understand, not long), and the design
+    # documents next to it keep the template's rules (user request 12-06)
     entry = t["doc"].get("entry")
     doc = st.dir / "wt" / "_ms" / entry if entry else None
     if doc and doc.is_file():
         from myflow import ms
         text = doc.read_text(encoding="utf-8", errors="replace")
-        probs = ms.doc_problems(st, text)
+        ep = ms.doc_problems(st, text)
+        probs = ["入口文档：" + "；".join(ep)] if ep else []
+        probs += [f"{Path(rel).name}：" + "；".join(p) for rel, body in ms.design_docs(st, st.dir / "wt" / "_ms")
+                  for p in [ms.design_problems(body)] if p]
         if probs:
-            sig("quality", "质量", "warn", "入口文档：" + "；".join(probs))
+            sig("quality", "质量", "warn", "；".join(probs))
         else:
             sig("quality", "质量", "ok", f"入口文档 {ms.doc_core_lines(text)}/{ms.doc_budget(st)} 行")
     else:
         sig("quality", "质量", "ok")
+    from myflow import teachback
+    teachback.signal(st, sig)
 
     perf = sorted((m for m in st.milestones.values() if m.get("type") == "perf" and m["status"] in ("done", "dropped")),
                   key=lambda m: (m.get("close") or m.get("drop") or {}).get("t", 0))

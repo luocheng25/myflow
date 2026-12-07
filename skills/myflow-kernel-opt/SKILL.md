@@ -66,7 +66,7 @@ description: >-
 14. 入口文档 = 总入口（用户 11-22；12-04 改为“总入口”，标准与写法见 skill `myflow-review`）：是什么与支持范围 → 用法 → 设计概要 → 性能与精度 → 测试覆盖 → 风险 → 索引；
     评审 10 分钟能答出做什么、整体怎么做、为什么、做到什么程度、风险；只写当前设计，过程写进提交信息，每个 kernel 怎么做只链到 kernels.md。第 4 节写明基线、性能对照（实现、版本或提交、
     调用方式、各档实际选中的 kernel、是否同进程同协议）与精度参考（参考实现与容差）的来源。kernel 的逻辑设计写在同目录 `kernels.md`（用户 12-04：从前往后、分两层——展开层讲主线，
-    理由与实测折叠在每节末尾；新写、大改或删减后过听讲测试；模板 `/opt/myflow/templates/KERNELS.md`、`TEACHBACK.md`）；源码只留接口契约与关键不变量（用户 12-04，`/opt/myflow/templates/KERNEL_SOURCE.md`）。
+    理由与实测折叠在每节末尾；新写、大改或删减后过听讲测试：`mf teachback prep` → 派三个子 agent → `mf teachback check`；模板 `/opt/myflow/templates/KERNELS.md`、`TEACHBACK.md`）；源码只留接口契约与关键不变量（用户 12-04，`/opt/myflow/templates/KERNEL_SOURCE.md`）。
     **对比数据的来源**（用户 12-03）：每个新任务在 SPEC 第 3 节写明基线（必须：哪份代码、bench 怎么调用）与额外对照（可选：实现、版本、调用方式、为什么比它），需求确认时一起问；
     mf 表“对照”列只取整次 bench 第一个出现的 MF_REF impl（写法见 skill `myflow-bench`）。汇报、文档、卡片提到对照时写出实现名（如“对照 = mega_tp_m7，旧 TP 层”）。
 15. 子 agent 模型（用户 11-22）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用

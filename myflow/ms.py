@@ -186,34 +186,58 @@ EXAMPLE_COLUMNS = ("例子", "grid", "WG 数", "每 CU", "几轮")
 _GRID = re.compile(r"grid\s*[=＝]")
 
 
-def doc_lines(text: str) -> list:
-    """(line number, line, fence index or None, folded) per line: a fence line (delimiters included) carries its fence's
-    index; folded = inside a <details> block (written as HTML blocks at the start of a line, as GitHub needs, or inside
-    the HTML table rows mf doc gen writes: their lines start with <tr> or close a fold's <pre>)."""
+def _scan(text: str) -> list:
+    """doc_lines plus the fold depth after each line."""
     out, fence, fid, depth = [], None, -1, 0
     for n, ln in enumerate(text.splitlines(), 1):
         if fence:
-            out.append((n, ln, fid, depth > 0))
+            out.append((n, ln, fid, depth > 0, depth))
             fence = None if ln.strip().startswith(fence) else fence
             continue
         m = _MD_FENCE.match(ln)
         if m:
             fence, fid = m.group(1), fid + 1
-            out.append((n, ln, fid, depth > 0))
+            out.append((n, ln, fid, depth > 0, depth))
             continue
         html = ln.lstrip().lower()
         counted = html.startswith(("<details", "</details>", "<tr")) or "</pre></details>" in html
         opens = html.count("<details") if html.startswith(("<details", "<tr")) or "</pre></details>" in html else 0
         closes = html.count("</details>") if counted else 0
-        out.append((n, ln, None, depth > 0 or opens > 0))
+        folded = depth > 0 or opens > 0
         depth = max(0, depth + opens - closes)
+        out.append((n, ln, None, folded, depth))
     return out
 
 
+def doc_lines(text: str) -> list:
+    """(line number, line, fence index or None, folded) per line: a fence line (delimiters included) carries its fence's
+    index; folded = inside a <details> block (written as HTML blocks at the start of a line, as GitHub needs, or inside
+    the HTML table rows mf doc gen writes: their lines start with <tr> or close a fold's <pre>)."""
+    return [row[:4] for row in _scan(text)]
+
+
+_SUMMARY = re.compile(r"<summary[^>]*>(.*?)</summary>", re.S | re.I)
+
+
 def expanded_layer(text: str) -> str:
-    """The document without its <details> folds: what a reader sees before opening any of them."""
-    keep = "\n".join(ln for _, ln, _, folded in doc_lines(text) if not folded)
-    return re.sub(r"\n{3,}", "\n\n", keep).strip() + "\n"
+    """What a reader sees before opening any <details> fold: GitHub shows a closed fold as its <summary> line, so each
+    top-level fold becomes 「▸ title」 in place (the HTML around it stays: a fold in a table cell stays a cell)."""
+    rows, out, i = _scan(text), [], 0
+    while i < len(rows):
+        if not rows[i][3]:
+            out.append(rows[i][1])
+            i += 1
+            continue
+        j = i
+        while j < len(rows) - 1 and rows[j][4] > 0:
+            j += 1
+        m = _SUMMARY.search("\n".join(r[1] for r in rows[i:j + 1]))
+        title = " ".join(_html.unescape(re.sub(r"</?[A-Za-z][^<>]*>", "", m.group(1))).split()) if m else "（折叠）"
+        head = re.split(r"(?i)<details", rows[i][1], maxsplit=1)[0]
+        tail = re.split(r"(?i)</details>", rows[j][1])[-1] if "</details>" in rows[j][1].lower() else ""
+        out.append(f"{head}▸ {title}{tail}")
+        i = j + 1
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
 
 
 def _legend(lines: list) -> str:

@@ -2,7 +2,7 @@
 
 prep   copies the entry document and the design documents next to it - from the integration worktree (the milestone
        being closed, else the last closed one) or --rev - into teachback/<tag>/full/, the same with every <details> fold
-       of the design documents removed into teachback/<tag>/visible/, and writes one prompt per level from the task's
+       of the design documents collapsed to its title (what GitHub shows unopened) into teachback/<tag>/visible/, and writes one prompt per level from the task's
        fixed questions (teachback/questions.md; a skeleton is written on first use): 1 = entry document only,
        2 = entry document + expanded layer, 3 = full text. Each prompt names the only files its reader may open.
 check  reads the result files the readers wrote (L1.md, L2.md, L3.md, first line 「…；N 题：能答 a、部分 b、答不了 c」) and
@@ -123,7 +123,7 @@ def _prompt(st: State, tag: str, level: int, files: list, section: str, ids: lis
     label = LEVELS[level]
     lines = [f"# 听讲测试 第 {level} 级（{label}）· 任务 {st.id} · {tag}", "",
              "你是设计文档的听讲测试学员：没看过代码，只凭下面的文档回答固定问题。用简体中文作答。", "", "## 只读这些文件"]
-    lines += [f"- {f}" + ("（已去掉全部 `<details>` 折叠块：测的是展开层够不够）" if level == 2 and note else "")
+    lines += [f"- {f}" + ("（每个 `<details>` 折叠块只留标题行「▸ …」，即 GitHub 上不点开时看到的，正文已去掉：测的是展开层够不够）" if level == 2 and note else "")
               for f, note in files]
     lines += ["", "## 规则（原样）"] + [f"- {r}" for r in RULES]
     lines += ["", f"## 题目（{len(ids)} 题）", section, "", "## 输出（必须完成，这是最后一步）",

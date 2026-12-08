@@ -80,10 +80,11 @@ class DesignDocTest(unittest.TestCase):
             self.assertIn("任务划分不合表格格式：第 3 行" + why, got[0])
         self.assertEqual(ms.render_problems(ok), [])  # indented two spaces after a blank line: rendered inside the item
 
-    def test_expanded_layer_drops_folds_only(self):
+    def test_expanded_layer_keeps_fold_titles_only(self):
         doc = "# t\n\n" + FOLDS + "\n```text\n<details>\n不是折叠\n```\n\n- 展开层\n"
         out = ms.expanded_layer(doc)
         self.assertNotIn("依据", out)
+        self.assertIn("\n▸ 为什么这样排 · 实测\n", out)  # GitHub shows a closed fold as its title
         self.assertIn("不是折叠", out)
         self.assertIn("- 展开层", out)
 
@@ -134,6 +135,8 @@ class DocGenTest(unittest.TestCase):
         shown = ms.expanded_layer(new)
         self.assertNotIn("原子加进 out", shown)  # folds inside table cells are folds too
         self.assertIn("  → 收尾：写 routes", shown)
+        self.assertIn('<tr><td colspan="10">▸ 完整流程 · Qwen · 主路径 + Ⓑ 原子加</td></tr>', shown)  # titles stay
+        self.assertIn("\n▸ Ⓑ 原子加 · Qwen\n", shown)
         stale = new.replace("  写小表 → 读块头", "  写整套小表 → 读块头", 1)
         self.assertIn("完整流程不是最新", " ".join(ms.design_problems(stale)))
         # a title is the mapping: drop Ⓑ from it and the flow loses the pack; a renamed pack renames the titles
@@ -231,7 +234,7 @@ class TeachbackTest(MilestoneBase):
         self.assertNotIn("<details>", (d / "tb1" / "visible" / "kernels.md").read_text())
         self.assertEqual((d / "tb1" / "visible" / "ENTRY.md").read_text(), (wt / "docs" / "ENTRY.md").read_text())
         p2 = (d / "tb1" / "prompt-L2.md").read_text()
-        self.assertIn(str(d / "tb1" / "visible" / "kernels.md") + "（已去掉全部 `<details>` 折叠块", p2)
+        self.assertIn(str(d / "tb1" / "visible" / "kernels.md") + "（每个 `<details>` 折叠块只留标题行", p2)
         self.assertIn("「入口文档 + 设计文档展开层；1 题：能答 a、部分 b、答不了 c」", p2)
         self.assertIn(teachback.RULES[0], p2)
         self.assertNotIn("kernels.md", (d / "tb1" / "prompt-L1.md").read_text().split("## 规则")[0])

@@ -1,7 +1,7 @@
 ---
 name: design-doc-multivariant-pipeline-packs
 kind: technique
-summary: 一个 kernel 有多个变体时，流水线只画一张主路径图（不写选变体的条件），差别写成按字母叠加的改动包（折叠里的 diff），任务划分表加「流程」列，由 mf doc gen 生成每个变体的完整流程折叠进表格；比「一张图写满 [变体] 分支」好读，又不像每个变体各画一张那样大半重复
+summary: 多变体 kernel 的流水线只画一张主路径图，差别写成按字母叠加的改动包（折叠的 diff），表格加「流程」列，由 mf doc gen 生成各变体的完整流程折叠进表格：好读，又不重复
 applies: myflow 设计文档（kernels.md）里有多个变体（形状 / 模型 / 模式）的 kernel 流水线；与 arch / DSL 无关
 confidence: medium
 evidence: task mega-tp-a8w4-trim M24（notes/M24-pipeline-packs.md）；myflow f20f6eb（docgen.py、tests/test_docs.py DocGenTest）

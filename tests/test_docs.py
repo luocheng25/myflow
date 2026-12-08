@@ -224,6 +224,7 @@ class TeachbackTest(MilestoneBase):
                          "## 第 3 级：全文\n- Q1 为什么？\n- Q2 门槛？\n- Q3 协议？\n- Q4 确定性？\n- Q5 移植？\n")
         out = self.ok("teachback", "prep", "t1", "--questions", fixed)
         self.assertIn("听讲 tb1 已备好", out)
+        self.assertIn("teachback check t1 --tag tb1", out)  # the hint is a command that runs (it had task and action swapped)
         self.assertIn("设计文档 kernels.md", out)
         d = tdir / "teachback"
         self.assertIn("<details>", (d / "tb1" / "full" / "kernels.md").read_text())

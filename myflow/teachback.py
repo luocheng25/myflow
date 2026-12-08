@@ -179,7 +179,7 @@ def prep(a) -> int:
     print(f"派 3 个没看过代码的子 agent（{cli.SUBAGENT_MODEL}），可以并行，prompt 各一句：")
     for k in LEVELS:
         print(f"  第 {k} 级（{LEVELS[k]}）：先完整读 {d / f'prompt-L{k}.md'}，照它做听讲测试（只读它列出的文档）")
-    print(f"都写完后：{cli.MF} teachback {st.id} check --tag {tag}")
+    print(f"都写完后：{cli.MF} teachback check {st.id} --tag {tag}")
     cli._after(tdir)
     return 0
 
@@ -199,7 +199,7 @@ def check(a) -> int:
     tag = a.tag or (preps[-1]["tag"] if preps else None)
     prep_ev = next((x for x in reversed(preps) if x["tag"] == tag), None)
     if not prep_ev:
-        raise MfError(f"没有 {tag} 的记录：先 mf teachback {st.id} prep" if tag else f"先 mf teachback {st.id} prep")
+        raise MfError(f"没有 {tag} 的记录：先 mf teachback prep {st.id}" if tag else f"先 mf teachback prep {st.id}")
     d = tb_dir(st) / tag
     res, problems = {}, []
     for k in LEVELS:
@@ -266,16 +266,16 @@ def signal(st: State, sig) -> None:
     checks = _checks(st)
     if not checks:
         if st.phase == "report":
-            sig("teachback", "听讲", "warn", f"还没做听讲测试：报告前按模板测三级（mf teachback {st.id} prep）")
+            sig("teachback", "听讲", "warn", f"还没做听讲测试：报告前按模板测三级（mf teachback prep {st.id}）")
         return
     last = checks[-1]
     if not last.get("ok"):
-        sig("teachback", "听讲", "warn", f"{last['title']}：补文档后重测（mf teachback {st.id} prep）")
+        sig("teachback", "听讲", "warn", f"{last['title']}：补文档后重测（mf teachback prep {st.id}）")
         return
     grown = drift(st, last)
     if grown:
         sig("teachback", "听讲", "warn" if st.phase == "report" else "info",
-            f"{last['tag']} 通过后设计文档又改了（{'、'.join(grown)}）：新写、大改或删减后重测（mf teachback {st.id} prep）")
+            f"{last['tag']} 通过后设计文档又改了（{'、'.join(grown)}）：新写、大改或删减后重测（mf teachback prep {st.id}）")
     else:
         sig("teachback", "听讲", "ok", f"{last['tag']} 通过（{_counts(last.get('results') or {})}）")
 

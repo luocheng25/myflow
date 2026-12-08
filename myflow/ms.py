@@ -174,11 +174,11 @@ _B_TOKEN = re.compile(r"(?<![\w./-])b(?![\w/-])")
 _B_VARIANT = re.compile(r"(?<![\w./-])b（([^）\n]{1,30})）")
 _CONDITION = re.compile(r"(?:^|(?<=[\s→|（(]))\[[^\]\n]{1,60}\]")
 _SECTION = re.compile(r"^ {0,3}(#{2,4})[ \t]+(.*?)\s*$")
-_LAYOUT = re.compile(r"排布\s*\d+\s*[×xX]\s*\d+")
-# 任务划分's fixed first paragraph (user request 12-07), in this order: WGs per CU, WG tile, waves, layout; then grid = ...
-_DIVISION_HEAD = (("每 CU 几个 WG", re.compile(r"每\s*个?\s*CU[^。；，\n]{0,12}?WG")),
-                  ("WG tile", re.compile(r"WG\s*tile[^。；\n]{0,30}?×")),
-                  ("几个 wave", re.compile(r"\d+\s*个\s*wave")), ("排布 a×b", _LAYOUT))
+# 任务划分 is a variant table with these headers, then the grid formula (grid = ...), then an examples table, then the
+# rest (user requests 12-07, 12-08: text alone was confusing)
+TASK_COLUMNS = ("变体", "用在哪", "每 CU 几个 WG（受什么限）", "寄存器 → 每 SIMD 最多几个 wave", "LDS / WG", "WG tile", "wave 数",
+                "wave / SIMD（每个 WG → 满载）", "排布", "每个 wave 管什么")
+EXAMPLE_COLUMNS = ("例子", "grid", "WG 数", "每 CU", "几轮")
 _GRID = re.compile(r"grid\s*[=＝]")
 
 
@@ -252,6 +252,46 @@ def _numbering(lines: list) -> list:
     return bad
 
 
+def _row_cells(row: str) -> list:
+    cells = [c.strip() for c in re.split(r"(?<!\\)\|", row.strip())]
+    return cells[1 if cells and not cells[0] else 0:len(cells) - (len(cells) > 1 and not cells[-1])]
+
+
+def _md_tables(lines: list) -> list:
+    """[(index of the header line, header cells, data rows as cell lists)] of the GFM tables in lines."""
+    out, i = [], 0
+    while i + 1 < len(lines):
+        if lines[i].strip().startswith("|") and _MD_TABLE_RULE.match(lines[i + 1].strip()):
+            j = i + 2
+            while j < len(lines) and lines[j].strip().startswith("|"):
+                j += 1
+            out.append((i, _row_cells(lines[i]), [_row_cells(r) for r in lines[i + 2:j]]))
+            i = j
+        else:
+            i += 1
+    return out
+
+
+def _division_problem(block: list) -> str:
+    """Why a 任务划分 item is off its format (variant table, grid = ..., examples table), or ""."""
+    tables = _md_tables(block)
+    variants = next((t for t in tables if tuple(t[1]) == TASK_COLUMNS), None)
+    if variants is None:
+        return "的变体表表头不对" if any(tuple(t[1]) != EXAMPLE_COLUMNS for t in tables) else "缺变体表"
+    if not variants[2]:
+        return "的变体表没有行"
+    bad = [k + 1 for k, row in enumerate(variants[2]) if len(row) != len(TASK_COLUMNS) or not all(row)]
+    if bad:
+        return f"的变体表第 {bad[0]} 行列数不对或有空格（取值相同写「同上」）"
+    after = variants[0] + 2 + len(variants[2])
+    grid = next((k for k in range(after, len(block)) if _GRID.search(block[k])), None)
+    if grid is None:
+        return "的变体表之后缺 grid 公式（grid = …）"
+    if not any(tuple(t[1]) == EXAMPLE_COLUMNS and t[0] > grid and t[2] for t in tables):
+        return "的 grid 公式之后缺例子表"
+    return ""
+
+
 def design_problems(text: str) -> list:
     """What makes a layered design document fail its teach-back (template KERNELS.md):
     - the expanded layer (flowcharts included) sends the reader to a fold for values (「取值见折叠」「见折叠的表」);
@@ -261,8 +301,8 @@ def design_problems(text: str) -> list:
       收尾 or a b;
     - section numbers that skip or repeat;
     - a 流水线 item without its flowchart;
-    - a 任务划分 item off its fixed format: a first paragraph with, in order, WGs per CU, 「WG tile：行 × 列」, the
-      wave count and 「排布 a×b」; then the grid formula (grid = ...); then the rest."""
+    - a 任务划分 item off its fixed format: a variant table headed TASK_COLUMNS (one row per variant, no empty cell),
+      then the grid formula (grid = ...), then an examples table headed EXAMPLE_COLUMNS, then the rest."""
     lines, out = doc_lines(text), []
     refs = []
     for n, ln, _, folded in lines:
@@ -322,28 +362,17 @@ def design_problems(text: str) -> list:
     off = []
     for i, (n, ln, fid, folded) in enumerate(lines):
         if fid is None and not folded and re.match(r"^\s*[-*+] \*\*任务划分\*\*", ln):
-            block, head = [ln], [ln]
-            for _, nxt, f2, _ in lines[i + 1:]:
-                if f2 is not None or not nxt.strip() or not nxt.startswith((" ", "\t")):
+            block = [ln]
+            for _, nxt, f2, _ in lines[i + 1:]:  # the item: its blank and indented lines
+                if f2 is not None or (nxt.strip() and not nxt.startswith((" ", "\t"))):
                     break
                 block.append(nxt)
-                if len(head) == len(block) - 1 and not re.match(r"^\s+[-*+] ", nxt):
-                    head.append(nxt)  # the item's own paragraph, before its first sub-item
-            first, pos, miss, late = "\n".join(head), 0, [], []
-            for name, pat in _DIVISION_HEAD:  # each one after the previous ("每 SIMD 4 个 wave" in the 每 CU part is not the count)
-                m = pat.search(first, pos)
-                if m:
-                    pos = m.end()
-                else:
-                    (late if pat.search(first) else miss).append(name)
-            if miss or late:
-                off.append(f"第 {n} 行首段" + "，".join(x for x in (f"缺{'、'.join(miss)}" if miss else "",
-                                                                   "顺序不对" if late else "") if x))
-            elif not _GRID.search("\n".join(block), pos):
-                off.append(f"第 {n} 行 grid 公式（grid = …）不在首段四项之后")
+            problem = _division_problem(block)
+            if problem:
+                off.append(f"第 {n} 行{problem}")
     if off:
-        out.append("任务划分不合固定格式：" + "；".join(off[:4]) + (f" 等 {len(off)} 处" if len(off) > 4 else "")
-                   + "（首段依次写每 CU 几个 WG → WG tile → 几个 wave → 排布 a×b，再写 grid 公式，然后其余；模板 KERNELS.md）")
+        out.append("任务划分不合表格格式：" + "；".join(off[:4]) + (f" 等 {len(off)} 处" if len(off) > 4 else "")
+                   + "（依次写变体表 → grid = … → 例子表 → 其余；表头见模板 KERNELS.md）")
     return out
 
 

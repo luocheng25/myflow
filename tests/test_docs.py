@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unittest
 
 from test_milestones import MilestoneBase
@@ -18,10 +19,13 @@ VARIANTS = ("  | " + " | ".join(ms.TASK_COLUMNS) + " |\n  |" + "---|" * len(ms.T
             "  | 4 wave 版 | #11 | 4（寄存器） | 128 → 4 | 16 KiB | 64 行 × 128 通道 | 4 | 1 → 4 | 1×4 | 64 行 × 32 通道 |\n")
 EXAMPLES = "  | 例子 | grid | WG 数 | 每 CU | 几轮 |\n  |---|---|---|---|---|\n  | M4096 | (5, 1208) | 6040 | 75 | 19 |\n"
 DIVISION = "- **任务划分**：\n\n" + VARIANTS + "\n  - grid = 64 × 每列块 32 个 X。\n\n" + EXAMPLES
-GOOD = ("# k\n\n## 1. 整体\n\n### 1.1 一次调用\n\n" + DIVISION + "\n## 2. 各步\n\n### 2.1 前端\n\n"
-        "#### A. 排序\n\n- **流水线**（图例见下）：\n\n" + CHART + "\n" + LEGEND + "\n#### B. 量化\n\n"
-        "- **数据放置**：激活放 LDS（理由与实测见折叠里的表）。\n\n<details><summary>为什么</summary>\n\n"
-        "- 各形状的取值见折叠的表（折叠里不算）。\n\n</details>\n")
+# every kernel embeds its full flows in a table (user 12-08); generated from a 流程 column, as a writer starts it
+EMBED = "| 变体 | 用在哪 | 流程 |\n|---|---|---|\n| 排序 | #1 | 主路径 |\n"
+GOOD = docgen.generate(
+    "# k\n\n## 1. 整体\n\n### 1.1 一次调用\n\n" + DIVISION + "\n## 2. 各步\n\n### 2.1 前端\n\n"
+    "#### A. 排序\n\n- **流水线**（图例见下）：\n\n" + CHART + "\n" + LEGEND + "\n" + EMBED + "\n#### B. 量化\n\n"
+    "- **数据放置**：激活放 LDS（理由与实测见折叠里的表）。\n\n<details><summary>为什么</summary>\n\n"
+    "- 各形状的取值见折叠的表（折叠里不算）。\n\n</details>\n")[0]
 
 
 def kernels_doc(extra=""):
@@ -104,25 +108,27 @@ FLOW_DOC = ("## 1. a\n\n#### A. k\n\n- **任务划分**：\n\n"
 
 
 class DocGenTest(unittest.TestCase):
-    """mf doc gen (user request 12-08): full flows = main path + change packs, folded under the variant rows."""
+    """mf doc gen (user requests 12-08): full flows = main path + change packs, folded under the variant rows of the
+    task-division table; the 流程 column only starts a table, the fold titles say which packs each model takes."""
 
     def flow(self, text, title):
         return text.split(f"<summary>{title}</summary><pre>", 1)[1].split("</pre>", 1)[0]
 
     def test_generates_folds_under_variant_rows(self):
         self.assertIn("完整流程不是最新", " ".join(ms.design_problems(FLOW_DOC)))
-        new, probs, count = docgen.generate(FLOW_DOC)
-        self.assertEqual((probs, count), ([], 3))
+        new, probs, count, bare = docgen.generate(FLOW_DOC)
+        self.assertEqual((probs, count, bare), ([], 3, []))
         self.assertIn('<tr><td>块 16</td><td><code>#4</code></td>', new)  # the Markdown table became HTML
-        self.assertEqual(new.count('<td colspan="11">'), 2)
-        qwen = self.flow(new, "完整流程 · Qwen · 主路径 + Ⓑ")
+        self.assertNotIn("<th>流程</th>", new)  # without the 流程 column
+        self.assertEqual(new.count('<td colspan="10">'), 2)
+        qwen = self.flow(new, "完整流程 · Qwen · 主路径 + Ⓑ 原子加")  # the titles name the packs
         self.assertIn("  → 算每行在 out 里的偏移 ◀\n稳态：第 u 对", qwen)
         self.assertIn("  → 收尾：原子加进 out ◀", qwen)
         self.assertNotIn("◀", self.flow(new, "完整流程 · DS · 主路径"))
-        both = self.flow(new, "完整流程 · DS · 主路径 + Ⓐ Ⓑ")
+        both = self.flow(new, "完整流程 · DS · 主路径 + Ⓐ 常驻 + Ⓑ 原子加")
         self.assertIn("读进寄存器、常驻 ◀", both)
         self.assertIn("发读下一对的第 k 块 | 等 W(u, k) → 4·S 条 MFMA ◀", both)  # the ~ rule took the LDS read out
-        self.assertEqual(docgen.generate(new)[0], new)  # idempotent
+        self.assertEqual(docgen.generate(new)[0], new)  # idempotent: the fold titles are the source now
         self.assertEqual(ms.design_problems(new), [])  # the HTML variant table passes the 任务划分 format
         self.assertEqual(ms.render_problems(new), [])
         shown = ms.expanded_layer(new)
@@ -130,15 +136,37 @@ class DocGenTest(unittest.TestCase):
         self.assertIn("  → 收尾：写 routes", shown)
         stale = new.replace("  写小表 → 读块头", "  写整套小表 → 读块头", 1)
         self.assertIn("完整流程不是最新", " ".join(ms.design_problems(stale)))
+        # a title is the mapping: drop Ⓑ from it and the flow loses the pack; a renamed pack renames the titles
+        fewer = docgen.generate(new.replace("· 主路径 + Ⓐ 常驻 + Ⓑ 原子加<", "· 主路径 + Ⓐ<"))[0]
+        self.assertNotIn("原子加进 out", self.flow(fewer, "完整流程 · DS · 主路径 + Ⓐ 常驻"))
+        renamed = new.replace("<summary>Ⓐ 常驻 · 块 32", "<summary>Ⓐ 激活常驻 · 块 32")
+        self.assertIn("完整流程不是最新", " ".join(ms.design_problems(renamed)))
+        self.assertIn("· 主路径 + Ⓐ 激活常驻 + Ⓑ 原子加<", docgen.generate(renamed)[0])
+
+    def test_tables_left_with_a_flow_column_and_rows_without_flows(self):
+        new = docgen.generate(FLOW_DOC)[0]
+        rows = [ln for ln in new.split("\n") if ln.startswith("<tr><td>")]
+        old = new.replace("<th>每个 wave 管什么</th></tr>", "<th>每个 wave 管什么</th><th>流程</th></tr>")
+        old = old.replace('colspan="10"', 'colspan="11"')
+        old = old.replace(rows[0], rows[0][:-5] + "<td>Qwen：Ⓑ；DS：主路径</td></tr>")
+        old = old.replace(rows[1], rows[1][:-5] + "<td>DS：Ⓐ</td></tr>")  # mf f20f6eb kept the column in HTML
+        moved = docgen.generate(old)[0]
+        self.assertNotIn("<th>流程</th>", moved)
+        self.assertIn("<summary>完整流程 · DS · 主路径 + Ⓐ 常驻</summary>", moved)  # the column wins once
+        lost = re.sub(r'<tr><td colspan="10"><details><summary>完整流程 · DS · 主路径 \+ Ⓐ.*?</td></tr>\n', "",
+                      new, flags=re.S)
+        self.assertIn("「块 32」下面没有完整流程", " ".join(docgen.generate(lost)[1]))
+        bare = new.replace(new[new.index("<table>"):new.index("</table>") + len("</table>")], "")
+        self.assertIn("流程没有嵌进表格：「A. k」", " ".join(ms.design_problems(bare)))
 
     def test_reports_packs_that_do_not_apply(self):
         cases = ((FLOW_DOC.replace("-   → 等 mq → 写进 LDS → b\n", "-   → 等 ms → 写进 LDS → b\n"),
                   "Ⓐ 的「→ 等 ms → 写进 LDS → b」在叠到这里的图里找不到"),
-                 (FLOW_DOC.replace("DS：Ⓐ Ⓑ", "DS：Ⓒ"), "流程格用了 Ⓒ，这一节没有这个改动包"),
+                 (FLOW_DOC.replace("DS：Ⓐ Ⓑ", "DS：Ⓒ"), "「DS」用了 Ⓒ，这一节没有这个改动包"),
                  (FLOW_DOC.replace("~ 「| 从 LDS 读 A(k) 」→「」", "~ 「从 HBM 读」→「」"), "Ⓐ 的「从 HBM 读」"),
                  (FLOW_DOC.replace("DS：Ⓐ Ⓑ", "DS：全部"), "写「主路径」或改动包的字母"))
         for doc, why in cases:
-            new, probs, _ = docgen.generate(doc)
+            new, probs, _, _ = docgen.generate(doc)
             self.assertEqual(new, doc)  # nothing written while a pack fails
             self.assertIn(why, " ".join(probs))
             self.assertIn("完整流程生成不了", " ".join(ms.design_problems(doc)))

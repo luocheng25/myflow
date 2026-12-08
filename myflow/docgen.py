@@ -1,13 +1,16 @@
-"""Generated full flows in design documents (user request 12-08: a flowchart that mixes several variants' branches
-cannot be read; one chart per variant repeats itself).
+"""Full flows embedded in the task-division tables of design documents (user requests 12-08: a flowchart that mixes
+several variants' branches cannot be read, one chart per variant repeats itself; then: drop the 流程 column, every
+kernel embeds its flows in its table).
 
 A section's 流水线 is one main-path chart without variant conditions, plus change packs: folds
-`<details><summary>Ⓐ name · who uses it</summary>` that each hold a ```diff block. A table of the section with a 流程
-column says, per variant, which packs go on top of the main path (`Qwen TP2：Ⓑ Ⓒ；DS / MTP：主路径`). `mf doc gen`
-turns that table into HTML (a Markdown table cell cannot hold a chart) and writes, under each of its rows, the full
-flow of every variant its 流程 cell names: the main path with those packs applied in letter order, folded, with ◀ on
-the lines that differ from the main path. The main chart, the packs and the 流程 cells are the source; the flows are
-generated, and design_problems reports them stale until `mf doc gen` runs again.
+`<details><summary>Ⓐ name · who uses it</summary>` that each hold a ```diff block. Under every row of the section's
+task-division table (a section whose rows are roles or different kernels: a 「变体 | 用在哪」 table under the main
+chart) a full-width row folds the full flow of each model the row covers: the main path with its packs applied in
+letter order, ◀ on the lines that differ from the main path, titled `完整流程 · <model> · 主路径 + Ⓑ <name> + …`.
+Those titles say which packs each model takes: `mf doc gen` rewrites the flows (and the pack names) under them. To
+start a table, give it a last 流程 column (`Qwen TP2：Ⓑ Ⓒ；DS / MTP：主路径`, or `主路径` alone): mf doc gen turns it
+into HTML (a Markdown table cell cannot hold a chart) without that column. design_problems reports flows that cannot be
+generated or are stale, and 流水线 items whose section embeds no flows.
 
 Pack diff lines: `  …` separates hunks; ` ` keeps a line, `-` drops one, `+` adds one (the chart line as written,
 indentation included; a kept or dropped line ending in … matches any line with that prefix); `~ 「a」→「b」` replaces a
@@ -26,14 +29,16 @@ from myflow.core import atomic_write
 LETTERS = "".join(chr(c) for c in range(0x24B6, 0x24D0))  # Ⓐ … Ⓩ
 FLOW_COLUMN = "流程"
 TITLE = "完整流程"
+MAIN = "主路径"
 MARK = " ◀"
 _HEADING = re.compile(r"^ {0,3}(#{2,4})[ \t]+(.*?)\s*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t]*([^`\s]*)")
 _PIPELINE = re.compile(r"^\s*[-*+] \*\*流水线\*\*")
-_PACK = re.compile(r"^<details><summary>([Ⓐ-Ⓩ])")
+_PACK = re.compile(r"^<details><summary>([Ⓐ-Ⓩ])(.*?)</summary>")
 _RULE = re.compile(r"^~ 「(.*?)」→「(.*?)」\s*$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$")
-_GENERATED_ROW = '<tr><td colspan="'
+_FLOW_ROW = '<tr><td colspan="'
+HOW = f"表格最后临时加一列「{FLOW_COLUMN}」写各模型叠哪些改动包（只有一种流程写「{MAIN}」），再运行 mf doc gen <文件>"
 
 
 class GenError(ValueError):
@@ -106,19 +111,20 @@ def _main_chart(lines: list, a: int, b: int):
 
 
 def _packs(lines: list, a: int, b: int) -> dict:
-    """{letter: diff lines} of the section's change packs."""
+    """{letter: (name, diff lines)} of the section's change packs; the name is the title up to its first ·."""
     out, i = {}, a
     while i < b:
         m = _PACK.match(lines[i])
         if not m:
             i += 1
             continue
+        name = re.split(r"\s*·\s*", _plain(m.group(2)), maxsplit=1)[0].strip().replace(" + ", "＋")
         j = i + 1
         while j < b and not lines[j].startswith("</details>"):
             f = _FENCE.match(lines[j])
             if f and f.group(2).lower() == "diff":
                 body, j = _fence_body(lines, j, b)
-                out.setdefault(m.group(1), body)
+                out.setdefault(m.group(1), (name, body))
                 continue
             j += 1
         i = j + 1
@@ -185,21 +191,79 @@ def entries(cell: str, row_label: str) -> list:
     for part in [p.strip() for p in _plain(cell).split("；") if p.strip()]:
         label, spec = part.split("：", 1) if "：" in part else (row_label, part)
         letters = re.findall(f"[{LETTERS}]", spec)
-        if not letters and "主路径" not in spec:
-            raise GenError(f"流程格「{part[:30]}」：写「主路径」或改动包的字母（Ⓐ Ⓑ …）")
+        if not letters and MAIN not in spec:
+            raise GenError(f"流程格「{part[:30]}」：写「{MAIN}」或改动包的字母（Ⓐ Ⓑ …）")
         out.append((label.strip(), sorted(set(letters), key=LETTERS.index)))
     if not out:
         raise GenError(f"「{row_label}」的流程格是空的")
     return out
 
 
-def full_flow(main: list, packs: dict, letters: list) -> list:
+def _title_entry(summary: str, row_label: str) -> tuple:
+    """(label, letters) of a generated fold's title `完整流程 · <label> · 主路径 + Ⓑ <name> + …` (or `+ Ⓑ Ⓒ`)."""
+    s = _plain(summary)
+    k = s.rfind(f" · {MAIN}")
+    if not s.startswith(f"{TITLE} · ") or k < 0:
+        raise GenError(f"「{row_label}」下面的折叠标题「{s[:30]}」要写成「{TITLE} · 模型 · {MAIN} + Ⓑ …」")
+    letters = []
+    for part in [p.strip() for p in s[k + 3:].split(" + ")[1:]]:
+        if re.fullmatch(f"[{LETTERS}](?:\\s+[{LETTERS}])*", part):
+            letters += part.split()
+        elif part and part[0] in LETTERS:
+            letters.append(part[0])
+        else:
+            raise GenError(f"「{row_label}」的折叠标题「{s[:30]}」：{MAIN}后面写「 + Ⓑ 名字」")
+    return s[len(TITLE) + 3:k].strip() or row_label, sorted(set(letters), key=LETTERS.index)
+
+
+def full_flow(main: list, packs: dict, letters: list, label: str = "") -> list:
     chart = list(main)
     for x in letters:
         if x not in packs:
-            raise GenError(f"流程格用了 {x}，这一节没有这个改动包")
-        chart = apply_pack(chart, *parse_pack(packs[x], x), x)
+            raise GenError(f"「{label}」用了 {x}，这一节没有这个改动包")
+        chart = apply_pack(chart, *parse_pack(packs[x][1], x), x)
     return chart
+
+
+def _md_table(lines: list, i: int, end: int):
+    """(header cells, [(row cells, None)], index after) of a Markdown table with a 流程 column at lines[i] (HTML)."""
+    if not (lines[i].strip().startswith("|") and i + 1 < end and _TABLE_RULE.match(lines[i + 1])):
+        return None
+    head = _cells(lines[i])
+    if FLOW_COLUMN not in head:
+        return None
+    k, rows = i + 2, []
+    while k < end and lines[k].strip().startswith("|"):
+        rows.append(([_cell_html(c) for c in _cells(lines[k])], None))
+        k += 1
+    return [_cell_html(c) for c in head], rows, k
+
+
+def _html_table(lines: list, i: int, end: int):
+    """(header cells, [(row cells, titles of the folds under the row)], index after) of an HTML table written by this
+    module (rows followed by flow rows, or a 流程 column left by an older version) at lines[i]."""
+    if lines[i].strip() != "<table>":
+        return None
+    k = i + 1
+    while k < end and lines[k].strip() != "</table>":
+        k += 1
+    block = lines[i + 1:k]
+    head = next((re.findall(r"<th>(.*?)</th>", x) for x in block if x.startswith("<thead>")), [])
+    rows, flow = [], None
+    for x in block:
+        if flow is None and x.startswith("<tr><td>"):
+            rows.append((re.findall(r"<td>(.*?)</td>", x), []))
+            continue
+        if flow is None and not x.startswith(_FLOW_ROW):
+            continue
+        flow = (flow or []) + [x]
+        if x.rstrip().endswith("</td></tr>"):
+            if rows:
+                rows[-1][1].extend(re.findall(r"<summary>(.*?)</summary>", "\n".join(flow)))
+            flow = None
+    if FLOW_COLUMN not in [_plain(h) for h in head] and not any(t for _, t in rows):
+        return None
+    return head, rows, k + 1
 
 
 def _flow_row(ncol: int, flows: list) -> list:
@@ -207,92 +271,92 @@ def _flow_row(ncol: int, flows: list) -> list:
     for title, chart in flows:
         body = "\n".join(html.escape(ln, quote=False) for ln in chart if ln.strip())
         parts.append(f"<details><summary>{html.escape(title, quote=False)}</summary><pre>{body}</pre></details>")
-    return (f'{_GENERATED_ROW}{ncol}">' + "".join(parts) + "</td></tr>").split("\n")
+    return (f'{_FLOW_ROW}{ncol}">' + "".join(parts) + "</td></tr>").split("\n")
 
 
-def _table_at(lines: list, i: int, end: int):
-    """(header cells, data rows [cells as HTML], index after the table) of a table with a 流程 column at lines[i]:
-    a Markdown table (converted) or an HTML table written by this module; None for any other line."""
-    ln = lines[i]
-    if ln.strip().startswith("|") and i + 1 < end and _TABLE_RULE.match(lines[i + 1]):
-        head = _cells(ln)
-        if FLOW_COLUMN not in head:
-            return None
-        k, rows = i + 2, []
-        while k < end and lines[k].strip().startswith("|"):
-            rows.append([_cell_html(c) for c in _cells(lines[k])])
-            k += 1
-        return [_cell_html(c) for c in head], rows, k
-    if ln.strip() != "<table>":
-        return None
-    k = i + 1
-    while k < end and lines[k].strip() != "</table>":
-        k += 1
-    block = lines[i + 1:k]
-    head = next((re.findall(r"<th>(.*?)</th>", x) for x in block if x.startswith("<thead>")), [])
-    if FLOW_COLUMN not in [_plain(h) for h in head]:
-        return None
-    rows = [re.findall(r"<td>(.*?)</td>", x) for x in block if x.startswith("<tr><td>")]
-    return head, rows, k + 1
+def _flow_table(head: list, rows: list, main: list, packs: dict) -> tuple:
+    """(HTML lines, number of flows): the table without a 流程 column, each row followed by its models' full flows
+    (which packs: the row's 流程 cell if the table still has the column, else the titles of the folds under it)."""
+    plain = [_plain(h) for h in head]
+    col = plain.index(FLOW_COLUMN) if FLOW_COLUMN in plain else None
+    keep = [h for k, h in enumerate(head) if k != col]
+    out = ["<table>", "<thead><tr>" + "".join(f"<th>{h}</th>" for h in keep) + "</tr></thead>", "<tbody>"]
+    count = 0
+    for cells, titles in rows:
+        name = _plain(cells[0]) if cells else ""
+        if len(cells) != len(head):
+            raise GenError(f"「{name}」这一行有 {len(cells)} 格、表头 {len(head)} 格")
+        if col is not None:
+            todo = entries(cells[col], name)
+        elif titles:
+            todo = [_title_entry(t, name) for t in titles]
+        else:
+            raise GenError(f"「{name}」下面没有完整流程：{HOW}")
+        flows = []
+        for label, letters in todo:
+            chart = full_flow(main, packs, letters, label)
+            title = f"{TITLE} · {label} · {MAIN}" + "".join(f" + {x} {packs[x][0]}".rstrip() for x in letters)
+            flows.append((title, [ln + (MARK if ln not in main else "") for ln in chart]))
+        count += len(flows)
+        out += ["<tr>" + "".join(f"<td>{c}</td>" for k, c in enumerate(cells) if k != col) + "</tr>",
+                *_flow_row(len(keep), flows)]
+    return out + ["</tbody>", "</table>"], count
 
 
 def generate(text: str) -> tuple:
-    """(new text, problems, number of full flows): every table with a 流程 column as HTML with its rows' full flows."""
+    """(new text, problems, number of full flows, sections with a 流水线 but no embedded flows)."""
     lines = text.split("\n")
-    out, problems, count = [], [], 0
+    out, problems, count, bare = [], [], 0, []
     for a, b, title in _sections(lines):
         main, packs = _main_chart(lines, a, b), _packs(lines, a, b)
-        i = a
+        pipeline, tables, i = False, 0, a
         while i < b:
             if _FENCE.match(lines[i]):
                 body_end = min(_fence_body(lines, i, b)[1], b)
                 out += lines[i:body_end]
                 i = body_end
                 continue
-            found = _table_at(lines, i, b)
+            pipeline = pipeline or bool(_PIPELINE.match(lines[i]))
+            found = _md_table(lines, i, b) or _html_table(lines, i, b)
             if not found:
                 out.append(lines[i])
                 i += 1
                 continue
             head, rows, end = found
+            tables += 1
             try:
                 if main is None:
-                    raise GenError("有「流程」列，但这一节的流水线下面没有主路径图")
-                col = [_plain(h) for h in head].index(FLOW_COLUMN)
-                table = ["<table>", "<thead><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr></thead>", "<tbody>"]
-                for row in rows:
-                    if len(row) != len(head):
-                        raise GenError(f"「{_plain(row[0]) if row else ''}」这一行有 {len(row)} 格、表头 {len(head)} 格")
-                    flows = []
-                    for label, letters in entries(row[col], _plain(row[0])):
-                        name = "主路径" + ("".join(f" + {x}" if k == 0 else f" {x}" for k, x in enumerate(letters)))
-                        flows.append((f"{TITLE} · {label} · {name}", full_flow(main, packs, letters)))
-                        count += 1
-                    marked = [(t, [ln + (MARK if ln not in main else "") for ln in c]) for t, c in flows]
-                    table += ["<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>", *_flow_row(len(head), marked)]
-                table += ["</tbody>", "</table>"]
+                    raise GenError("有完整流程，但这一节的流水线下面没有主路径图")
+                table, n = _flow_table(head, rows, main, packs)
             except GenError as e:
                 problems.append(f"「{title}」：{e}")
                 out += lines[i:end]
                 i = end
                 continue
+            count += n
             if out and out[-1].strip():
                 out.append("")
             out += table
             if end < len(lines) and lines[end].strip():
                 out.append("")
             i = end
-    return "\n".join(out), problems, count
+        if pipeline and not tables:
+            bare.append(title)
+    return "\n".join(out), problems, count, bare
 
 
 def problems(text: str) -> list:
-    """What design_problems reports: packs that do not apply, and full flows older than their sources."""
-    new, probs, _ = generate(text)
+    """What design_problems reports: flows that cannot be generated or are stale, and kernels that embed none."""
+    new, probs, _, bare = generate(text)
+    out = []
     if probs:
-        return ["完整流程生成不了：" + "；".join(probs[:3]) + (f" 等 {len(probs)} 处" if len(probs) > 3 else "")]
-    if new != text:
-        return ["完整流程不是最新：主路径图、改动包或「流程」列改过以后没有重新生成（运行 mf doc gen <文件>）"]
-    return []
+        out.append("完整流程生成不了：" + "；".join(probs[:3]) + (f" 等 {len(probs)} 处" if len(probs) > 3 else ""))
+    elif new != text:
+        out.append("完整流程不是最新：主路径图、改动包或完整流程的标题改过以后没有重新生成（运行 mf doc gen <文件>）")
+    if bare:
+        out.append("流程没有嵌进表格：" + "、".join(f"「{t}」" for t in bare[:4]) + (f" 等 {len(bare)} 节" if len(bare) > 4 else "")
+                   + f"（每个变体行下面嵌入它的完整流程：{HOW}）")
+    return out
 
 
 def run(a) -> int:
@@ -300,7 +364,9 @@ def run(a) -> int:
     for p in a.paths:
         path = Path(p)
         text = path.read_text(encoding="utf-8")
-        new, probs, count = generate(text)
+        new, probs, count, bare = generate(text)
+        for t in bare:
+            print(f"[mf] ⚠ {p}：「{t}」的流程没有嵌进表格（{HOW}）", file=sys.stderr)
         if probs:
             bad += 1
             for x in probs:
@@ -313,12 +379,14 @@ def run(a) -> int:
         else:
             atomic_write(path, new)
             print(f"{p}：已生成 {count} 张完整流程")
+        bad += bool(a.check and bare and not probs)
     return 1 if bad else 0
 
 
 def add_parser(cmd_factory) -> None:
-    s = cmd_factory("doc", run, "design docs: gen writes each variant's full flow (main path + its change packs) under the "
-                    "rows of every table with a 流程 column; --check only reports")
+    s = cmd_factory("doc", run, "design docs: gen writes each variant's full flow (main path + its change packs) under its "
+                    "row of the task-division table; --check only reports")
     s.add_argument("action", choices=["gen"])
     s.add_argument("paths", nargs="+", metavar="file")
-    s.add_argument("--check", action="store_true", help="exit 1 if a full flow is stale or a pack does not apply")
+    s.add_argument("--check", action="store_true",
+                   help="exit 1 if a full flow is stale, a pack does not apply or a kernel embeds no flows")

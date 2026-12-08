@@ -129,7 +129,7 @@ def render_problems(text: str) -> list:
       line with no blank line in between;
     - a table right below a list item or quote with no blank line: its rows become the item's lazy continuation text;
     - a table whose header and delimiter rows have different cell counts (an unescaped | inside a cell)."""
-    out, fence, comment, html, item = [], None, False, None, None
+    out, fence, comment, html, item, pre = [], None, False, None, None, False
     lines = text.splitlines()
     for n, ln in enumerate(lines, 1):
         if fence:
@@ -137,9 +137,12 @@ def render_problems(text: str) -> list:
         elif comment:
             comment = "-->" not in ln
         elif html:
+            was = pre  # inside a <pre> (the full flows mf doc gen writes): chart text, not Markdown
+            if "<pre" in ln or "</pre>" in ln:
+                pre = ln.rfind("<pre") > ln.rfind("</pre>")
             if not ln.strip():
-                html = None
-            elif html[1] and _MD_BLOCK.match(ln):
+                html, pre = None, False
+            elif html[1] and not was and _MD_BLOCK.match(ln):
                 out.append(f"第 {n} 行「{ln.strip()[:40]}」在第 {html[0]} 行 `{html[1]}` 开始的 HTML 块里，"
                            "GitHub 会原样显示（HTML 行后空一行）")
                 html = (html[0], "")
@@ -327,9 +330,10 @@ def design_problems(text: str) -> list:
     - section numbers that skip or repeat;
     - a 流水线 item without its flowchart;
     - a 任务划分 item off its fixed format: a variant table headed TASK_COLUMNS (one row per variant, no empty cell;
-      a last 流程 column allowed, and the HTML form mf doc gen writes), then the grid formula (grid = ...), then an
-      examples table headed EXAMPLE_COLUMNS, then the rest;
-    - full flows (docgen) that a change pack cannot produce, or that are older than the main chart / packs / 流程."""
+      the HTML form mf doc gen writes, or a last 流程 column before it ran), then the grid formula (grid = ...), then
+      an examples table headed EXAMPLE_COLUMNS, then the rest;
+    - full flows (docgen) that a change pack cannot produce or that are stale, and a 流水线 whose section embeds no
+      full flows in a table (user 12-08: every kernel)."""
     lines, out = doc_lines(text), []
     refs = []
     for n, ln, _, folded in lines:

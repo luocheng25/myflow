@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import html as _html
 import json
 import re
 import shutil
@@ -24,7 +25,7 @@ import time
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from myflow import cli, guard, render
+from myflow import cli, docgen, guard, render
 from myflow.core import (LANG_ZH, MS_TERMINAL, PASS, PKG_ROOT, MfError, MfRefused, State, append_event, atomic_write,
                          cjk_share, file_hash, gate_key, lang_rule, sha16, task_dir_of, verify_valid)
 from myflow.gitops import (DEFAULT_IGNORE, commit_tree, delete_tag, ensure_worktree, git, github_web, is_ancestor,
@@ -184,7 +185,8 @@ _GRID = re.compile(r"grid\s*[=＝]")
 
 def doc_lines(text: str) -> list:
     """(line number, line, fence index or None, folded) per line: a fence line (delimiters included) carries its fence's
-    index; folded = inside a <details> block (written as HTML blocks at the start of a line, as GitHub needs)."""
+    index; folded = inside a <details> block (written as HTML blocks at the start of a line, as GitHub needs, or inside
+    the HTML table rows mf doc gen writes: their lines start with <tr> or close a fold's <pre>)."""
     out, fence, fid, depth = [], None, -1, 0
     for n, ln in enumerate(text.splitlines(), 1):
         if fence:
@@ -197,8 +199,9 @@ def doc_lines(text: str) -> list:
             out.append((n, ln, fid, depth > 0))
             continue
         html = ln.lstrip().lower()
-        opens = html.count("<details") if html.startswith("<details") else 0
-        closes = html.count("</details>") if html.startswith(("<details", "</details>")) else 0
+        counted = html.startswith(("<details", "</details>", "<tr")) or "</pre></details>" in html
+        opens = html.count("<details") if html.startswith(("<details", "<tr")) or "</pre></details>" in html else 0
+        closes = html.count("</details>") if counted else 0
         out.append((n, ln, None, depth > 0 or opens > 0))
         depth = max(0, depth + opens - closes)
     return out
@@ -272,18 +275,40 @@ def _md_tables(lines: list) -> list:
     return out
 
 
+def _html_table(block: list):
+    """(index after </table>, header cells, data rows) of the HTML table in block, as text, or None: mf doc gen writes
+    a table with a 流程 column as HTML (its generated full-flow rows, <tr><td colspan=…>, are not data rows)."""
+    start = next((k for k, ln in enumerate(block) if ln.strip() == "<table>"), None)
+    if start is None:
+        return None
+    end = next((k for k in range(start, len(block)) if block[k].strip() == "</table>"), len(block) - 1)
+    rows = block[start:end + 1]
+
+    def plain(cell):
+        return _html.unescape(re.sub(r"<[^>]+>", "", cell)).strip()
+
+    head = next((re.findall(r"<th>(.*?)</th>", x) for x in rows if x.startswith("<thead>")), [])
+    data = [re.findall(r"<td>(.*?)</td>", x) for x in rows if x.startswith("<tr><td>")]
+    return end + 1, [plain(h) for h in head], [[plain(c) for c in r] for r in data]
+
+
 def _division_problem(block: list) -> str:
     """Why a 任务划分 item is off its format (variant table, grid = ..., examples table), or ""."""
     tables = _md_tables(block)
-    variants = next((t for t in tables if tuple(t[1]) == TASK_COLUMNS), None)
-    if variants is None:
-        return "的变体表表头不对" if any(tuple(t[1]) != EXAMPLE_COLUMNS for t in tables) else "缺变体表"
-    if not variants[2]:
+    heads = (TASK_COLUMNS, TASK_COLUMNS + (docgen.FLOW_COLUMN,))
+    html = _html_table(block)
+    if html and tuple(html[1]) in heads:
+        after, rows, width = html[0], html[2], len(html[1])
+    else:
+        variants = next((t for t in tables if tuple(t[1]) in heads), None)
+        if variants is None:
+            return "的变体表表头不对" if html or any(tuple(t[1]) != EXAMPLE_COLUMNS for t in tables) else "缺变体表"
+        after, rows, width = variants[0] + 2 + len(variants[2]), variants[2], len(variants[1])
+    if not rows:
         return "的变体表没有行"
-    bad = [k + 1 for k, row in enumerate(variants[2]) if len(row) != len(TASK_COLUMNS) or not all(row)]
+    bad = [k + 1 for k, row in enumerate(rows) if len(row) != width or not all(row)]
     if bad:
         return f"的变体表第 {bad[0]} 行列数不对或有空格（取值相同写「同上」）"
-    after = variants[0] + 2 + len(variants[2])
     grid = next((k for k in range(after, len(block)) if _GRID.search(block[k])), None)
     if grid is None:
         return "的变体表之后缺 grid 公式（grid = …）"
@@ -301,8 +326,10 @@ def design_problems(text: str) -> list:
       收尾 or a b;
     - section numbers that skip or repeat;
     - a 流水线 item without its flowchart;
-    - a 任务划分 item off its fixed format: a variant table headed TASK_COLUMNS (one row per variant, no empty cell),
-      then the grid formula (grid = ...), then an examples table headed EXAMPLE_COLUMNS, then the rest."""
+    - a 任务划分 item off its fixed format: a variant table headed TASK_COLUMNS (one row per variant, no empty cell;
+      a last 流程 column allowed, and the HTML form mf doc gen writes), then the grid formula (grid = ...), then an
+      examples table headed EXAMPLE_COLUMNS, then the rest;
+    - full flows (docgen) that a change pack cannot produce, or that are older than the main chart / packs / 流程."""
     lines, out = doc_lines(text), []
     refs = []
     for n, ln, _, folded in lines:
@@ -362,8 +389,12 @@ def design_problems(text: str) -> list:
     off = []
     for i, (n, ln, fid, folded) in enumerate(lines):
         if fid is None and not folded and re.match(r"^\s*[-*+] \*\*任务划分\*\*", ln):
-            block = [ln]
-            for _, nxt, f2, _ in lines[i + 1:]:  # the item: its blank and indented lines
+            block, in_table = [ln], False
+            for _, nxt, f2, _ in lines[i + 1:]:  # the item: its blank and indented lines, and the HTML table of mf doc gen
+                if in_table or nxt.strip() == "<table>":
+                    in_table = nxt.strip() != "</table>"
+                    block.append(nxt)
+                    continue
                 if f2 is not None or (nxt.strip() and not nxt.startswith((" ", "\t"))):
                     break
                 block.append(nxt)
@@ -373,7 +404,7 @@ def design_problems(text: str) -> list:
     if off:
         out.append("任务划分不合表格格式：" + "；".join(off[:4]) + (f" 等 {len(off)} 处" if len(off) > 4 else "")
                    + "（依次写变体表 → grid = … → 例子表 → 其余；表头见模板 KERNELS.md）")
-    return out
+    return out + docgen.problems(text)
 
 
 def design_docs(st: State, wt: Path) -> list:

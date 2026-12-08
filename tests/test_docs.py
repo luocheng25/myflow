@@ -7,7 +7,7 @@ import unittest
 from test_milestones import MilestoneBase
 from test_myflow import mf
 
-from myflow import guard, ms, teachback
+from myflow import docgen, guard, ms, teachback
 from myflow.core import PKG_ROOT
 
 LEGEND = ("图例：`→` 必要先后；`|` 穿插；「等 X」= 用之前等 X 到达；`b` = WG barrier；`b（不等 LDS 写）` = 会合前不等 LDS 写；\n"
@@ -87,6 +87,76 @@ class DesignDocTest(unittest.TestCase):
         tpl = (PKG_ROOT / "templates" / "TEACHBACK.md").read_text(encoding="utf-8")
         for rule in teachback.RULES + (teachback.EXTRA[3],):
             self.assertIn(rule, tpl)
+
+
+ROW = " | 4（寄存器） | 128 → 4 | 16 KiB | 16 行 × 256 列 | 1 | 1 → 4 | 1×1 | 16 行 × 256 列 | "
+FLOW_DOC = ("## 1. a\n\n#### A. k\n\n- **任务划分**：\n\n"
+            "  | " + " | ".join(ms.TASK_COLUMNS) + " | 流程 |\n  |" + "---|" * (len(ms.TASK_COLUMNS) + 1) + "\n"
+            "  | 块 16 | `#4`" + ROW + "Qwen：Ⓑ；DS：主路径 |\n"
+            "  | 块 32 | #6" + ROW + "DS：Ⓐ Ⓑ |\n\n  - grid = (H/512, 排序块上界)。\n\n" + EXAMPLES +
+            "\n- **流水线**（图例见下）：\n\n```text\n序言\n  写小表 → 读块头 → 等\n  → 等 mq → 写进 LDS → b\n"
+            "稳态：第 u 对，u = 0 … 3\n  → 每个 64-K 步 k：发读下一对的第 k 块 | 从 LDS 读 A(k) | 等 W(u, k) → 4·S 条 MFMA\n"
+            "  → 收尾：写 routes\n```\n\n" + LEGEND +
+            "\n<details><summary>Ⓐ 常驻 · 块 32</summary>\n\n```diff\n-   → 等 mq → 写进 LDS → b\n"
+            "+   → 等 mq → 写进 LDS → b → 读进寄存器、常驻\n  …\n~ 「| 从 LDS 读 A(k) 」→「」\n```\n\n</details>\n\n"
+            "<details><summary>Ⓑ 原子加 · Qwen</summary>\n\n```diff\n+   → 算每行在 out 里的偏移\n  稳态：…\n  …\n"
+            "-   → 收尾：写 routes\n+   → 收尾：原子加进 out\n```\n\n</details>\n")
+
+
+class DocGenTest(unittest.TestCase):
+    """mf doc gen (user request 12-08): full flows = main path + change packs, folded under the variant rows."""
+
+    def flow(self, text, title):
+        return text.split(f"<summary>{title}</summary><pre>", 1)[1].split("</pre>", 1)[0]
+
+    def test_generates_folds_under_variant_rows(self):
+        self.assertIn("完整流程不是最新", " ".join(ms.design_problems(FLOW_DOC)))
+        new, probs, count = docgen.generate(FLOW_DOC)
+        self.assertEqual((probs, count), ([], 3))
+        self.assertIn('<tr><td>块 16</td><td><code>#4</code></td>', new)  # the Markdown table became HTML
+        self.assertEqual(new.count('<td colspan="11">'), 2)
+        qwen = self.flow(new, "完整流程 · Qwen · 主路径 + Ⓑ")
+        self.assertIn("  → 算每行在 out 里的偏移 ◀\n稳态：第 u 对", qwen)
+        self.assertIn("  → 收尾：原子加进 out ◀", qwen)
+        self.assertNotIn("◀", self.flow(new, "完整流程 · DS · 主路径"))
+        both = self.flow(new, "完整流程 · DS · 主路径 + Ⓐ Ⓑ")
+        self.assertIn("读进寄存器、常驻 ◀", both)
+        self.assertIn("发读下一对的第 k 块 | 等 W(u, k) → 4·S 条 MFMA ◀", both)  # the ~ rule took the LDS read out
+        self.assertEqual(docgen.generate(new)[0], new)  # idempotent
+        self.assertEqual(ms.design_problems(new), [])  # the HTML variant table passes the 任务划分 format
+        self.assertEqual(ms.render_problems(new), [])
+        shown = ms.expanded_layer(new)
+        self.assertNotIn("原子加进 out", shown)  # folds inside table cells are folds too
+        self.assertIn("  → 收尾：写 routes", shown)
+        stale = new.replace("  写小表 → 读块头", "  写整套小表 → 读块头", 1)
+        self.assertIn("完整流程不是最新", " ".join(ms.design_problems(stale)))
+
+    def test_reports_packs_that_do_not_apply(self):
+        cases = ((FLOW_DOC.replace("-   → 等 mq → 写进 LDS → b\n", "-   → 等 ms → 写进 LDS → b\n"),
+                  "Ⓐ 的「→ 等 ms → 写进 LDS → b」在叠到这里的图里找不到"),
+                 (FLOW_DOC.replace("DS：Ⓐ Ⓑ", "DS：Ⓒ"), "流程格用了 Ⓒ，这一节没有这个改动包"),
+                 (FLOW_DOC.replace("~ 「| 从 LDS 读 A(k) 」→「」", "~ 「从 HBM 读」→「」"), "Ⓐ 的「从 HBM 读」"),
+                 (FLOW_DOC.replace("DS：Ⓐ Ⓑ", "DS：全部"), "写「主路径」或改动包的字母"))
+        for doc, why in cases:
+            new, probs, _ = docgen.generate(doc)
+            self.assertEqual(new, doc)  # nothing written while a pack fails
+            self.assertIn(why, " ".join(probs))
+            self.assertIn("完整流程生成不了", " ".join(ms.design_problems(doc)))
+
+    def test_cli(self):
+        import tempfile
+        from pathlib import Path
+        path = Path(tempfile.mkdtemp(prefix="mf-doc-")) / "kernels.md"
+        path.write_text(FLOW_DOC, encoding="utf-8")
+        rc, out = mf("doc", "gen", path, "--check")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("完整流程不是最新", out)
+        rc, out = mf("doc", "gen", path)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("已生成 3 张完整流程", out)
+        rc, out = mf("doc", "gen", path, "--check")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("3 张完整流程，已是最新", out)
 
 
 class TeachbackTest(MilestoneBase):

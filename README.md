@@ -101,6 +101,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `ms plan\|bootstrap\|prep\|review\|close\|push\|drop\|revoke` | 里程碑：计划 → 验收 → 复核 → 提交推送；放弃 / 撤回 |
 | | `await` | 后台等到需要编排者处理（问题待转达、留言、该汇报、卡住） |
 | | `teachback prep\|check <任务> [--tag T] [--rev R] [--questions F]` | 设计文档的听讲测试：`prep` 生成全文版、展开层版与三级派发 prompt，`check` 判定并留档（状态信号「听讲」） |
+| | `doc gen <文件>… [--check]` | 设计文档的完整流程：按主路径图、改动包（Ⓐ Ⓑ … 折叠里的 diff）与表格的「流程」列，生成每个变体的完整流程，折叠在表格对应行下面（表格转成 HTML）；`--check` 只查是否最新 |
 | | `report [--done]` | 报告 + 审计；`--done` 结束任务 |
 | 实现者 | `lane new\|set` | 开 / 关一条实现线（独立 worktree） |
 | | `try --lane L --idea "…"` | 提交一次尝试：冻结的正确性测试 + bench |

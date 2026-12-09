@@ -172,6 +172,9 @@ class FlowTest(Base):
         for needle in ("性能轨迹", "Lanes", "独立复核", "A1"):
             self.assertIn(needle, html)
         self.assertIn("## 性能", (tdir / "STATUS.md").read_text())
+        # more work after done (a plan for another milestone) reopens the task: mf await watches it again
+        self.ok("ms", "plan", "t1", "M9", "--title", "docs", "--type", "maint", "--hours", "1", "--why", "asked for")
+        self.assertEqual((self.st().phase, self.st().round, self.st().done()), ("plan", 2, False))
 
     def test_stale_pycache_is_not_measured(self):
         tdir = self.ready()

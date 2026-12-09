@@ -1104,7 +1104,9 @@ def cmd_plan(a):
         append_event(tdir, "ceiling", a.basis or f"{a.id} 计划时的估计", by="agent", value=a.ceiling)
     st = State(tdir)
     print("计划卡 " + plan_line(st.milestones[a.id]))
-    if st.freeze and mtype == "perf":  # rounds are performance rounds; a docs-only milestone does not start one
+    # rounds are performance rounds (a docs-only milestone does not start one), except after done: any plan means more
+    # work was asked for, and reopening the task lets mf await and the stall / report signals watch it again
+    if st.freeze and (mtype == "perf" or st.done()):
         cli.auto_phase(st, "plan", f"计划 {a.id}")
         st = State(tdir)
     if a.ask and st.freeze and ensure_plan_gate(st, st.round):

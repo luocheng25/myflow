@@ -360,12 +360,13 @@ def _delegate(tdir: Path, st: State, hours: float, quote) -> None:
 
 def auto_phase(st: State, phase: str, why: str) -> None:
     """Phases follow the actions (user request 11-22); `mf report --done` finishes.
-    Planning a performance milestone after a round was integrated starts the next round. Gates still apply."""
+    Planning a milestone after a round was integrated, or after the task was done (more work asked for), starts the next
+    round: mf await, the stall signals and the report reminders watch it again. Gates still apply."""
     if phase not in PHASES or st.phase not in PHASES:
         return
     cur, new, rnd = PHASES.index(st.phase), PHASES.index(phase), st.round
     if new <= cur:
-        if not (phase == "plan" and st.phase in ("integrate", "report")):
+        if not (phase == "plan" and st.phase in ("integrate", "report", "done")):
             return
         rnd += 1
     from myflow import ms

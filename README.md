@@ -87,13 +87,14 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 2. 用 skill `myflow-learn` 沉淀 ≤3 张经验卡。
 3. 你同意后，`mf report <任务> --done`。
 
-## 命令（21 个；`mf <cmd> -h` 看参数）
+## 命令（24 个；`mf <cmd> -h` 看参数）
 | 谁用 | 命令 | 用途 |
 |---|---|---|
 | 你 | `status [任务] [M3\|A7] [--lane L]` | 总览 / 任务 / 里程碑 / 尝试 / lane |
 | | `serve` | 网页看板：渲染 Markdown、批准问题、留言 |
 | | `steer <任务> "…" [--stop]` | 给 agent 留言；`--stop` 结束工作 |
 | | `revive start\|stop\|status\|check <任务>` | 编排会话意外停止时，由 GitHub Copilot CLI 自动接手（见下） |
+| | `watch [--interval-s 60] [--repeat-h 2] [--once]` · `notify "…"` | 把需要人处理的告警推到 webhook（飞书、企业微信、Slack、ntfy……）；`notify` 试发一条（见下） |
 | 编排者 | `new` · `set key=value [--why]` | 建任务；改 task.json（目标、预算、范围、推送目标……，改动显示在看板） |
 | | `brief "…" [--ask] [--gate KEY]` | 向你汇报；`--ask` 提问；`--gate`：已把 mf 挂起的问题转达给你 |
 | | `decide "…" [--gate KEY\|auto] [--quote] [--default] [--delegate H]` | 记录你的答复；授权期内按默认值代决；记录授权 |
@@ -118,6 +119,15 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 连续 2 次续跑没有进展就停下并报告。没装 Copilot CLI 时按 VS Code `copilot` 垫片的方式自动安装（npm → brew → 官方安装脚本）。
 要回到 VS Code 里继续，先 `mf revive stop --kill`；`mf revive status` 看看门狗、CLI 进程与日志，`copilot --resume <会话>` 可进入 CLI 会话查看。
 
+**告警推送**：告警平时要有人去看（`mf status`、`mf await`、看板），编排者自己卡住时没人知道。`mf watch` 常驻，每分钟检查所有未完成的任务，
+把严重（如「agent N 小时无任何活动」）和需要你（如「等待你确认」）的告警推到一个 webhook，每条是 `mf <任务>：<告警>` 加状态 / 看板命令；
+同一条告警 `--repeat-h`（默认 2）小时内只推一次，消失后再出现会重新推（去重记录在 `~/.myflow/notify_state.json`）。
+```bash
+export MF_NOTIFY_URL=<webhook 地址> MF_NOTIFY_FORMAT=feishu  # 或写 ~/.myflow/notify.json：{"url": "…", "format": "feishu"}；环境变量优先
+mf notify 测试                                             # 试发一条。格式：json（默认，{"text": …}）、slack、feishu、wecom、ntfy（纯文本）
+nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只扫一遍就退出（可放进 cron）
+```
+
 <details><summary>旧命令对照（11-22 精简前的写法）</summary>
 
 | 旧 | 新 |
@@ -131,7 +141,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | `verify` | `ms prep` 自己复核候选 |
 | `ceiling X "依据"` | `ms plan … --ceiling X --basis "…"` |
 | `hyp add/set` | `note --kind plan\|finding\|deadend`（写明证据 A7 / V3） |
-| `show` · `ms show` · `tail` · `watch` · `render` · `guard` · `gpu` | `status`（`status <id> M3`、`status <id> A7`、`--lane`） |
+| `show` · `ms show` · `tail` · `watch`（旧的查看命令；现在的 `watch` 是告警推送） · `render` · `guard` · `gpu` | `status`（`status <id> M3`、`status <id> A7`、`--lane`） |
 | `audit` | `report`（每次都审计） |
 | `ms role` | `ms review`（旧写法仍可用） |
 | `doc render` | prep / close 自动渲染 |
@@ -181,6 +191,6 @@ skills/                5 个 skill          knowledge/         经验卡 cards/ 
 templates/             SPEC / lane brief / 入口文档 / kernel 设计说明 / 经验卡 / task 示例
 examples/toy           CPU 演示            examples/torch-rmsnorm   真实 GPU 示例（bench/正确性参考写法）
 docs/DESIGN.md         方案与取舍          tests/             自测（mf selftest）
-~/.myflow/             registry.json · STATUS.md · index.html · locks/ · tasks/<id>/{task.json,SPEC.md,events.jsonl,STATUS.md,dashboard.html,runs/,lanes/,wt/,milestones/,notes/,tools/}
+~/.myflow/             registry.json · STATUS.md · index.html · locks/ · notify.json · notify_state.json · tasks/<id>/{task.json,SPEC.md,events.jsonl,STATUS.md,dashboard.html,runs/,lanes/,wt/,milestones/,notes/,tools/}
 ```
 数据位置用 `mf config` 持久设置（`~/.config/myflow/config.json`，`MYFLOW_CONFIG` 可换位置），同名环境变量优先：`home` / `MYFLOW_HOME`（任务登记、总览，默认 `~/.myflow`；不要放 /tmp——部分 agent 沙箱禁止写 /tmp）、`tasks_dir` / `MYFLOW_TASKS_DIR`（新任务的数据目录，默认 `<home>/tasks`；单个任务也可 `mf new --dir`）、`lock_dir` / `MYFLOW_LOCK_DIR`（多用户共享 GPU 锁时设为所有人可写的公共目录）、`kb` / `MYFLOW_KB`（经验卡目录，默认 myflow 自带的 knowledge/）。`mf config home=<新目录> --fresh` 开一个空的新环境（不登记原有任务），例如从零重做一个任务。其他环境变量：`MYFLOW_PYTHON`。

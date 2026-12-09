@@ -5,7 +5,8 @@ Design: docs/DESIGN-v2-milestones.md. Invariants enforced here:
 - the pushed commit is the accepted one: its runtime tree (everything except doc and protected-test files, as
   defined by the globs pinned at prep; a protected test file that also holds the bench keeps its bench part) equals
   the candidate's, whose incremental ABBA vs the previous milestone was
-  measured at prep under the current freeze; correctness re-runs on that exact commit before any ref moves;
+  measured at prep under the current freeze (on the candidate or on a commit with the same runtime tree);
+  correctness re-runs on that exact commit before any ref moves;
 - each role may change only its own files, every role record leaves a checkpoint tree (who changed what is
   provable), three roles = three sessions; changes to protected tests need the user's approval;
 - pushes go only to the URL + branch the user approved (the gate key hashes them): fast-forward only, atomic, and
@@ -732,19 +733,56 @@ def plan_line(m: dict) -> str:
     return s
 
 
+_RUNTIME = {}  # (commit, pins) -> runtime_hash; a commit id fixes its content, so an entry never goes stale
+
+
+def _runtime_of(repo, commit: str, pins: dict):
+    """runtime_hash of `commit`, computed once per process; None when it cannot be computed (e.g. a commit gone)."""
+    key = (commit, json.dumps(pins, sort_keys=True))
+    if key not in _RUNTIME:
+        try:
+            _RUNTIME[key] = runtime_hash(repo, commit, pins)
+        except (MfError, OSError):
+            return None
+    return _RUNTIME[key]
+
+
+def same_runtime(st: State, commit, others) -> set:
+    """The commits among `others` whose runtime tree is `commit`'s (they differ at most in documents and protected
+    tests), hashed with the pins prep uses: the current globs plus `commit`'s bench split."""
+    others = {c for c in others if c}
+    out = {commit} & others
+    if not commit or not others - out:
+        return out
+    repo, pins = _repo(st), pins_now(st)
+    try:
+        pins["bench_split"] = bench_split(repo, commit, pins)
+    except (MfError, OSError):
+        return out
+    want = _runtime_of(repo, commit, pins)
+    return out | {c for c in others - out if want and _runtime_of(repo, c, pins) == want}
+
+
 def _pick_verify(st: State, attempt, against=None):
-    """The verify to use for (attempt's commit, comparison), from the current freeze. Disagreeing repeats = shopping;
-    keyed on the commit, so re-running `mf try` on the same code does not reset the history. `attempt` may be an
-    attempt number or a commit (an integration lane's head, which needs no `mf try`)."""
+    """The verify to use for (attempt's commit, comparison), from the current freeze: the latest valid one of any
+    commit with the same runtime tree (same_runtime), so a commit that changed only documents or protected tests (e.g.
+    the previous milestone's closing documents merged into the lane) is not measured again (user request 12-09).
+    Disagreeing repeats over that runtime tree = shopping: neither re-running `mf try` nor a docs-only commit resets
+    the history. `attempt` may be an attempt number or a commit (an integration lane's head, which needs no try)."""
     at = {"commit": attempt} if isinstance(attempt, str) else (st.attempt(attempt) or {})
-    vs = [v for v in st.verifies if v.get("commit") == at.get("commit") and verify_valid(v, st.task)
-          and (v.get("against") or None) == against and st.same_epoch(v)]
+    commit = at.get("commit")
+    vs = [v for v in st.verifies if verify_valid(v, st.task) and (v.get("against") or None) == against
+          and st.same_epoch(v)]
+    same = same_runtime(st, commit, {v.get("commit") for v in vs})
+    vs = [v for v in vs if v.get("commit") == commit or v.get("commit") in same]
     if not vs:
         return None, None
     verdicts = [v["verdict"] for v in vs]
     if len(set(verdicts)) > 1:
-        return vs[-1], (f"提交 {str(at.get('commit'))[:10]} 的 {len(vs)} 次{'增量' if against else ''}复核结论不一致"
-                        f"（{'/'.join(verdicts)}）：不能挑结果。交给用户决定；用户认可时加 --verify-why \"原因\"（会写进卡片）")
+        more = len(same - {commit})
+        who = f"提交 {str(commit)[:10]}" + (f" 及运行时代码相同的 {more} 个提交" if more else " ")
+        return vs[-1], (f"{who}的 {len(vs)} 次{'增量' if against else ''}复核结论不一致（{'/'.join(verdicts)}）：不能挑结果。"
+                        "交给用户决定；用户认可时加 --verify-why \"原因\"（会写进卡片）")
     return vs[-1], None
 
 
@@ -1239,6 +1277,9 @@ def cmd_prep(a):
             if not cumv:
                 raise MfRefused("验收没有得到有效结果（见上面的 verify 输出）")
         cum, inc = _vsum(cumv), _vsum(incv)
+        # measured on another commit with this runtime tree (_pick_verify): its tests may differ, so they run below
+        reused = [(what, v) for what, v in (("累计", cumv), ("增量", incv if need_inc else None))
+                  if v and v.get("commit") != candidate]
         if last_pipe:  # measured on the lane commit; the merged commit has the same runtime tree
             candidate = _merge_close(st, candidate, parent, last_pipe, a.id)
         if inc and not inc.get("against_ms"):
@@ -1254,6 +1295,21 @@ def cmd_prep(a):
             if inc["regressed"] and not a.regress_why:
                 raise MfRefused(f"有 case 相对 {prev_label(st)} 变慢超阈值：{', '.join(inc['regressed'][:6])}。"
                                 "确认可接受时加 --regress-why \"原因\"（会写进卡片）")
+        if reused:
+            if attempt is None:  # an integration lane's head: no `mf try` checked its protected files and scope
+                oracle, scope, _ = cli._oracle_check(st, ln, Path(ln["wt"]), cli._scope_base(st, ln), _ignore(st))
+                if oracle or scope:
+                    raise MfRefused(f"lane {lane} 的头部改了受保护 / 范围外的文件：{'; '.join((oracle + scope)[:5])}。"
+                                    "撤销后再 prep")
+            nums = "、".join(f"{what} V{v.get('n')}" for what, v in reused)
+            src = "、".join(sorted({str(v.get("commit"))[:10] for _, v in reused}))
+            print(f"[mf] 复用复核：{nums} 测的是提交 {src}，与候选 {candidate[:10]} 的运行时代码相同（只差文档 / 用例），"
+                  "不再重测；在候选上补跑功能用例 …", flush=True)
+            res = _correctness_at(st, candidate, "prep")
+            if res["rc"] != 0:
+                raise MfRefused(f"功能用例在候选 {candidate[:10]} 上未通过（rc={res['rc']}）：{res['log']}\n"
+                                f"{cli.tail(res['log'])}")
+            func = {"rc": 0, "log": res["log"]}
     elif not a.bootstrap:
         if m["type"] not in ("analysis", "maint"):
             raise MfError("--lane (or --bootstrap) is required for feature/perf milestones; "

@@ -306,7 +306,8 @@ v1 里用例是冻结的 oracle，lane 改了即 `oracle_modified`；但开发�
 | 用例变更（最小版，提前自第 2 期） | 受保护用例的任何改动都要你批准：gate `oracle@M<k>:<blob 哈希>` 绑定到具体内容，再改就作废旧请求、重新批准；收尾或放弃时清掉该里程碑剩下的请求；批准后收尾时记录 `oracle.accept`；改到 bench 直接拒绝（须你批准并重冻） | `ms._oracle_change`、`cmd_close` |
 | 越界检查 | 以 lane 起点所继承的最新里程碑为准（`--from <lane>` 也成立），否则以冻结基线为准；lane 默认从最近的里程碑开始 | `cli._scope_base / _oracle_map` |
 | 冻结批次 | 复核记录所属的冻结（`freeze_seq`、`base`）；重新冻结后旧复核不再计入累计最佳，也不能用于增量验收；prep 之后重新冻结过的里程碑不能收尾 | `core.State.same_epoch`、`ms._pick_verify` |
-| 挑结果 | 同一份代码（提交）对同一比较对象的复核按组计数（≥3 次预警，换个尝试编号也算同一组）；prep 遇到结论不一致的重复复核直接拒绝，除非你认可并给出 `--verify-why` | `guard`、`ms._pick_verify` |
+| 挑结果 | 同一份代码（提交）对同一比较对象的复核按组计数（≥3 次预警，换个尝试编号也算同一组）；prep 遇到结论不一致的重复复核直接拒绝（运行时代码相同的提交算同一份代码，见「复核按运行时树复用」），除非你认可并给出 `--verify-why` | `guard`、`ms._pick_verify` |
+| 复核按运行时树复用（12-09 用户批准） | 只改了文档 / 用例的新提交（例如把上一个里程碑收尾的文档合进实现线）曾被迫重做 1–3 小时的 8 卡三方 ABBA。现在 prep 认运行时树与候选相同的有效复核（`runtime_hash`，pins 同 prep：当前 glob + 候选的 bench 拆分；每个提交只算一次，算不出当不匹配），条件仍是同一冻结批次、同一比较对象；复用时打印复用了哪个提交的复核，并在候选上补跑功能用例（同代码同用例已通过则复用）；集成 lane 的头部没经过 `mf try`，复用前先查受保护 / 范围外文件（原本由那次复核查）。guard 的挑结果计数、lane 的最佳复核与尝试页仍按提交 / 尝试编号 | `ms.same_runtime / _pick_verify / cmd_prep` |
 | 推送 | gate key = `push:` + hash(url\|branch)，目标变了必须重新批准；只允许快进；推送的是记录在案的里程碑提交（不是某个 ref 当前指向的东西），branch + 全部里程碑 tag 原子推送；集成分支 `mf/<task>/_ms`（lane 名不能以 `_` 开头，不会冲突）；url / 分支名校验，防参数注入；失败留痕，`ms push` 重试 | `ms.push_pending` |
 | 新算子（提前自第 2 期） | `ms bootstrap` → spec 已确认 → `ms prep M0 --bootstrap`（必须是功能型；先在候选上跑功能用例）→ 收尾 → 可继续做下一个冻结前的功能里程碑（收尾后 bootstrap worktree 自动对齐到刚收尾的提交）→ `freeze` 默认以最新的里程碑为基线 | `ms.cmd_bootstrap`、`cli.cmd_freeze` |
 | 方向检查 | 目标对齐、承诺兑现、预测偏差、规模、质量、收益曲线、时间、未推送 8 个信号，进看板和每次 mf 提醒 | `guard.direction` |

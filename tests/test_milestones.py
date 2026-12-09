@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import contextlib
+import io
 import os
 import subprocess
 import time
@@ -221,6 +223,95 @@ class MilestoneTest(MilestoneBase):
         self.roles("t1", "M2", tdir, wt)
         out = self.ok("ms", "close", "t1", "M2", "--next", "done")
         self.assertIn("复用", out)  # only documents changed since the verify: correctness is not run again
+
+    def test_docs_only_commit_reuses_the_verify_of_its_runtime_tree(self):
+        """User request 12-09: a new commit that changed only documents (e.g. the previous milestone's closing documents
+        merged into the lane) reuses the verify of a commit with the same runtime tree instead of a new 1-3 h ABBA; the
+        candidate's own tests still run (reused here, as only documents changed)."""
+        tdir, wt, c1 = self.milestone1()
+        self.ok("set", "t1", 'scope.allow=["kernel.py","docs/**"]', "--why", "lanes keep the design documents current")
+        self.ok("lane", "new", "t1", "L2", "--direction", "more speed")
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        measured = self.st().attempts[-1]
+        with contextlib.redirect_stdout(io.StringIO()):  # what prep's three-arm run records
+            cli.verify_commit(self.st(), "L2", measured, against=c1, against_ms="M1", both=True)
+        n_verifies = len(self.st().verifies)
+        entry = tdir / "wt" / "L2" / "docs" / "ENTRY.md"
+        entry.write_text(entry.read_text() + "\nL2 的设计说明\n")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "documents only")
+        docs = self.st().attempts[-1]
+        self.assertNotEqual(docs["commit"], measured["commit"])
+        out = self.ok("ms", "prep", "t1", "M2", "--lane", "L2", "--attempt", docs["n"])
+        self.assertIn(f"测的是提交 {measured['commit'][:10]}，与候选 {docs['commit'][:10]} 的运行时代码相同（只差文档 / 用例）", out)
+        self.assertIn("功能用例：同一份代码与用例已在", out)  # the candidate's tests: the verify's run counts
+        self.assertNotIn("三方交替", out)
+        st = self.st()
+        self.assertEqual(len(st.verifies), n_verifies)  # nothing measured again
+        prep = st.milestones["M2"]["prep"]
+        self.assertEqual(prep["candidate"], docs["commit"])
+        self.assertEqual({prep["cum"]["v"], prep["inc"]["v"]}, {v["n"] for v in st.verifies[-2:]})
+        self.assertEqual(prep["func"]["rc"], 0)
+        self.roles("t1", "M2", tdir, wt)
+        self.ok("ms", "close", "t1", "M2", "--next", "done")  # what was measured is what is pushed
+
+    def test_reuse_for_an_integration_head_still_checks_protected_files(self):
+        """An integration lane's head never ran `mf try`: when prep reuses a verify for it, the protected-file and scope
+        check that a verify does on its own commit runs on the head."""
+        tdir, wt, c1 = self.milestone1()
+        self.ok("set", "t1", 'scope.allow=["kernel.py","docs/**"]', "--why", "lanes keep the design documents current")
+        self.ok("lane", "new", "t1", "L2", "--direction", "more speed")
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        n = self.st().attempts[-1]["n"]
+        self.ok("lane", "new", "t1", "int", "--from", "M1", "--merge", f"L2@{n}", "--direction", "M2 = L2 on M1")
+        iwt = tdir / "wt" / "int"
+        head = {"n": None, "commit": git("rev-parse", "HEAD", cwd=iwt)}
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.verify_commit(self.st(), "int", head, against=c1, against_ms="M1", both=True)
+        (iwt / "docs" / "ENTRY.md").write_text("int 的设计说明\n")
+        (iwt / "test_kernel.py").write_text((iwt / "test_kernel.py").read_text() + "# looser\n")
+        git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qam", "docs and a test", cwd=iwt)
+        rc, out = mf("ms", "prep", "t1", "M2", "--lane", "int")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("test_kernel.py: modified", out)
+        git("checkout", "HEAD~1", "--", "test_kernel.py", cwd=iwt)
+        git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "keep the test", cwd=iwt)
+        self.assertIn("复用复核", self.ok("ms", "prep", "t1", "M2", "--lane", "int"))
+
+    def test_verify_counts_only_for_the_same_runtime_tree(self):
+        """_pick_verify matches the runtime tree, not the commit: other code is measured again (even a comment), a
+        commit that cannot be hashed matches nothing, and disagreeing repeats on one runtime tree are refused."""
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", 'scope.allow=["kernel.py","docs/**"]', "--why", "lanes keep the design documents current")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.verify("L1")
+        v = self.st().verifies[-1]
+        (tdir / "wt" / "L1" / "docs").mkdir()
+        (tdir / "wt" / "L1" / "docs" / "ENTRY.md").write_text("# 设计\n")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "documents only")
+        docs = self.st().attempts[-1]
+        self.assertEqual(ms._pick_verify(self.st(), docs["n"])[0]["n"], v["n"])
+        seq = self.st().freeze["seq"]
+        append_event(tdir, "verify", "", lane="L1", by="mf", counter="verify", attempt=None, commit="0" * 40,
+                     verdict="regression", speedup=0.9, noise=0.004, freeze_seq=seq)
+        picked, problem = ms._pick_verify(self.st(), docs["n"])
+        self.assertEqual((picked["n"], problem), (v["n"], None))  # a commit that is gone matches nothing
+        self.edit(tdir, "L1", r"^HANG = .*", "HANG = 0  # same speed, other code")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "a comment")
+        code = self.st().attempts[-1]
+        self.assertEqual(ms._pick_verify(self.st(), code["n"]), (None, None))
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", code["n"])
+        self.assertIn("候选对冻结基线做同卡 ABBA", out)  # measured again
+        self.assertNotIn("复用复核", out)
+        self.assertEqual(self.st().verifies[-1]["commit"], code["commit"])
+        append_event(tdir, "verify", "", lane="L1", by="mf", counter="verify", attempt=docs["n"], commit=docs["commit"],
+                     verdict="no_gain", speedup=1.01, noise=0.004, freeze_seq=seq)
+        _, problem = ms._pick_verify(self.st(), docs["n"])  # the same code measured twice, two verdicts
+        self.assertIn("及运行时代码相同的 1 个提交的 2 次复核结论不一致", problem or "")
 
     def test_refreeze_invalidates_old_verifies_and_contract_breaks_milestones(self):
         tdir, wt, c1 = self.milestone1()

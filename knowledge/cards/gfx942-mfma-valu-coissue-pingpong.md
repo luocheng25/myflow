@@ -4,7 +4,7 @@ kind: technique
 summary: gfx942 compute bound MFMA kernel：关 packed-fp32（自动生成的 v_pk 不能与 MFMA 同发），收尾 / 解码 VALU 与读 1:2–3 穿插进 MFMA；乒乓须持久化；遮盖靠同 CU 多个相位不同的 WG
 applies: gfx942 MI308X, FlyDSL, FP8 MFMA 的 compute bound GEMM / MoE kernel（prefill Gate/Up / Down、shared GEMM、流式大块 Down），VALU 收尾或 FP4 解码与 MFMA 抢发射
 confidence: high
-evidence: task mega-tp-a8w4-trim probe4 / M18（L18 A56）；task moe-a8w4-roofline M19 LHV19 A65、M20 LIF20p A73 / LIF20h A74 / LIF20s A69、M21 LPP21（放弃）、M23 LPS23 A85 / LSD23 A87、M26 LPG26 A91 / LPD26（放弃）、M27 LSG27（放弃）；notes/CB-pdn.md、CB-sdn.md、CB-stm.md、CB-pgu.md、M26-LPG26-report.md、M26-LPD26-report.md
+evidence: task mega-tp-a8w4-trim probe4 / M18（L18 A56）；task moe-a8w4-roofline M19 LHV19 A65、M20 LIF20p A73 / LIF20h A74 / LIF20s A69、M21 LPP21（放弃）、M23 LPS23 A85 / LSD23 A87、M26 LPG26 A91 / LPD26（放弃）、M27 LSG27（放弃）；notes/CB-pdn.md、CB-sdn.md、CB-stm.md、CB-pgu.md、M26-LPG26-report.md、M26-LPD26-report.md；task mega-tp-a8w4-trim M29 probe8（notes/M29-probe-report.md ③）
 source: moe-a8w4-roofline，2026-11-29（用户给的 compute bound 10 条逐条落实）
 ---
 **场景**：MFMA 忙只有 60–78%，ATT 显示 VALU 大多不落在 MFMA 忙时、VMEM 发射被卡、或每 CU 只有 1 个 WG。
@@ -29,3 +29,4 @@ source: moe-a8w4-roofline，2026-11-29（用户给的 compute bound 10 条逐条
 **怎么验证**：ISA 数 v_pk 条数；ATT 看 MFMA 忙、VALU 落在 MFMA 忙时的比例、VMEM 发射停顿、每 CU 在途；每项单独做同卡 ABBA，逐位核对，有收益再叠加。
 
 <!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->
+- 持久化乒乓里两件事的分量（mega-tp-a8w4-trim M29，同窗两轮）：去掉计算阶段 / 内存阶段的优先级（s_setprio 3 / 0）kernel ±0.4%，看不出收益；上一项收尾不摊进头几个 K128 步、改成项末一次做完，Gate/Up 慢 17%（Qwen）/ 4%（DS）。乒乓的收益主要来自收尾摊销，不是优先级。

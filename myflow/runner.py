@@ -333,15 +333,18 @@ def lease_holders() -> list:
     return out
 
 
-def gate_snapshot(gpu, cfg: dict, after: bool = False) -> dict:
-    """Idle check of one GPU, or of all GPUs of a multi-GPU lease (list). ok: True idle / False busy / None unknown."""
+def gate_snapshot(gpu, cfg: dict, after: bool = False, settle_s: float = 0.0) -> dict:
+    """Idle check of one GPU, or of all GPUs of a multi-GPU lease (list). ok: True idle / False busy / None unknown.
+    settle_s: keep re-reading a busy GPU for up to this long (mf's own job just before, e.g. the correctness run in
+    front of a bench, can hold the GPUs for seconds while its processes exit)."""
     mode = cfg.get("gate", "strict")
     if gpu is None or mode == "off":
         return {"ok": True, "mode": mode, "detail": "cpu" if gpu is None else "gate off"}
+    tries = max(3 if after else 1, 1 + int(settle_s / 1.5))
     if isinstance(gpu, (list, tuple)):
-        return _gate_all(list(gpu), cfg, mode, after)
+        return _gate_all(list(gpu), cfg, mode, tries)
     snap = None
-    for i in range(3 if after else 1):  # our own job may still be draining right after it exits
+    for i in range(tries):  # our own job may still be draining right after it exits
         if i:
             time.sleep(1.5)
         snap = (smi_snapshot() or {}).get(gpu)
@@ -355,14 +358,14 @@ def gate_snapshot(gpu, cfg: dict, after: bool = False) -> dict:
     return {"ok": ok, "mode": mode, "use": snap["use"], "vram": snap.get("vram")}
 
 
-def _gate_all(gpus: list, cfg: dict, mode: str, after: bool) -> dict:
+def _gate_all(gpus: list, cfg: dict, mode: str, tries: int) -> dict:
     """Busy if any GPU is busy, else unknown if any is unknown; use/vram = the worst one, "gpus" = each one."""
 
     def idle(s):
         return s["use"] <= cfg.get("max_use", 5) and (s.get("vram") or 0) <= cfg.get("max_vram", 20)
 
     per = []
-    for i in range(3 if after else 1):  # our own job may still be draining right after it exits
+    for i in range(tries):  # our own job may still be draining right after it exits
         if i:
             time.sleep(1.5)
         snap = smi_snapshot() or {}

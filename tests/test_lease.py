@@ -155,6 +155,21 @@ class LeaseTest(Base):
             self.assertFalse(gate_passes(gate_snapshot([0, 7], cfg)))
             self.assertEqual(gate_snapshot(0, cfg), {"ok": True, "mode": "strict", "use": 0.0, "vram": 1.0})
 
+    def test_gate_settles_before_a_bench(self):
+        # the correctness run right before a bench can still hold some GPUs while its processes exit
+        cfg = {"gate": "strict", "max_use": 5, "max_vram": 20}
+        busy = {0: {"use": 0.0, "vram": 0.0}, 1: {"use": 40.0, "vram": 48.0}}
+        idle = {0: {"use": 0.0, "vram": 0.0}, 1: {"use": 0.0, "vram": 0.0}}
+        with mock.patch("myflow.runner.time.sleep") as sleep:
+            with mock.patch("myflow.runner.smi_snapshot", side_effect=[busy, idle]):
+                self.assertIs(gate_snapshot([0, 1], cfg)["ok"], False)  # no settle window: one reading
+            with mock.patch("myflow.runner.smi_snapshot", side_effect=[busy, busy, idle]):
+                self.assertIs(gate_snapshot([0, 1], cfg, settle_s=30)["ok"], True)
+            with mock.patch("myflow.runner.smi_snapshot", return_value=busy) as snap:
+                self.assertIs(gate_snapshot([0, 1], cfg, settle_s=3)["ok"], False)  # still busy: an outside job
+                self.assertEqual(snap.call_count, 3)
+            self.assertTrue(sleep.called)
+
     def test_mf_run_auto_n_and_none(self):
         self.ok("new", "t1", "--repo", self.repo, "--goal", "multi-GPU")
         self.ok("set", "t1", "gpu.pool=0-3", "gpu.count=4")

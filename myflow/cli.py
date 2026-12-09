@@ -390,7 +390,7 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
     out_dir.mkdir(parents=True, exist_ok=True)
     env = build_env(t, ctx)
     target = lease.gpus if len(lease.gpus) > 1 else lease.gpu  # a multi-GPU lease gates every GPU
-    before = gate_snapshot(target, t["gpu"])
+    before = gate_snapshot(target, t["gpu"], settle_s=float(t["gpu"].get("settle_s", 30)))
     hook_rc = None
     if t["commands"].get("gate"):
         hook_rc = run_cmd(expand(t["commands"]["gate"], ctx), ctx["wt"], env, out_dir / "gate.log", 120)["rc"]

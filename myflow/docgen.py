@@ -3,10 +3,11 @@ several variants' branches cannot be read, one chart per variant repeats itself;
 kernel embeds its flows in its table).
 
 A section's 流水线 is one main-path chart without variant conditions, plus change packs: folds
-`<details><summary>Ⓐ name · who uses it</summary>` that each hold a ```diff block. Under every row of the section's
-task-division table (a section whose rows are roles or different kernels: a 「变体 | 用在哪」 table under the main
-chart) a full-width row folds the full flow of each model the row covers: the main path with its packs applied in
-letter order, ◀ on the lines that differ from the main path, titled `完整流程 · <model> · 主路径 + Ⓑ <name> + …`.
+`<details><summary>Ⓐ name · who uses it：what it changes</summary>` that each hold a ```diff block. Under every row of
+the section's task-division table (a section whose rows are roles or different kernels: a 「变体 | 用在哪」 table under
+the main chart) a full-width row folds the full flow of each model the row covers: the main path with its packs applied
+in letter order, ◀ and the letters of the packs that changed it (◀Ⓑ) on the lines that differ from the main path,
+titled `完整流程 · <model> · 主路径 + Ⓑ <name> + …`.
 Those titles say which packs each model takes: `mf doc gen` rewrites the flows (and the pack names) under them. To
 start a table, give it a last 流程 column (`Qwen TP2：Ⓑ Ⓒ；DS / MTP：主路径`, or `主路径` alone): mf doc gen turns it
 into HTML (a Markdown table cell cannot hold a chart) without that column. design_problems reports flows that cannot be
@@ -91,7 +92,8 @@ def _fence_body(lines: list, i: int, end: int) -> tuple:
     return lines[i + 1:k], k + 1
 
 
-def _main_chart(lines: list, a: int, b: int):
+def _main_fence(lines: list, a: int, b: int):
+    """(body lines, index after the fence) of the section's main-path chart: the first text fence after 流水线."""
     i = a
     while i < b:
         m = _FENCE.match(lines[i])
@@ -104,10 +106,31 @@ def _main_chart(lines: list, a: int, b: int):
                 j += 1
             f = _FENCE.match(lines[j]) if j < b else None
             if f and f.group(2).lower() in ("", "text"):
-                return _fence_body(lines, j, b)[0]
+                return _fence_body(lines, j, b)
             return None
         i += 1
     return None
+
+
+def _main_chart(lines: list, a: int, b: int):
+    found = _main_fence(lines, a, b)
+    return found[0] if found else None
+
+
+def no_symbol_line(text: str) -> list:
+    """Sections whose main-path chart is followed neither by a 「记号：」 line (the chart's 5-6 commonest symbols, so that a
+    reader need not go back to the legend; user 12-09) nor by the legend itself."""
+    lines, out = text.splitlines(), []
+    for a, b, title in _sections(lines):
+        found = _main_fence(lines, a, b)
+        if not found:
+            continue
+        j = found[1]
+        while j < b and not lines[j].strip():
+            j += 1
+        if j >= b or not re.match(r"^\s*(?:[-*]\s+)?(?:记号：|图例(?!见))", lines[j]):  # or the full legend itself
+            out.append(title)
+    return out
 
 
 def _packs(lines: list, a: int, b: int) -> dict:
@@ -159,12 +182,17 @@ def _same(pattern: str, line: str) -> bool:
 
 
 def apply_pack(chart: list, hunks: list, rules: list, letter: str) -> list:
+    return [ln for ln, _ in _apply([(ln, "") for ln in chart], hunks, rules, letter)]
+
+
+def _apply(chart: list, hunks: list, rules: list, letter: str) -> list:
+    """apply_pack on [(line, letters of the packs that changed it)]: + lines get the letter, so do lines a ~ rule hits."""
     for hunk in hunks:
         keys = [t for op, t in hunk if op != "+"]
         if not keys:
             raise GenError(f"{letter} 有一段只有 + 行：先写一行上下文（空格开头），说明加在哪")
         at = [i for i in range(len(chart) - len(keys) + 1)
-              if all(_same(k, chart[i + j]) for j, k in enumerate(keys))]
+              if all(_same(k, chart[i + j][0]) for j, k in enumerate(keys))]
         if len(at) != 1:
             where = "找不到" if not at else f"有 {len(at)} 处"
             raise GenError(f"{letter} 的「{keys[0].strip()[:28]}」在叠到这里的图里{where}")
@@ -172,16 +200,16 @@ def apply_pack(chart: list, hunks: list, rules: list, letter: str) -> list:
         out = []
         for op, t in hunk:
             if op == "+":
-                out.append(t)
+                out.append((t, letter))
                 continue
             if op == " ":
                 out.append(chart[j])
             j += 1
         chart = chart[:i] + out + chart[j:]
     for old, new in rules:
-        if not any(old in ln for ln in chart):
+        if not any(old in ln for ln, _ in chart):
             raise GenError(f"{letter} 的「{old[:28]}」在叠到这里的图里没有一行有")
-        chart = [ln.replace(old, new) for ln in chart]
+        chart = [(ln.replace(old, new), by + letter if old in ln and letter not in by else by) for ln, by in chart]
     return chart
 
 
@@ -217,12 +245,22 @@ def _title_entry(summary: str, row_label: str) -> tuple:
 
 
 def full_flow(main: list, packs: dict, letters: list, label: str = "") -> list:
-    chart = list(main)
+    return [ln for ln, _ in traced_flow(main, packs, letters, label)]
+
+
+def traced_flow(main: list, packs: dict, letters: list, label: str = "") -> list:
+    """The full flow as [(line, letters of the packs that changed it)]: the main path with the packs applied in order."""
+    chart = [(ln, "") for ln in main]
     for x in letters:
         if x not in packs:
             raise GenError(f"「{label}」用了 {x}，这一节没有这个改动包")
-        chart = apply_pack(chart, *parse_pack(packs[x][1], x), x)
+        chart = _apply(chart, *parse_pack(packs[x][1], x), x)
     return chart
+
+
+def marked(main: list, traced: list) -> list:
+    """Flow lines with ◀ and the packs' letters (◀Ⓑ) on the lines that differ from the main path (user 12-09)."""
+    return [ln + (MARK + by if ln not in main else "") for ln, by in traced]
 
 
 def _md_table(lines: list, i: int, end: int):
@@ -294,9 +332,9 @@ def _flow_table(head: list, rows: list, main: list, packs: dict) -> tuple:
             raise GenError(f"「{name}」下面没有完整流程：{HOW}")
         flows = []
         for label, letters in todo:
-            chart = full_flow(main, packs, letters, label)
+            traced = traced_flow(main, packs, letters, label)
             title = f"{TITLE} · {label} · {MAIN}" + "".join(f" + {x} {packs[x][0]}".rstrip() for x in letters)
-            flows.append((title, [ln + (MARK if ln not in main else "") for ln in chart]))
+            flows.append((title, marked(main, traced)))
         count += len(flows)
         out += ["<tr>" + "".join(f"<td>{c}</td>" for k, c in enumerate(cells) if k != col) + "</tr>",
                 *_flow_row(len(keep), flows)]
@@ -359,10 +397,14 @@ def terse_packs(text: str) -> list:
 
 
 def problems(text: str) -> list:
-    """What design_problems reports: flows that cannot be generated or are stale, kernels that embed none, and change packs
-    whose title does not say what they change."""
+    """What design_problems reports: flows that cannot be generated or are stale, kernels that embed none, change packs
+    whose title does not say what they change, and main-path charts without a 记号 line under them."""
     new, probs, _, bare = generate(text)
     out = []
+    nosym = no_symbol_line(text)
+    if nosym:
+        out.append("主路径图下面没有「记号：」行：" + "、".join(f"「{x}」" for x in nosym[:4])
+                   + (f" 等 {len(nosym)} 节" if len(nosym) > 4 else "") + "（列这张图最常用的 5–6 个记号，读者不用回头查图例）")
     terse = terse_packs(text)
     if terse:
         out.append("改动包标题没写改了什么：" + "、".join(f"「{t}」" for t in terse[:4])

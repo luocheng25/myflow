@@ -123,12 +123,12 @@ class DocGenTest(unittest.TestCase):
         self.assertNotIn("<th>流程</th>", new)  # without the 流程 column
         self.assertEqual(new.count('<td colspan="10">'), 2)
         qwen = self.flow(new, "完整流程 · Qwen · 主路径 + Ⓑ 原子加")  # the titles name the packs
-        self.assertIn("  → 算每行在 out 里的偏移 ◀\n稳态：第 u 对", qwen)
-        self.assertIn("  → 收尾：原子加进 out ◀", qwen)
+        self.assertIn("  → 算每行在 out 里的偏移 ◀Ⓑ\n稳态：第 u 对", qwen)  # ◀ names the pack
+        self.assertIn("  → 收尾：原子加进 out ◀Ⓑ", qwen)
         self.assertNotIn("◀", self.flow(new, "完整流程 · DS · 主路径"))
         both = self.flow(new, "完整流程 · DS · 主路径 + Ⓐ 常驻 + Ⓑ 原子加")
-        self.assertIn("读进寄存器、常驻 ◀", both)
-        self.assertIn("发读下一对的第 k 块 | 等 W(u, k) → 4·S 条 MFMA ◀", both)  # the ~ rule took the LDS read out
+        self.assertIn("读进寄存器、常驻 ◀Ⓐ", both)
+        self.assertIn("发读下一对的第 k 块 | 等 W(u, k) → 4·S 条 MFMA ◀Ⓐ", both)  # the ~ rule took the LDS read out
         self.assertEqual(docgen.generate(new)[0], new)  # idempotent: the fold titles are the source now
         self.assertEqual(ms.design_problems(new), [])  # the HTML variant table passes the 任务划分 format
         self.assertEqual(ms.render_problems(new), [])
@@ -142,11 +142,22 @@ class DocGenTest(unittest.TestCase):
         # a title is the mapping: drop Ⓑ from it and the flow loses the pack; a renamed pack renames the titles
         fewer = docgen.generate(new.replace("· 主路径 + Ⓐ 常驻 + Ⓑ 原子加<", "· 主路径 + Ⓐ<"))[0]
         self.assertNotIn("原子加进 out", self.flow(fewer, "完整流程 · DS · 主路径 + Ⓐ 常驻"))
+        bare = new.replace(LEGEND, "")  # nothing under the main chart tells its symbols (user 12-09: a 记号 line)
+        self.assertIn("主路径图下面没有「记号：」行：「A. k」", " ".join(ms.design_problems(bare)))
+        sym = new.replace(LEGEND, "记号：`→` 先后；`|` 穿插；`b` = WG barrier\n")
+        self.assertNotIn("主路径图下面没有", " ".join(ms.design_problems(sym)))
         terse = new.replace("Ⓑ 原子加 · Qwen：收尾原子加进 out<", "Ⓑ 原子加 · Qwen<")  # the title is all a closed fold shows
         self.assertIn("改动包标题没写改了什么：「Ⓑ 原子加」", " ".join(ms.design_problems(terse)))
         renamed = new.replace("<summary>Ⓐ 常驻 · 块 32", "<summary>Ⓐ 激活常驻 · 块 32")
         self.assertIn("完整流程不是最新", " ".join(ms.design_problems(renamed)))
         self.assertIn("· 主路径 + Ⓐ 激活常驻 + Ⓑ 原子加<", docgen.generate(renamed)[0])
+
+    def test_marks_name_every_pack_that_changed_a_line(self):
+        main = ["序言", "  发读 A(0) → 等 → b", "收尾", "  写出"]
+        packs = {"Ⓐ": ("一", ["~ 「发读 A(0)」→「发读 A(0..1)」"]),
+                 "Ⓑ": ("二", ["  收尾", "-   写出", "+   原子加进 out", "~ 「等 → b」→「等」"])}
+        got = docgen.marked(main, docgen.traced_flow(main, packs, ["Ⓐ", "Ⓑ"]))
+        self.assertEqual(got, ["序言", "  发读 A(0..1) → 等 ◀ⒶⒷ", "收尾", "  原子加进 out ◀Ⓑ"])
 
     def test_tables_left_with_a_flow_column_and_rows_without_flows(self):
         new = docgen.generate(FLOW_DOC)[0]

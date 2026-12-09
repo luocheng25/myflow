@@ -1,10 +1,10 @@
 ---
 name: design-doc-teachback-layering-gaps
 kind: pitfall
-summary: 分层设计文档（展开层 + 折叠层）改成流程图或删减后，听讲常掉在三处：展开层写「见折叠的表」、图例没覆盖变体与 [条件] 作用范围、图中记号没定义；全文判卷把主线上的「依据未记录 / 旧测量」判部分，先用提交信息里的现成证据补主线理由
+summary: 分层设计文档（展开层 + 折叠层）改成流程图、改动包或删减后，听讲常掉在四处：展开层写「见折叠的表」、图例没覆盖变体与 [条件] 作用范围、图中记号没定义、改动包标题只有名字；全文判卷把主线上的「依据未记录 / 旧测量」判部分，先用提交信息里的现成证据补主线理由
 applies: myflow 设计文档（README + kernels.md 分层写法）的听讲验收；与 arch / DSL 无关
 confidence: medium
-evidence: task mega-tp-a8w4-trim M18→M19：notes/trim-teachback-{readme,visible,full}3.md → *4.md，修订单 notes/M19-docfix.md
+evidence: task mega-tp-a8w4-trim M18→M19：notes/trim-teachback-{readme,visible,full}3.md → *4.md，修订单 notes/M19-docfix.md；M25→M26：teachback/tb1 → tb2，对照 teachback/m25-titles，修订单 notes/M26-teachback-fixes.md
 source: mega-tp-a8w4-trim 12-06
 ---
 **场景**：kernels.md 大改（逐节改成「序言 → 稳态 → 收尾」流程图）或删减之后，按 TEACHBACK 模板重测三级听讲。
@@ -20,6 +20,10 @@ source: mega-tp-a8w4-trim 12-06
   → 解决：先在提交信息与任务笔记里找现成证据：门槛两侧的输赢点（例 1.03× / 0.94× 夹住门槛）、结构约束
   （循环展开要求 K-tile 数是 4 的倍数 → H 是 512 的倍数）、删掉分支的读码依据。补不了的照实写，列给用户决定是否测量。
 - 结果：只改文档的一个维护型里程碑后，三级回到 5/0/0、6/0/0、11/1/0。剩下的「部分」是题目指向已删除的设计（M11a 删掉的排法）。
+- 原因 4（M25 把各变体的流程收进折叠的改动包与表内完整流程后，展开层 6/0/0 → 5/1/0）：不点开时只看得到折叠标题，
+  包标题只有名字或写「走下面这一段」时，变体的序言 / 稳态 / 收尾讲不出（只显示标题的对照组也只有 4/2/0）。
+  → 解决：包标题写成「Ⓐ 名字 · 谁用：改哪段、怎么改」，「走下面这一段」写成那一段的一句话骨架；图里的术语（调度区、优先级、钉住、
+  跨 lane 交换）进图例，取值（XCD 映射、列块宽、一维 grid 式）进展开层。改后三级 5/0/0、6/0/0、12/0/0。mf 的展开层也改成保留折叠标题（同 GitHub）。
 
 **怎么验证**：`mf ms review` / `mf status`「质量」信号自动查前两类与编号、流水线流程图（在 M18 版 kernels.md 上正好报出这 5 处，M20 版 0 处）；
 再 `mf teachback prep` → 三个没看过代码的子 agent → `mf teachback check`：前两级全部能答、全文 ≥80% 且 0 答不了。

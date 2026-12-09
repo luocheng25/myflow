@@ -102,9 +102,9 @@ FLOW_DOC = ("## 1. a\n\n#### A. k\n\n- **任务划分**：\n\n"
             "\n- **流水线**（图例见下）：\n\n```text\n序言\n  写小表 → 读块头 → 等\n  → 等 mq → 写进 LDS → b\n"
             "稳态：第 u 对，u = 0 … 3\n  → 每个 64-K 步 k：发读下一对的第 k 块 | 从 LDS 读 A(k) | 等 W(u, k) → 4·S 条 MFMA\n"
             "  → 收尾：写 routes\n```\n\n" + LEGEND +
-            "\n<details><summary>Ⓐ 常驻 · 块 32</summary>\n\n```diff\n-   → 等 mq → 写进 LDS → b\n"
+            "\n<details><summary>Ⓐ 常驻 · 块 32：序言把激活读进寄存器常驻</summary>\n\n```diff\n-   → 等 mq → 写进 LDS → b\n"
             "+   → 等 mq → 写进 LDS → b → 读进寄存器、常驻\n  …\n~ 「| 从 LDS 读 A(k) 」→「」\n```\n\n</details>\n\n"
-            "<details><summary>Ⓑ 原子加 · Qwen</summary>\n\n```diff\n+   → 算每行在 out 里的偏移\n  稳态：…\n  …\n"
+            "<details><summary>Ⓑ 原子加 · Qwen：收尾原子加进 out</summary>\n\n```diff\n+   → 算每行在 out 里的偏移\n  稳态：…\n  …\n"
             "-   → 收尾：写 routes\n+   → 收尾：原子加进 out\n```\n\n</details>\n")
 
 
@@ -133,15 +133,17 @@ class DocGenTest(unittest.TestCase):
         self.assertEqual(ms.design_problems(new), [])  # the HTML variant table passes the 任务划分 format
         self.assertEqual(ms.render_problems(new), [])
         shown = ms.expanded_layer(new)
-        self.assertNotIn("原子加进 out", shown)  # folds inside table cells are folds too
+        self.assertNotIn("收尾：原子加进 out", shown)  # folds inside table cells are folds too (their body)
         self.assertIn("  → 收尾：写 routes", shown)
         self.assertIn('<tr><td colspan="10">▸ 完整流程 · Qwen · 主路径 + Ⓑ 原子加</td></tr>', shown)  # titles stay
-        self.assertIn("\n▸ Ⓑ 原子加 · Qwen\n", shown)
+        self.assertIn("\n▸ Ⓑ 原子加 · Qwen：收尾原子加进 out\n", shown)
         stale = new.replace("  写小表 → 读块头", "  写整套小表 → 读块头", 1)
         self.assertIn("完整流程不是最新", " ".join(ms.design_problems(stale)))
         # a title is the mapping: drop Ⓑ from it and the flow loses the pack; a renamed pack renames the titles
         fewer = docgen.generate(new.replace("· 主路径 + Ⓐ 常驻 + Ⓑ 原子加<", "· 主路径 + Ⓐ<"))[0]
         self.assertNotIn("原子加进 out", self.flow(fewer, "完整流程 · DS · 主路径 + Ⓐ 常驻"))
+        terse = new.replace("Ⓑ 原子加 · Qwen：收尾原子加进 out<", "Ⓑ 原子加 · Qwen<")  # the title is all a closed fold shows
+        self.assertIn("改动包标题没写改了什么：「Ⓑ 原子加」", " ".join(ms.design_problems(terse)))
         renamed = new.replace("<summary>Ⓐ 常驻 · 块 32", "<summary>Ⓐ 激活常驻 · 块 32")
         self.assertIn("完整流程不是最新", " ".join(ms.design_problems(renamed)))
         self.assertIn("· 主路径 + Ⓐ 激活常驻 + Ⓑ 原子加<", docgen.generate(renamed)[0])

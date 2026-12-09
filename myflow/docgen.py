@@ -345,10 +345,29 @@ def generate(text: str) -> tuple:
     return "\n".join(out), problems, count, bare
 
 
+def terse_packs(text: str) -> list:
+    """Change packs whose title only names them (no 「：what it changes」 after the users): unopened, a fold shows only its
+    title, so the expanded layer (and GitHub) cannot tell what the variant does (mega-tp-a8w4-trim teach-back tb1)."""
+    out = []
+    for ln in text.splitlines():
+        m = _PACK.match(ln)
+        if m:
+            parts = re.split(r"\s*·\s*", _plain(m.group(2)), maxsplit=1)
+            if len(parts) < 2 or "：" not in parts[1]:
+                out.append(m.group(1) + " " + parts[0].strip())
+    return out
+
+
 def problems(text: str) -> list:
-    """What design_problems reports: flows that cannot be generated or are stale, and kernels that embed none."""
+    """What design_problems reports: flows that cannot be generated or are stale, kernels that embed none, and change packs
+    whose title does not say what they change."""
     new, probs, _, bare = generate(text)
     out = []
+    terse = terse_packs(text)
+    if terse:
+        out.append("改动包标题没写改了什么：" + "、".join(f"「{t}」" for t in terse[:4])
+                   + (f" 等 {len(terse)} 个" if len(terse) > 4 else "")
+                   + "（写成「Ⓐ 名字 · 谁用：改哪段、怎么改」：不点开时只看得到标题）")
     if probs:
         out.append("完整流程生成不了：" + "；".join(probs[:3]) + (f" 等 {len(probs)} 处" if len(probs) > 3 else ""))
     elif new != text:

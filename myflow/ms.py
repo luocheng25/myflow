@@ -1247,69 +1247,91 @@ def cmd_prep(a):
             raise MfRefused(f"A{at.get('n')} did not pass ({at.get('status')})")
         candidate, attempt = at["commit"], at.get("n")
         last_pipe = _pipeline_base(st, candidate, parent, f"A{attempt}" if attempt else f"lane {lane} 的头部")
-        # user request 11-22: prep measures what is missing itself (no separate verify / `mf try` first); when both
-        # numbers are missing, one three-arm run (frozen base / previous milestone / candidate) gives both
-        need_inc = parent != st.freeze["base"]
-        cumv, problem = _pick_verify(st, candidate)
-        if problem and not a.verify_why:
-            raise MfRefused(problem)
-        incv = cumv if not need_inc else None
-        if need_inc and m["type"] in ("perf", "maint"):
-            incv, problem = _pick_verify(st, candidate, against=parent)
-            if problem and not a.verify_why:
-                raise MfRefused(problem)
-        if m["type"] in ("perf", "maint") and not (cumv and incv):
-            prev_ms = st.last_ms["id"] if st.last_ms else None
-            kw = dict(pairs=a.pairs, gpu=a.gpu, timeout=a.timeout)
-            if not cumv and need_inc:
-                print(f"[mf] 验收：一次三方交替测量（冻结基线 / {prev_label(st)} / 候选），同时得到累计与增量 …", flush=True)
-                cli.verify_commit(st, lane, at, against=parent, against_ms=prev_ms, both=True, **kw)
-            elif not cumv:
-                print("[mf] 验收：候选对冻结基线做同卡 ABBA …", flush=True)
-                cli.verify_commit(st, lane, at, **kw)
-            else:
-                print(f"[mf] 增量验收：候选对 {prev_label(st)} 做同卡 ABBA …", flush=True)
-                cli.verify_commit(st, lane, at, against=parent, against_ms=prev_ms, **kw)
-            st = State(tdir)
-            m = st.milestones[a.id]
-            cumv, _ = _pick_verify(st, candidate)
-            incv = cumv if not need_inc else _pick_verify(st, candidate, against=parent)[0]
-            if not cumv:
-                raise MfRefused("验收没有得到有效结果（见上面的 verify 输出）")
-        cum, inc = _vsum(cumv), _vsum(incv)
-        # measured on another commit with this runtime tree (_pick_verify): its tests may differ, so they run below
-        reused = [(what, v) for what, v in (("累计", cumv), ("增量", incv if need_inc else None))
-                  if v and v.get("commit") != candidate]
-        if last_pipe:  # measured on the lane commit; the merged commit has the same runtime tree
-            candidate = _merge_close(st, candidate, parent, last_pipe, a.id)
-        if inc and not inc.get("against_ms"):
-            inc["against_ms"] = st.last_ms["id"] if st.last_ms else "base"
-        if m["type"] in ("perf", "maint"):
-            if not inc:
-                raise MfRefused(f"增量验收没有得到有效结果（见上面的 verify 输出）：{a.id} 不进入收尾")
-            if m["type"] == "perf" and inc["verdict"] != "improved":
-                raise MfRefused(f"增量验收未通过：A{attempt} 对 {prev_label(st)} {render.fx(inc['speedup'])}（{inc['verdict']}，V{inc['v']}）。"
-                                "性能型里程碑要求 improved：换候选、改为其他类型，或 mf ms drop")
-            if m["type"] == "maint" and inc["verdict"] == "regression":
-                raise MfRefused(f"维护型里程碑不能变慢：对 {prev_label(st)} {render.fx(inc['speedup'])}（V{inc['v']}）")
-            if inc["regressed"] and not a.regress_why:
-                raise MfRefused(f"有 case 相对 {prev_label(st)} 变慢超阈值：{', '.join(inc['regressed'][:6])}。"
-                                "确认可接受时加 --regress-why \"原因\"（会写进卡片）")
-        if reused:
+        # a maintenance / analysis lane that changed only docs and tests (same runtime tree as the previous milestone)
+        # runs the previous milestone's code: no timing at all (the increment is 1 by construction; it would wait for
+        # exclusive GPUs to measure nothing), but its tests run on the candidate as for a reused verify below
+        split = dict(pins, bench_split=bench_split(repo, candidate, pins))
+        same = m["type"] in ("maint", "analysis") and \
+            runtime_hash(repo, candidate, split) == runtime_hash(repo, parent, split)
+        if same:
+            print(f"[mf] 候选与 {prev_label(st)} 的运行时树相同（只改了文档 / 用例）：不测性能，沿用 {prev_label(st)} 的数字；"
+                  "在候选上补跑功能用例 …", flush=True)
             if attempt is None:  # an integration lane's head: no `mf try` checked its protected files and scope
                 oracle, scope, _ = cli._oracle_check(st, ln, Path(ln["wt"]), cli._scope_base(st, ln), _ignore(st))
                 if oracle or scope:
                     raise MfRefused(f"lane {lane} 的头部改了受保护 / 范围外的文件：{'; '.join((oracle + scope)[:5])}。"
                                     "撤销后再 prep")
-            nums = "、".join(f"{what} V{v.get('n')}" for what, v in reused)
-            src = "、".join(sorted({str(v.get("commit"))[:10] for _, v in reused}))
-            print(f"[mf] 复用复核：{nums} 测的是提交 {src}，与候选 {candidate[:10]} 的运行时代码相同（只差文档 / 用例），"
-                  "不再重测；在候选上补跑功能用例 …", flush=True)
+            if last_pipe:
+                candidate = _merge_close(st, candidate, parent, last_pipe, a.id)
             res = _correctness_at(st, candidate, "prep")
             if res["rc"] != 0:
                 raise MfRefused(f"功能用例在候选 {candidate[:10]} 上未通过（rc={res['rc']}）：{res['log']}\n"
                                 f"{cli.tail(res['log'])}")
             func = {"rc": 0, "log": res["log"]}
+        else:
+            # user request 11-22: prep measures what is missing itself (no separate verify / `mf try` first); when both
+            # numbers are missing, one three-arm run (frozen base / previous milestone / candidate) gives both
+            need_inc = parent != st.freeze["base"]
+            cumv, problem = _pick_verify(st, candidate)
+            if problem and not a.verify_why:
+                raise MfRefused(problem)
+            incv = cumv if not need_inc else None
+            if need_inc and m["type"] in ("perf", "maint"):
+                incv, problem = _pick_verify(st, candidate, against=parent)
+                if problem and not a.verify_why:
+                    raise MfRefused(problem)
+            if m["type"] in ("perf", "maint") and not (cumv and incv):
+                prev_ms = st.last_ms["id"] if st.last_ms else None
+                kw = dict(pairs=a.pairs, gpu=a.gpu, timeout=a.timeout)
+                if not cumv and need_inc:
+                    print(f"[mf] 验收：一次三方交替测量（冻结基线 / {prev_label(st)} / 候选），同时得到累计与增量 …", flush=True)
+                    cli.verify_commit(st, lane, at, against=parent, against_ms=prev_ms, both=True, **kw)
+                elif not cumv:
+                    print("[mf] 验收：候选对冻结基线做同卡 ABBA …", flush=True)
+                    cli.verify_commit(st, lane, at, **kw)
+                else:
+                    print(f"[mf] 增量验收：候选对 {prev_label(st)} 做同卡 ABBA …", flush=True)
+                    cli.verify_commit(st, lane, at, against=parent, against_ms=prev_ms, **kw)
+                st = State(tdir)
+                m = st.milestones[a.id]
+                cumv, _ = _pick_verify(st, candidate)
+                incv = cumv if not need_inc else _pick_verify(st, candidate, against=parent)[0]
+                if not cumv:
+                    raise MfRefused("验收没有得到有效结果（见上面的 verify 输出）")
+            cum, inc = _vsum(cumv), _vsum(incv)
+            # measured on another commit with this runtime tree (_pick_verify): its tests may differ, so they run below
+            reused = [(what, v) for what, v in (("累计", cumv), ("增量", incv if need_inc else None))
+                      if v and v.get("commit") != candidate]
+            if last_pipe:  # measured on the lane commit; the merged commit has the same runtime tree
+                candidate = _merge_close(st, candidate, parent, last_pipe, a.id)
+            if inc and not inc.get("against_ms"):
+                inc["against_ms"] = st.last_ms["id"] if st.last_ms else "base"
+            if m["type"] in ("perf", "maint"):
+                if not inc:
+                    raise MfRefused(f"增量验收没有得到有效结果（见上面的 verify 输出）：{a.id} 不进入收尾")
+                if m["type"] == "perf" and inc["verdict"] != "improved":
+                    raise MfRefused(f"增量验收未通过：A{attempt} 对 {prev_label(st)} {render.fx(inc['speedup'])}（{inc['verdict']}，V{inc['v']}）。"
+                                    "性能型里程碑要求 improved：换候选、改为其他类型，或 mf ms drop")
+                if m["type"] == "maint" and inc["verdict"] == "regression":
+                    raise MfRefused(f"维护型里程碑不能变慢：对 {prev_label(st)} {render.fx(inc['speedup'])}（V{inc['v']}）")
+                if inc["regressed"] and not a.regress_why:
+                    raise MfRefused(f"有 case 相对 {prev_label(st)} 变慢超阈值：{', '.join(inc['regressed'][:6])}。"
+                                    "确认可接受时加 --regress-why \"原因\"（会写进卡片）")
+            if reused:
+                if attempt is None:  # an integration lane's head: no `mf try` checked its protected files and scope
+                    oracle, scope, _ = cli._oracle_check(st, ln, Path(ln["wt"]), cli._scope_base(st, ln), _ignore(st))
+                    if oracle or scope:
+                        raise MfRefused(f"lane {lane} 的头部改了受保护 / 范围外的文件：{'; '.join((oracle + scope)[:5])}。"
+                                        "撤销后再 prep")
+                nums = "、".join(f"{what} V{v.get('n')}" for what, v in reused)
+                src = "、".join(sorted({str(v.get("commit"))[:10] for _, v in reused}))
+                print(f"[mf] 复用复核：{nums} 测的是提交 {src}，与候选 {candidate[:10]} 的运行时代码相同（只差文档 / 用例），"
+                      "不再重测；在候选上补跑功能用例 …", flush=True)
+                res = _correctness_at(st, candidate, "prep")
+                if res["rc"] != 0:
+                    raise MfRefused(f"功能用例在候选 {candidate[:10]} 上未通过（rc={res['rc']}）：{res['log']}\n"
+                                    f"{cli.tail(res['log'])}")
+                func = {"rc": 0, "log": res["log"]}
     elif not a.bootstrap:
         if m["type"] not in ("analysis", "maint"):
             raise MfError("--lane (or --bootstrap) is required for feature/perf milestones; "

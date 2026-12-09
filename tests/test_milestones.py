@@ -757,6 +757,20 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(self.st().lanes["L2"]["attempts"][-1]["status"], "pass")
         self.assertIn("流水线", self.ok("ms", "prep", "t1", "M2", "--lane", "L2"))
 
+    def test_maint_lane_that_changed_only_tests_is_not_timed(self):
+        """A maintenance lane that added test cases only (runtime tree = the previous milestone's) runs the same code:
+        prep does not wait for exclusive GPUs to time it (mega-tp-a8w4-trim M28 was refused while a tenant held them)."""
+        tdir = self.ready()
+        self.configure()
+        self.ok("lane", "new", "t1", "T1", "--direction", "a new case", "--tests", "adds a case")
+        self.edit(tdir, "T1", r"\[2, 4, 6\]", "[2, 4, 6][:3]", fname="test_kernel.py")
+        self.ok("try", "t1", "--lane", "T1", "--idea", "one more case", "--no-bench")
+        self.ok("ms", "plan", "t1", "M1", "--title", "cases", "--type", "maint", "--goal", "G1")
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "T1")
+        self.assertIn("运行时树相同", out)
+        self.assertNotIn("三方交替", out)
+        self.assertIsNone(self.st().milestones["M1"]["prep"]["inc"])
+
     def test_report_states_the_shipped_milestone_not_the_best_verify(self):
         """The final result is the latest closed milestone's cumulative verify (the code that was pushed); a faster
         verify that never closed (or a later milestone traded speed away with approval) is only mentioned."""

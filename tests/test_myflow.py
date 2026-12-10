@@ -454,6 +454,21 @@ class UnitTest(Base):
             self.assertLessEqual(len(desc), 1024, p)
             self.assertLessEqual(len(m.group(2).splitlines()), 120, f"{p}: keep skills short")
 
+    def test_runtime_config_and_install_skills(self):
+        from myflow.core import subagent_model_hint
+        out = self.ok("config", "backend=codex")
+        self.assertIn("GPT-6-Astra", out)
+        self.assertIn("xhigh", out)
+        self.assertIn("GPT-6-Astra", subagent_model_hint())
+        out = self.ok("config", "backend=agy")
+        self.assertIn("Gemini-4-Neon", out)
+        self.assertIn("Gemini-4-Neon", subagent_model_hint())
+        self.ok("install-skills", "--project", self.repo)
+        self.assertTrue((self.repo / ".github" / "skills" / "myflow-kernel-opt" / "SKILL.md").is_file())
+        self.assertTrue((self.repo / ".agents" / "skills" / "myflow-kernel-opt" / "SKILL.md").is_file())
+        excl = (self.repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+        self.assertIn("/.agents/skills/myflow-kernel-opt", excl)
+
 
 if __name__ == "__main__":
     unittest.main()

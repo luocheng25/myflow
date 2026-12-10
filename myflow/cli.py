@@ -22,10 +22,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from myflow import __version__, guard, kb, render
-from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, REFREEZE_KEYS, LOOP_PHASES, MfError, MfRefused, State,
-                         append_event, atomic_write, audit_chain, contract_hash, file_hash, gate_key, get_key,
-                         goalposts, home, lang_rule, register, registry, save_task, set_key, task_dir_of,
-                         CONFIG_KEYS, config_path, load_config, setting, tasks_root)
+from myflow.core import (BACKENDS, DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, REFREEZE_KEYS, LOOP_PHASES, MfError,
+                         MfRefused, RUNTIME_KEYS, State, append_event, atomic_write, audit_chain, contract_hash,
+                         file_hash, gate_key, get_key, goalposts, home, lang_rule, register, registry, runtime_setting,
+                         save_task, set_key, subagent_model_hint, task_dir_of, CONFIG_KEYS, config_path, load_config,
+                         setting, tasks_root)
 from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_worktree, git, is_ancestor, is_repo, merge,
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
                            tree_blobs, write_patch)
@@ -34,8 +35,8 @@ from myflow.runner import (Lease, abba_order, analyze_abba, build_env, combine_r
                            run_cmd, smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
-# user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
-SUBAGENT_MODEL = 'Claude Opus 5.5、推理强度 max（runSubagent 传 model="Claude Opus 5.5 (copilot)"）'
+# default subagent model hint (copilot); prefer subagent_model_hint() so mf config / env overrides apply
+SUBAGENT_MODEL = BACKENDS["copilot"]["subagent_hint"]
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,63}$")
 LANE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 
@@ -623,7 +624,7 @@ def cmd_lane_new(a):
         auto_phase(State(tdir), "implement", f"lane {a.lane}")
     print(f"lane {a.lane}: worktree {wt} (branch {branch}, from {start[:10]})")
     print(f"brief: {brief}")
-    print(f"subagent model: {SUBAGENT_MODEL}")
+    print(f"subagent model: {subagent_model_hint()}")
     print(f"subagent prompt: 使用 skill myflow-lane。先完整阅读 {brief} 再开始；所有尝试必须用 `{MF} try {st.id} --lane {a.lane} ...` 提交。")
     _after(tdir)
 
@@ -1460,18 +1461,27 @@ def _tool_index(st: State = None) -> str:
 
 
 def cmd_config(a):
-    """Show or set where myflow keeps its data (persistent; an environment variable still wins)."""
+    """Show or set data locations and agent runtime settings (persistent; environment variables still win)."""
     cfg, changed = load_config(), False
+    all_keys = {**CONFIG_KEYS, **RUNTIME_KEYS}
     before = {k: setting(k)[0] for k in CONFIG_KEYS}
     for item in a.items or []:
         key, sep, value = item.partition("=")
-        if key not in CONFIG_KEYS or not sep:
-            raise MfError(f"use key=value with key in {', '.join(CONFIG_KEYS)}")
-        cfg[key] = str(Path(value).expanduser().resolve()) if value else None
+        if key not in all_keys or not sep:
+            raise MfError(f"use key=value with key in {', '.join(all_keys)}")
+        if key in CONFIG_KEYS:
+            cfg[key] = str(Path(value).expanduser().resolve()) if value else None
+        elif key == "backend":
+            val = value.strip().lower()
+            if val and val not in BACKENDS:
+                raise MfError(f"unknown backend '{val}': choose from {', '.join(BACKENDS)}")
+            cfg[key] = val or None
+        else:
+            cfg[key] = value.strip() or None
         changed = True
     for key in a.unset or []:
-        if key not in CONFIG_KEYS:
-            raise MfError(f"unknown key {key}: {', '.join(CONFIG_KEYS)}")
+        if key not in all_keys:
+            raise MfError(f"unknown key {key}: {', '.join(all_keys)}")
         cfg.pop(key, None)
         changed = True
     if changed:
@@ -1490,17 +1500,25 @@ def cmd_config(a):
     for key, env in CONFIG_KEYS.items():
         value, source = setting(key)
         print(f"{key:<10} {value}  （{source}；环境变量 {env} 优先）")
+    for key, env in RUNTIME_KEYS.items():
+        value, source = runtime_setting(key)
+        print(f"{key:<10} {value}  （{source}；环境变量 {env} 优先）")
     print(f"配置文件：{config_path()}（环境变量 MYFLOW_CONFIG 可指定别的位置）")
-    print("tasks_dir 只影响之后 mf new 的任务；单个任务也可以 mf new <id> --dir <目录>；kb 是经验卡目录（cards/ + INDEX.md）")
+    print(f"tasks_dir 只影响之后 mf new 的任务；kb 是经验卡目录；backend 可选 {', '.join(BACKENDS)}（默认带对应 model/effort）")
 
 
 def cmd_install_skills(a):
     targets = []
     if a.user:
-        targets += [Path.home() / ".copilot" / "skills", Path.home() / ".claude" / "skills"]
+        targets += [
+            Path.home() / ".copilot" / "skills",
+            Path.home() / ".claude" / "skills",
+            Path.home() / ".codex" / "skills",
+            Path.home() / ".gemini" / "config" / "skills",
+        ]
     if a.project:
         proj = Path(a.project).expanduser().resolve()
-        targets.append(proj / ".github" / "skills")
+        targets += [proj / ".github" / "skills", proj / ".agents" / "skills"]
         if (proj / ".claude").is_dir():
             targets.append(proj / ".claude" / "skills")
     targets += [Path(x).expanduser() for x in (a.target or [])]
@@ -1528,7 +1546,9 @@ def cmd_install_skills(a):
         if not excl.is_absolute():
             excl = proj / excl
         lines = excl.read_text().splitlines() if excl.exists() else []
-        add = [f"/.github/skills/{sk.name}" for sk in (PKG_ROOT / "skills").iterdir() if f"/.github/skills/{sk.name}" not in lines]
+        skill_names = [sk.name for sk in sorted((PKG_ROOT / "skills").iterdir()) if (sk / "SKILL.md").is_file()]
+        wanted = [f"/{prefix}/{name}" for prefix in (".github/skills", ".agents/skills") for name in skill_names]
+        add = [entry for entry in wanted if entry not in lines]
         if add:
             excl.parent.mkdir(parents=True, exist_ok=True)
             excl.write_text("\n".join(lines + ["# myflow skills (symlinks)"] + add) + "\n")
@@ -1759,15 +1779,16 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("args", nargs="*")
     s.add_argument("--kind", default="technique")
 
-    s = cmd("config", cmd_config, "show / set data locations: home (registry, overview), tasks_dir (new tasks), lock_dir, "
-                                    "kb (experience cards)")
+    s = cmd("config", cmd_config, "show / set data locations (home, tasks_dir, lock_dir, kb) and agent runtime "
+                                    "(backend=copilot|codex|agy, model, effort)")
     s.add_argument("items", nargs="*", metavar="key=value")
     s.add_argument("--unset", action="append", metavar="key")
     s.add_argument("--fresh", action="store_true", help="a new home starts empty: earlier tasks are not registered there")
 
     s = cmd("install-skills", cmd_install_skills, "symlink myflow skills into agent skill folders")
-    s.add_argument("--user", action="store_true", help="~/.copilot/skills and ~/.claude/skills")
-    s.add_argument("--project", help="<repo>/.github/skills (+ .claude/skills if present)")
+    s.add_argument("--user", action="store_true",
+                   help="~/.copilot/skills, ~/.claude/skills, ~/.codex/skills, ~/.gemini/config/skills")
+    s.add_argument("--project", help="<repo>/.github/skills and <repo>/.agents/skills (+ .claude/skills if present)")
     s.add_argument("--target", action="append")
     s.add_argument("--copy", action="store_true")
 

@@ -135,6 +135,30 @@ def config_path() -> Path:
 
 # setting -> environment variable that overrides it; the config file comes next, then the default
 CONFIG_KEYS = {"home": "MYFLOW_HOME", "tasks_dir": "MYFLOW_TASKS_DIR", "lock_dir": "MYFLOW_LOCK_DIR", "kb": "MYFLOW_KB"}
+RUNTIME_KEYS = {"backend": "MYFLOW_BACKEND", "model": "MYFLOW_MODEL", "effort": "MYFLOW_EFFORT"}
+BACKENDS = {
+    "copilot": {
+        "label": "GitHub Copilot CLI",
+        "bin": "copilot",
+        "model": "claude-opus-5.5",
+        "effort": "max",
+        "subagent_hint": 'Claude Opus 5.5、推理强度 max（runSubagent 传 model="Claude Opus 5.5 (copilot)"）',
+    },
+    "codex": {
+        "label": "Codex CLI",
+        "bin": "codex",
+        "model": "GPT-6-Astra",
+        "effort": "xhigh",
+        "subagent_hint": 'GPT-6-Astra、推理强度 xhigh（子 agent 传 model="GPT-6-Astra"）',
+    },
+    "agy": {
+        "label": "Antigravity CLI",
+        "bin": "agy",
+        "model": "Gemini-4-Neon",
+        "effort": "max",
+        "subagent_hint": 'Gemini-4-Neon、推理强度 max（invoke_subagent 保持 Model="inherit"）',
+    },
+}
 
 
 def load_config() -> dict:
@@ -156,6 +180,46 @@ def setting(key: str) -> tuple:
     default = {"home": lambda: Path.home() / ".myflow", "tasks_dir": lambda: home() / "tasks",
                "lock_dir": lambda: home() / "locks", "kb": lambda: PKG_ROOT / "knowledge"}[key]()
     return default, "默认"
+
+
+def runtime_setting(key: str) -> tuple:
+    """(value, source) of a runtime setting (backend / model / effort): env > config file > preset default."""
+    env = RUNTIME_KEYS[key]
+    if key == "backend":
+        raw = os.environ.get(env)
+        if raw:
+            val, src = raw.strip().lower(), f"环境变量 {env}"
+        elif load_config().get("backend"):
+            val, src = str(load_config()["backend"]).strip().lower(), f"配置文件 {config_path()}"
+        else:
+            val, src = "copilot", "默认"
+        if val not in BACKENDS:
+            raise MfError(f"unknown backend '{val}': choose from {', '.join(BACKENDS)}")
+        return val, src
+    if os.environ.get(env):
+        return os.environ[env].strip(), f"环境变量 {env}"
+    cfg = load_config().get(key)
+    if cfg:
+        return str(cfg).strip(), f"配置文件 {config_path()}"
+    backend = runtime_setting("backend")[0]
+    return BACKENDS[backend][key], f"默认（{backend}）"
+
+
+def subagent_model_hint(backend: str | None = None, model: str | None = None, effort: str | None = None) -> str:
+    """Human-readable subagent model/effort requirement for prompts and CLI output."""
+    b = (backend or runtime_setting("backend")[0]).strip().lower()
+    if b not in BACKENDS:
+        raise MfError(f"unknown backend '{b}': choose from {', '.join(BACKENDS)}")
+    preset = BACKENDS[b]
+    m = model if model is not None else (preset["model"] if backend else runtime_setting("model")[0])
+    e = effort if effort is not None else (preset["effort"] if backend else runtime_setting("effort")[0])
+    if m == preset["model"] and e == preset["effort"]:
+        return preset["subagent_hint"]
+    if b == "copilot":
+        return f'{m}、推理强度 {e}（runSubagent 传 model="{m}"）'
+    if b == "codex":
+        return f'{m}、推理强度 {e}（子 agent 传 model="{m}"）'
+    return f'{m}、推理强度 {e}（invoke_subagent 保持 Model="inherit"）'
 
 
 def home() -> Path:

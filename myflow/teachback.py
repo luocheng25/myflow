@@ -176,7 +176,7 @@ def prep(a) -> int:
                  docs={names[r]: sha16(t) for r, t in docs}, questions=sha16(qfile.read_text(encoding="utf-8")),
                  n={f"L{k}": len(questions[k][1]) for k in LEVELS})
     print(f"听讲 {tag} 已备好：{d}（{src}；设计文档 {', '.join(others)}）")
-    print(f"派 3 个没看过代码的子 agent（{cli.SUBAGENT_MODEL}），可以并行，prompt 各一句：")
+    print(f"派 3 个没看过代码的子 agent（{cli.subagent_model_hint()}），可以并行，prompt 各一句：")
     for k in LEVELS:
         print(f"  第 {k} 级（{LEVELS[k]}）：先完整读 {d / f'prompt-L{k}.md'}，照它做听讲测试（只读它列出的文档）")
     print(f"都写完后：{cli.MF} teachback check {st.id} --tag {tag}")

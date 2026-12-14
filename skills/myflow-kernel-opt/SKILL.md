@@ -70,8 +70,8 @@ description: >-
     **对比数据的来源**（用户 12-03）：每个新任务在 SPEC 第 3 节写明基线（必须：哪份代码、bench 怎么调用）与额外对照（可选：实现、版本、调用方式、为什么比它），需求确认时一起问；
     mf 表“对照”列只取整次 bench 第一个出现的 MF_REF impl（写法见 skill `myflow-bench`）。汇报、文档、卡片提到对照时写出实现名（如“对照 = mega_tp_m7，旧 TP 层”）。
 15. 子 agent 模型（用户 11-22）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用
-    Claude Opus 5.5、推理强度 max：runSubagent 传 `model="Claude Opus 5.5 (copilot)"`（实测即 max）；其他运行时选同一模型与 max。
-    不要用默认模型；子 agent 再派子 agent 时同样如此，派发时把这条写进 prompt。
+    当前运行时的顶级模型与最高推理强度（按 `mf config` / `mf` 提示执行：Copilot 用 `Claude Opus 5.5` + `max`、runSubagent 传 `model="Claude Opus 5.5 (copilot)"`；Codex 用 `GPT-6-Astra` + `xhigh`；Antigravity 用 `Gemini-4-Neon` + `max`、`invoke_subagent` 保持 `Model="inherit"`）。
+    不要降级到轻量模型；子 agent 再派子 agent 时同样如此，派发时把这条写进 prompt。
 16. compute bound kernel 的优化方法（用户 11-29 / 11-30，适用于大 M 的 Gate/Up / Down 等）：11 条原文与核对办法见同目录 `compute-bound.md`（skill `myflow-lane` 也有原文）。
     调研、计划与报告时逐个 compute bound kernel 按它核对（已做 / 试过无效 / 不适用 / 未验证，各附证据，遮盖以 ATT 为准），未验证的写进计划；派实现者改这类 kernel 时把 11 条原样写进 prompt。
 

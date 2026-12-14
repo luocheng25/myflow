@@ -122,6 +122,40 @@ class WatchTest(Base):
         briefs = [b["text"] for b in self.st().briefs]
         self.assertTrue(any("自动续跑：" in b for b in briefs) and any("自动续跑已停止" in b for b in briefs), briefs)
 
+    def test_codex_and_agy_backends_launch_args(self):
+        self.ok("new", "t1", "--repo", self.repo, "--goal", "toy 1.5x", "--target", "1.5")
+        for backend, model, effort, label in (
+            ("codex", "GPT-6-Astra", "xhigh", "Codex CLI"),
+            ("agy", "Gemini-4-Neon", "max", "Antigravity CLI"),
+        ):
+            args_file = self.tmp / f"{backend}-args.txt"
+            fake_bin = self.tmp / backend
+            fake_bin.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{args_file}"\n')
+            fake_bin.chmod(0o755)
+            cfg = dict(rv.DEFAULTS, backend=backend, model=model, effort=effort, cli=str(fake_bin),
+                       idle_min=0.0, crash_grace_min=0.0)
+            rv.save_rec("t1", {"launches": []})
+            rv.check_once("t1", cfg, {})
+            pid = rv.load_rec("t1").get("pid")
+            for _ in range(100):
+                if not rv.pid_alive(pid, backend):
+                    break
+                time.sleep(0.05)
+            raw = args_file.read_text()
+            argv = raw.splitlines()
+            if backend == "codex":
+                self.assertEqual(argv[0], "exec")
+                self.assertEqual(argv[argv.index("-m") + 1], "GPT-6-Astra")
+                self.assertIn("model_reasoning_effort=xhigh", argv)
+                self.assertIn("--dangerously-bypass-approvals-and-sandbox", argv)
+            else:
+                self.assertEqual(argv[argv.index("--model") + 1], "Gemini-4-Neon")
+                self.assertEqual(argv[argv.index("--effort") + 1], "max")
+                self.assertIn("--dangerously-skip-permissions", argv)
+                self.assertIn("--log-file", argv)
+            self.assertIn(label, raw)
+            self.assertIn(model, raw)
+
 
 if __name__ == "__main__":
     unittest.main()

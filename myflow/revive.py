@@ -1,17 +1,18 @@
-"""`mf revive`: restart a task's orchestrator in GitHub Copilot CLI when it stopped without finishing or asking.
+"""`mf revive`: restart a task's orchestrator in a CLI agent (Copilot / Codex / Antigravity) when it stopped without
+finishing or asking.
 
-The orchestrator runs inside a chat session (e.g. VS Code Copilot Chat). When that process dies - the VS Code
-extension host runs out of memory, the window is closed - the work stops silently: nothing is done, nobody is
-asked. A watcher (`mf revive start <task>`, a detached process) checks the listed tasks every few minutes and
-starts `copilot -p` (non-interactive, tools allowed, `git push` denied: mf pushes) only when the task
+The orchestrator runs inside a chat session (e.g. VS Code Copilot Chat, Codex, or Antigravity). When that process dies -
+the VS Code extension host runs out of memory, the window is closed - the work stops silently: nothing is done, nobody is
+asked. A watcher (`mf revive start <task>`, a detached process) checks the listed tasks every few minutes and starts the
+configured CLI backend (`copilot -p`, `codex exec`, or `agy -p`, non-interactive, tools allowed) only when the task
 
 - is not done or stopped and no question to the user is pending (asked gate), no mf run is open,
 - has no orchestrator the watcher started that is still alive, and
 - shows no activity for --idle-min minutes: mf events, worktree changes, a VS Code chat transcript that mentions
   the task, the CLI session; --crash-grace-min suffices when a VS Code extension host crashed after the last one.
 
-Each task keeps one CLI session (fixed id), so later launches resume it. Launches are capped per day, and the
-watcher halts a task (and tells the user via mf brief) after launches that recorded no progress.
+Launches are capped per day, and the watcher halts a task (and tells the user via mf brief) after launches that recorded
+no progress.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import uuid
 from pathlib import Path
 
 from myflow import guard
-from myflow.core import PKG_ROOT, MfError, State, atomic_write, home, task_dir_of
+from myflow.core import BACKENDS, PKG_ROOT, MfError, State, atomic_write, home, runtime_setting, task_dir_of
 
 MF = str(PKG_ROOT / "bin" / "mf")
 DAY = 86400.0
@@ -36,7 +37,8 @@ SHIM_MARK = "github.copilot-chat"  # the VS Code shim on PATH asks before instal
 INSTALL_DOC = "https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli"
 _children = []  # launched CLIs, polled so that finished ones are reaped
 DEFAULTS = {"idle_min": 60.0, "crash_grace_min": 10.0, "stall_min": 180.0, "interval_min": 5.0, "max_launches": 6,
-            "max_idle_launches": 2, "model": "claude-opus-5.5", "effort": "max", "copilot": ""}
+            "max_idle_launches": 2, "backend": "copilot", "model": "claude-opus-5.5", "effort": "max",
+            "copilot": "", "cli": ""}
 
 PROMPT = """使用 skill myflow-kernel-opt。你是 myflow 任务 {task} 的编排者，现在接手继续（任务目录 {tdir}）。
 上一个编排会话停了：{reason}。任务没有完成，也没有在等用户回答。
@@ -44,7 +46,7 @@ PROMPT = """使用 skill myflow-kernel-opt。你是 myflow 任务 {task} 的编�
    检查还在跑的作业（`ps -ef`、`{mf} status` 里的运行记录）和做了一半的工作（各 worktree 的 `git status`、/tmp 下的中间产物），再决定续做还是重做。
 2. 按 skill 的流程继续推进，直到任务完成（生成报告、等用户确认），或必须由用户决定（`{mf} brief {task} --ask "…"` 记录后结束本次运行）。
    `{mf} status` 显示用户的委托仍有效时，按默认值代决并用 `{mf} decide` 记录。
-3. 你在 GitHub Copilot CLI 的非交互模式下运行，没有人看着：进展用 `{mf} brief` 汇报；派子 agent 用你的子 agent 工具，模型 {model}、推理强度 {effort}；
+3. 你在 {backend_label} 的非交互模式下运行，没有人看着：进展用 `{mf} brief` 汇报；派子 agent 用你的子 agent 工具，模型 {model}、推理强度 {effort}；
    不要直接 git push（mf 负责推送）。
 4. 回复和文档用中文；代码、命令、路径保持原文。"""
 
@@ -153,8 +155,12 @@ def vscode_transcript(task_id: str, horizon_s: float = 7 * DAY, tail_bytes: int 
     return None
 
 
-def cli_activity(task_id: str) -> float:
-    paths = [copilot_home() / "session-state" / session_id(task_id) / "events.jsonl", state_dir() / f"{task_id}.log"]
+def cli_activity(task_id: str, backend: str = "copilot") -> float:
+    paths = [state_dir() / f"{task_id}.log"]
+    if backend == "copilot":
+        paths.append(copilot_home() / "session-state" / session_id(task_id) / "events.jsonl")
+    elif backend == "agy":
+        paths.append(state_dir() / "agy-logs" / f"{task_id}.log")
     return max((p.stat().st_mtime for p in paths if p.exists()), default=0.0)
 
 
@@ -197,7 +203,18 @@ def decide(st, now: float, cfg: dict, cli_alive: bool = False, other_t: float = 
     return "resume", f"{why}，最后活动在 {idle_min:.0f} 分钟前"
 
 
-# ---------------------------------------------------------------- Copilot CLI
+# ---------------------------------------------------------------- CLI backends
+
+
+def _backend(cfg: dict) -> str:
+    b = (cfg.get("backend") or "copilot").strip().lower()
+    if b not in BACKENDS:
+        raise MfError(f"unknown backend '{b}': choose from {', '.join(BACKENDS)}")
+    return b
+
+
+def _cli_override(cfg: dict, backend: str) -> str:
+    return cfg.get("cli") or (cfg.get("copilot") if backend == "copilot" else "") or ""
 
 
 def find_copilot(path: str = "") -> str:
@@ -209,6 +226,34 @@ def find_copilot(path: str = "") -> str:
         if p.is_file() and os.access(p, os.X_OK):
             return str(p)
     return ""
+
+
+def find_cli(backend: str, path: str = "") -> str:
+    if backend == "copilot":
+        return find_copilot(path)
+    if path:
+        return path if os.access(path, os.X_OK) else ""
+    name = BACKENDS[backend]["bin"]
+    dirs = [d for d in os.environ.get("PATH", "").split(os.pathsep) if d]
+    for d in dirs + ["/usr/local/bin", str(Path("~/.local/bin").expanduser())]:
+        p = Path(d) / name
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+    return ""
+
+
+def ensure_cli(cfg: dict) -> str:
+    backend = _backend(cfg)
+    path = _cli_override(cfg, backend)
+    cli = find_cli(backend, path)
+    if not cli and backend == "copilot":
+        cli = install_copilot()
+    if not cli:
+        if backend == "copilot":
+            raise MfError(f"GitHub Copilot CLI not found and the install failed ({INSTALL_DOC})")
+        raise MfError(f"{BACKENDS[backend]['label']} (`{BACKENDS[backend]['bin']}`) not found on PATH "
+                      f"(pass --cli PATH if installed elsewhere)")
+    return cli
 
 
 def install_copilot() -> str:
@@ -238,22 +283,35 @@ def _clean_env() -> dict:
     return {k: v for k, v in os.environ.items() if not k.startswith(("VSCODE_", "TERM_PROGRAM"))}
 
 
+def build_cmd(backend: str, cli: str, prompt: str, st, cfg: dict, repo: Path) -> list:
+    if backend == "copilot":
+        logs = state_dir() / "copilot-logs"
+        logs.mkdir(exist_ok=True)
+        return [cli, "-p", prompt, "--session-id", session_id(st.id), "--model", cfg["model"],
+                "--reasoning-effort", cfg["effort"], "--allow-all-tools", "--allow-all-paths",
+                "--deny-tool", "shell(git push)", "--no-ask-user", "-C", str(repo), "--log-dir", str(logs)]
+    if backend == "codex":
+        return [cli, "exec", "-m", cfg["model"], "-c", f"model_reasoning_effort={cfg['effort']}",
+                "-C", str(repo), "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", prompt]
+    if backend == "agy":
+        logs = state_dir() / "agy-logs"
+        logs.mkdir(exist_ok=True)
+        return [cli, "-p", prompt, "--model", cfg["model"], "--effort", cfg["effort"],
+                "--dangerously-skip-permissions", "--log-file", str(logs / f"{st.id}.log")]
+    raise MfError(f"unsupported backend '{backend}'")
+
+
 def launch(st, cfg: dict, reason: str, transcript=None) -> int:
-    copilot = find_copilot(cfg.get("copilot", "")) or install_copilot()
-    if not copilot:
-        raise MfError(f"GitHub Copilot CLI not found and the install failed ({INSTALL_DOC})")
+    backend = _backend(cfg)
+    cli = ensure_cli(cfg)
     tr = (f"；VS Code 里上一个编排会话的记录在 {transcript}（JSONL，很大：只用 `tail -n 300 <文件> | cut -c1-400` "
           "看末尾，了解停下前在做什么）") if transcript else ""
-    prompt = PROMPT.format(task=st.id, tdir=st.dir, reason=reason, mf=MF, transcript=tr, model=cfg["model"],
-                           effort=cfg["effort"])
+    prompt = PROMPT.format(task=st.id, tdir=st.dir, reason=reason, mf=MF, transcript=tr,
+                           backend_label=BACKENDS[backend]["label"], model=cfg["model"], effort=cfg["effort"])
     repo = Path(st.task.get("repo") or st.dir)
-    logs = state_dir() / "copilot-logs"
-    logs.mkdir(exist_ok=True)
-    cmd = [copilot, "-p", prompt, "--session-id", session_id(st.id), "--model", cfg["model"],
-           "--reasoning-effort", cfg["effort"], "--allow-all-tools", "--allow-all-paths", "--deny-tool", "shell(git push)",
-           "--no-ask-user", "-C", str(repo), "--log-dir", str(logs)]
+    cmd = build_cmd(backend, cli, prompt, st, cfg, repo)
     log = open(state_dir() / f"{st.id}.log", "a", encoding="utf-8")
-    log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} launch: {reason}\n")
+    log.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} launch ({backend}, {cfg['model']}): {reason}\n")
     log.flush()
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, cwd=str(repo),
                          env=_clean_env(), start_new_session=True)
@@ -289,34 +347,41 @@ def look(task_id: str, cfg: dict, now=None) -> dict:
     st = State(task_dir_of(task_id))
     now = time.time() if now is None else now
     rec = load_rec(st.id)
-    alive = pid_alive(rec.get("pid"), "copilot")
+    backend = rec.get("backend") or _backend(cfg)
+    needle = BACKENDS.get(backend, BACKENDS["copilot"])["bin"]
+    alive = pid_alive(rec.get("pid"), needle)
     tr = vscode_transcript(st.id)
     ev = guard.work_evidence(st)
-    other = max(ev["t"] if ev else 0.0, tr[1] if tr else 0.0, cli_activity(st.id))
+    other = max(ev["t"] if ev else 0.0, tr[1] if tr else 0.0, cli_activity(st.id, backend))
     crashes = exthost_crashes(now - 2 * DAY)
     action, why = decide(st, now, cfg, alive, other, crashes, rec["launches"])
     if rec.get("halted"):
         action, why = "halted", rec["halted"]["why"]
-    return {"st": st, "rec": rec, "alive": alive, "transcript": tr, "action": action, "why": why}
+    return {"st": st, "rec": rec, "alive": alive, "backend": backend, "transcript": tr, "action": action, "why": why}
 
 
 def check_once(task_id: str, cfg: dict, seen: dict) -> None:
     v = look(task_id, cfg)
     st, rec, action, why = v["st"], v["rec"], v["action"], v["why"]
+    backend = _backend(cfg)
+    label = BACKENDS[backend]["label"]
     if seen.get(st.id) != (action, why):
         _log(f"{st.id}: {action} - {why}")
         seen[st.id] = (action, why)
     if action == "resume":
         pid = launch(st, cfg, why, v["transcript"][0] if v["transcript"] else None)
         rec["pid"] = pid
-        rec["launches"].append({"t": time.time(), "pid": pid, "progress": len(st.progress_ts), "reason": why})
+        rec["backend"] = backend
+        rec["launches"].append({"t": time.time(), "pid": pid, "backend": backend, "model": cfg["model"],
+                                "progress": len(st.progress_ts), "reason": why})
         save_rec(st.id, rec)
-        _log(f"{st.id}: Copilot CLI started (pid {pid}, session {session_id(st.id)})")
-        _brief(st.id, f"自动续跑：{why}，已由 GitHub Copilot CLI 接手（pid {pid}，会话 {session_id(st.id)}，"
-                      f"日志 {state_dir() / (st.id + '.log')}）。要在 VS Code 里接管，先运行 {MF} revive stop --kill")
+        sess = f"，会话 {session_id(st.id)}" if backend == "copilot" else ""
+        _log(f"{st.id}: {label} started (pid {pid}, model {cfg['model']}{sess})")
+        _brief(st.id, f"自动续跑：{why}，已由 {label}（{cfg['model']}）接手（pid {pid}{sess}，"
+                      f"日志 {state_dir() / (st.id + '.log')}）。要手动接管，先运行 {MF} revive stop --kill")
     elif action == "kill":
         stop_pid(rec.get("pid"))
-        _log(f"{st.id}: stopped the stalled Copilot CLI (pid {rec.get('pid')}); it is restarted on the next check")
+        _log(f"{st.id}: stopped the stalled {label} (pid {rec.get('pid')}); it is restarted on the next check")
     elif action == "halt":
         rec["halted"] = {"t": time.time(), "why": why}
         save_rec(st.id, rec)
@@ -348,7 +413,20 @@ def _watcher() -> dict:
 
 def _cfg(a) -> dict:
     cfg = dict(DEFAULTS)
+    default_backend = runtime_setting("backend")[0]
+    backend = getattr(a, "backend", None) or default_backend
+    cfg["backend"] = backend
+    if backend not in BACKENDS:
+        raise MfError(f"unknown backend '{backend}': choose from {', '.join(BACKENDS)}")
+    if backend == default_backend:
+        cfg["model"] = runtime_setting("model")[0]
+        cfg["effort"] = runtime_setting("effort")[0]
+    else:
+        cfg["model"] = BACKENDS[backend]["model"]
+        cfg["effort"] = BACKENDS[backend]["effort"]
     for k in DEFAULTS:
+        if k == "backend":
+            continue
         v = getattr(a, k, None)
         if v is not None:
             cfg[k] = v
@@ -367,8 +445,7 @@ def cmd(a) -> int:
                           f"mf revive stop first")
         tasks = [State(task_dir_of(t)).id for t in a.tasks]
         cfg = _cfg(a)
-        if not (find_copilot(cfg["copilot"]) or install_copilot()):
-            raise MfError(f"GitHub Copilot CLI not found and the install failed ({INSTALL_DOC})")
+        ensure_cli(cfg)
         for t in tasks:
             rec = load_rec(t)
             if rec.pop("halted", None):
@@ -379,7 +456,8 @@ def cmd(a) -> int:
                                  start_new_session=True)
         atomic_write(state_dir() / "watcher.json", json.dumps({"pid": p.pid, "tasks": tasks, "cfg": cfg,
                                                                 "t": time.time()}, ensure_ascii=False))
-        print(f"revive watcher started (pid {p.pid}) for {', '.join(tasks)}; log {state_dir() / 'watch.log'}")
+        print(f"revive watcher started (pid {p.pid}, backend {cfg['backend']}, model {cfg['model']}) for "
+              f"{', '.join(tasks)}; log {state_dir() / 'watch.log'}")
         return 0
     if a.action == "stop":
         if w["alive"]:
@@ -389,9 +467,11 @@ def cmd(a) -> int:
             print("the watcher is not running")
         for t in (a.tasks or w.get("tasks") or []):
             rec = load_rec(t)
-            if a.kill and pid_alive(rec.get("pid"), "copilot"):
+            backend = rec.get("backend") or (w.get("cfg") or {}).get("backend") or "copilot"
+            needle = BACKENDS.get(backend, BACKENDS["copilot"])["bin"]
+            if a.kill and pid_alive(rec.get("pid"), needle):
                 stop_pid(rec["pid"])
-                print(f"{t}: Copilot CLI orchestrator (pid {rec['pid']}) stopped")
+                print(f"{t}: {BACKENDS.get(backend, BACKENDS['copilot'])['label']} orchestrator (pid {rec['pid']}) stopped")
         return 0
     # status / check
     if w.get("pid"):
@@ -400,15 +480,19 @@ def cmd(a) -> int:
               f"tasks {', '.join(w['tasks'])}); log {state_dir() / 'watch.log'}")
     else:
         print("watcher: never started (mf revive start <task>)")
-    cfg = dict(w.get("cfg") or DEFAULTS)
+    cfg = dict(w.get("cfg") or _cfg(a))
     for t in (a.tasks or w.get("tasks") or []):
         v = look(t, cfg)
         rec, now = v["rec"], time.time()
+        backend = v["backend"]
+        label = BACKENDS.get(backend, BACKENDS["copilot"])["label"]
         n = sum(1 for x in rec["launches"] if now - x["t"] < DAY)
         cli = f"pid {rec['pid']} {'alive' if v['alive'] else 'exited'}" if rec.get("pid") else "never launched"
         print(f"{v['st'].id}: {v['action']} - {v['why']}")
-        print(f"  Copilot CLI: {cli}; launches in 24 h: {n}/{cfg['max_launches']}; session {session_id(v['st'].id)} "
-              f"(copilot --resume {session_id(v['st'].id)} to look in); log {state_dir() / (v['st'].id + '.log')}")
+        sess = (f"; session {session_id(v['st'].id)} (copilot --resume {session_id(v['st'].id)} to look in)"
+                if backend == "copilot" else "")
+        print(f"  {label}: {cli}; launches in 24 h: {n}/{cfg['max_launches']}{sess}; "
+              f"log {state_dir() / (v['st'].id + '.log')}")
         if v["transcript"]:
             print(f"  VS Code transcript: {v['transcript'][0]} "
                   f"(written {(now - v['transcript'][1]) / 60:.0f} min ago)")
@@ -417,8 +501,8 @@ def cmd(a) -> int:
 
 def add_parser(cmd_factory) -> None:
     s = cmd_factory("revive", lambda a: cmd(a),
-                    "restart a task's orchestrator in Copilot CLI when it stops without finishing or asking: "
-                    "start | stop | status | check")
+                    "restart a task's orchestrator in Copilot / Codex / Antigravity CLI when it stops without "
+                    "finishing or asking: start | stop | status | check")
     s.add_argument("action", choices=["start", "stop", "status", "check", "run"])
     s.add_argument("tasks", nargs="*")
     s.add_argument("--idle-min", type=float, help=f"no activity for this long (default {DEFAULTS['idle_min']:g})")
@@ -430,7 +514,10 @@ def add_parser(cmd_factory) -> None:
     s.add_argument("--max-launches", type=int, help=f"per task per 24 h (default {DEFAULTS['max_launches']})")
     s.add_argument("--max-idle-launches", type=int,
                    help=f"halt after this many launches without progress (default {DEFAULTS['max_idle_launches']})")
-    s.add_argument("--model", help=f"default {DEFAULTS['model']}")
-    s.add_argument("--effort", help=f"reasoning effort (default {DEFAULTS['effort']})")
-    s.add_argument("--copilot", help="path of the copilot binary (default: found on PATH, installed if missing)")
-    s.add_argument("--kill", action="store_true", help="stop: also stop the Copilot CLI orchestrators")
+    s.add_argument("--backend", choices=list(BACKENDS),
+                   help=f"CLI backend (default from mf config: {', '.join(BACKENDS)})")
+    s.add_argument("--model", help="model id (default from backend preset or mf config)")
+    s.add_argument("--effort", help="reasoning effort (default from backend preset or mf config)")
+    s.add_argument("--cli", help="path of the backend CLI binary (default: found on PATH)")
+    s.add_argument("--copilot", help="alias of --cli for the copilot backend")
+    s.add_argument("--kill", action="store_true", help="stop: also stop the CLI orchestrators")

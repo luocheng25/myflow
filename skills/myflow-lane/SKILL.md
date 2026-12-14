@@ -45,7 +45,7 @@ description: >-
 - 发现规律或坑：`mf note <task> --lane <lane> --kind finding|deadend "…（证据 A7）" [--file 笔记]`；本线历史：`mf status <task> --lane <lane>`。
 - 同一操作做第二次时，写成脚本放进 `<task_dir>/tools/`，第一行 docstring 写“用途 + 用法”。
 - 语言（用户 11-29）：给编排者的最终回复、实现报告、`mf note` / `mf try --idea` 用中文；代码、标识符、命令保持原文，代码注释与 docstring 按仓库惯例。
-- 需要再派子 agent（例如只读调研）时，一律用 Claude Opus 5.5、推理强度 max（runSubagent 传 `model="Claude Opus 5.5 (copilot)"`），不用默认模型。
+- 需要再派子 agent（例如只读调研）时，一律使用当前运行时与编排者指定的顶级模型和最高推理强度（Copilot 用 `Claude Opus 5.5` + `max`，Codex 用 `GPT-6-Astra` + `xhigh`，Antigravity 用 `Gemini-4-Neon` + `max` 且 `invoke_subagent` 保持 `Model="inherit"`），不要降级到轻量模型。
 
 ## 结束（达标 / 方向到顶 / 被拒绝）
 1. `mf lane set <task> <lane> --status done|abandoned|blocked --reason "结论 + 证据"`

@@ -36,7 +36,7 @@ q decide demo --gate auto "同意：三条线并行（vec/tile/boost），每线
 # ---- implementers: three lanes in parallel
 q lane new demo vec --direction "向量化（unroll + 向量 load）：预期三个 case 都 ≥1.3×"
 q lane new demo tile --direction "分块（tile）：预期 large case +10%"
-q lane new demo boost --direction "本地缓存技巧：预期再快 30%"
+q lane new demo boost --direction "本地缓存技巧：预期再快 30%" --over-limit "用户同意三条线并行"  # lanes.max_active=2
 speed vec 1.18; q try demo --lane vec --idea "unroll x2"
 speed tile 1.04; q try demo --lane tile --idea "tile 64"
 speed vec 1.33; q try demo --lane vec --idea "unroll x4 + 向量 load"

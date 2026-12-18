@@ -229,7 +229,8 @@ class AntiCheatTest(Base):
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.2")
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.3")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.3")
-        rc, out = mf("lane", "new", "t1", "int", "--direction", "merge both", "--merge", "L1,L2", "--from", "base")
+        rc, out = mf("lane", "new", "t1", "int", "--direction", "merge both", "--merge", "L1,L2", "--from", "base",
+                     "--over-limit", "集成 lane")
         self.assertNotEqual(rc, 0, out)
         self.assertIn("已建立", out)
         ln = self.st().lanes["int"]
@@ -252,6 +253,28 @@ class AntiCheatTest(Base):
         self.assertIsNone(st.best_self)  # L1 has no attempt; the probe's do not count
         self.ok("lane", "set", "t1", "L1", "--status", "active", "--probe", "--reason", "now a probe")
         self.assertTrue(self.st().lanes["L1"]["probe"])
+
+    def test_active_lanes_are_capped(self):
+        """用户 12-18: at most lanes.max_active lanes are active at a time (probe and integration lanes count too); one
+        more only after ending one, or with --over-limit "<reason>" (recorded)."""
+        self.ready()
+        self.ok("lane", "new", "t1", "P", "--direction", "cost of x", "--probe", "--from", "base")
+        rc, out = mf("lane", "new", "t1", "L3", "--direction", "third")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("已有 2 条活跃 lane（上限 lanes.max_active=2，探测 lane 与集成 lane 都算）：L1（raise SPEED）；P（cost of x）",
+                      out)
+        self.assertIn("--over-limit", out)
+        self.assertNotIn("L3", self.st().lanes)
+        self.assertIn("已记下原因「用户要三条并行」",
+                      self.ok("lane", "new", "t1", "L3", "--direction", "third", "--over-limit", "用户要三条并行"))
+        news = {e["lane"]: e["data"] for e in self.st().events if e["kind"] == "lane.new"}
+        self.assertEqual(news["L3"]["over_limit"], "用户要三条并行")
+        self.ok("lane", "set", "t1", "P", "--status", "done", "--reason", "measured")
+        self.ok("lane", "set", "t1", "L3", "--status", "paused", "--reason", "later")
+        self.ok("lane", "new", "t1", "L4", "--direction", "fourth")  # only L1 is still active
+        self.assertNotIn("over_limit", {e["lane"]: e["data"] for e in self.st().events if e["kind"] == "lane.new"}["L4"])
+        self.ok("set", "t1", "lanes.max_active=0")
+        self.ok("lane", "new", "t1", "L5", "--direction", "no limit")
 
     def test_overclaim_from_local_artifact_is_caught(self):
         tdir = self.ready()

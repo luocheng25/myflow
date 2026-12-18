@@ -127,7 +127,7 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(git("rev-parse", "mf/t1/_ms", cwd=self.repo), c1)
 
         # the next round builds on M1; docs added by M1 do not count as scope violations
-        self.ok("lane", "new", "t1", "L2", "--direction", "more speed")
+        self.ok("lane", "new", "t1", "L2", "--direction", "more speed", "--over-limit", "L1 与 ms 仍活跃")
         self.assertEqual(self.st().lanes["L2"]["start"], c1)
         self.ok("try", "t1", "--lane", "L2", "--idea", "no-op: inherits M1's gain")
         n_noop = self.st().attempts[-1]["n"]
@@ -195,7 +195,7 @@ class MilestoneTest(MilestoneBase):
         self.assertNotIn("promise", {d["code"] for d in guard.direction(st) if d["level"] != "ok"})
 
         # a lane started from another lane (which started from a milestone) is checked against that milestone
-        self.ok("lane", "new", "t1", "L3", "--from", "L2", "--direction", "from L2")
+        self.ok("lane", "new", "t1", "L3", "--from", "L2", "--direction", "from L2", "--over-limit", "第四条")
         self.ok("try", "t1", "--lane", "L3", "--idea", "x")
         self.assertEqual(self.st().attempts[-1]["status"], "pass")
         self.assertIn("M2", self.ok("status", "t1"))
@@ -210,7 +210,8 @@ class MilestoneTest(MilestoneBase):
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
         n = self.st().attempts[-1]["n"]
-        self.ok("lane", "new", "t1", "int", "--from", "M1", "--merge", f"L2@{n}", "--direction", "M2 = L2 on M1")
+        self.ok("lane", "new", "t1", "int", "--from", "M1", "--merge", f"L2@{n}", "--direction", "M2 = L2 on M1",
+                "--over-limit", "集成 lane")
         out = self.ok("ms", "prep", "t1", "M2", "--lane", "int")
         self.assertIn("三方交替", out)
         vs = [v for v in self.st().verifies if v.get("arms") == 3]
@@ -264,7 +265,8 @@ class MilestoneTest(MilestoneBase):
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
         n = self.st().attempts[-1]["n"]
-        self.ok("lane", "new", "t1", "int", "--from", "M1", "--merge", f"L2@{n}", "--direction", "M2 = L2 on M1")
+        self.ok("lane", "new", "t1", "int", "--from", "M1", "--merge", f"L2@{n}", "--direction", "M2 = L2 on M1",
+                "--over-limit", "集成 lane")
         iwt = tdir / "wt" / "int"
         head = {"n": None, "commit": git("rev-parse", "HEAD", cwd=iwt)}
         with contextlib.redirect_stdout(io.StringIO()):
@@ -767,7 +769,7 @@ class MilestoneTest(MilestoneBase):
         self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.6", "--type", "perf", "--expect", "1.2", "--goal", "G1")
         self.ok("ms", "prep", "t1", "M1", "--lane", "T1")
         cand1 = self.st().milestones["M1"]["prep"]["candidate"]
-        self.ok("lane", "new", "t1", "L2", "--direction", "more speed")  # while M1 is being reviewed
+        self.ok("lane", "new", "t1", "L2", "--direction", "more speed", "--over-limit", "L1 与 T1 仍活跃")  # M1 in review
         self.assertEqual(self.st().lanes["L2"]["start"], cand1)
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6 while M1 is reviewed")  # the closing candidate is trusted

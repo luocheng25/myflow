@@ -105,5 +105,9 @@
     "max_lines": 800,
     "max_hours": 24,
     "max_count": 3
+  },
+  "lanes": {
+    "_doc": "max_active: lanes in status active at a time, probe and integration lanes included (用户 12-18); one more only after mf lane set ends one, or with mf lane new --over-limit \"<reason>\"; 0 = no limit.",
+    "max_active": 2
   }
 }

@@ -84,6 +84,9 @@ DEFAULTS = {
     # max_count: milestones per task, dropped / revoked ones not counted; more only with the user's words in
     # mf ms plan --over-limit; 0 = no limit (用户 12-18)
     "milestone": {"max_lines": 800, "max_hours": 24, "max_count": 3},
+    # max_active: lanes in status active at a time, probe and integration lanes included; more only with
+    # mf lane new --over-limit "<reason>"; 0 = no limit (用户 12-18)
+    "lanes": {"max_active": 2},
     # max_lines: entry document budget without mf's generated blocks (user request 11-22: easy to read, not long)
     "doc": {"entry": "", "paths": [], "lang": "zh", "max_lines": 150, "max_line_chars": 120},
     "tests": {"paths": []},

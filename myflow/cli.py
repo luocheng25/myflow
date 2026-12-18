@@ -565,6 +565,14 @@ def cmd_lane_new(a):
         raise MfError(f"lane {a.lane} exists (mf lane set to change status)")
     if not st.freeze:
         raise MfRefused("freeze the baseline first (mf freeze)")
+    over = (a.over_limit or "").strip()
+    mx = int((st.task.get("lanes") or {}).get("max_active") or 0)
+    active = [ln for ln in st.lanes.values() if ln["status"] == "active"]
+    if mx and len(active) >= mx and not over:  # 用户 12-18: probe and integration lanes count too
+        raise MfRefused(f"已有 {len(active)} 条活跃 lane（上限 lanes.max_active={mx}，探测 lane 与集成 lane 都算）："
+                        + "；".join(f"{ln['name']}（{ln['direction'][:40]}）" for ln in active)
+                        + f"。先结束一条：{MF} lane set {st.id} <lane> --status done|abandoned|blocked|paused "
+                          f"--reason \"…\"；或加 --over-limit \"<原因>\"")
     repo, base = Path(st.task["repo"]), st.freeze["base"]
     # the next work builds on the latest milestone; while one is being closed, on its candidate (pipelining)
     start = ((st.open_ms or {}).get("prep") or {}).get("candidate") or st.last_ms_commit or base
@@ -613,6 +621,7 @@ def cmd_lane_new(a):
     append_event(tdir, "lane.new", a.direction, lane=a.lane, by="agent", round=st.round, wt=str(wt),
                  branch=branch, start=start, merge=merged, brief=str(brief), **({"tests": tests} if tests else {}),
                  **({"probe": True} if a.probe else {}),
+                 **({"over_limit": over} if over and mx and len(active) >= mx else {}),
                  **({"conflict": conflict[0]} if conflict else {}))
     if conflict:
         item, commit, rest, e = conflict
@@ -622,6 +631,8 @@ def cmd_lane_new(a):
     if st.freeze:
         auto_phase(State(tdir), "implement", f"lane {a.lane}")
     print(f"lane {a.lane}: worktree {wt} (branch {branch}, from {start[:10]})")
+    if over and mx and len(active) >= mx:
+        print(f"[mf] 超出活跃 lane 上限 lanes.max_active={mx}（现有 {len(active)} 条）：已记下原因「{over}」")
     print(f"brief: {brief}")
     print(f"subagent model: {SUBAGENT_MODEL}")
     print(f"subagent prompt: 使用 skill myflow-lane。先完整阅读 {brief} 再开始；所有尝试必须用 `{MF} try {st.id} --lane {a.lane} ...` 提交。")
@@ -1718,6 +1729,8 @@ def build_parser() -> argparse.ArgumentParser:
                                    "change alters, e.g. literal dispatch paths; never what the bench runs)")
     s.add_argument("--probe", action="store_true", help="measurement lane, never merged (e.g. the cost of removing an "
                                                        "optimization): exempt from stall detection and the best self-test")
+    s.add_argument("--over-limit", metavar="REASON",
+                   help="why one more lane may be active beyond lanes.max_active (recorded)")
     s = lsub.add_parser("set", help="set lane status (at the end: done / abandoned / blocked with the reason)")
     s.set_defaults(lane_func=cmd_lane_set)
     s.add_argument("task")

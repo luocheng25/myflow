@@ -21,7 +21,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from myflow import __version__, guard, kb, render
+from myflow import __version__, golden, guard, kb, render
 from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, MfError, MfRefused, State,
                          append_event, atomic_write, audit_chain, contract_hash, file_hash, gate_key, get_key,
                          goalposts, home, lang_rule, refreezes, register, registry, save_task, set_key, task_dir_of,
@@ -408,7 +408,7 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
 
 def _slim(res: dict) -> dict:
     keep = ("rc", "dur", "timeout", "log", "gpu", "gpus", "gate_before", "gate_after", "gate_ok", "gate_hook_rc",
-            "parse_error")
+            "parse_error", "golden_out")
     return {k: res[k] for k in keep if k in res}
 
 
@@ -464,15 +464,23 @@ def _regime_reason(r: dict, label: str, st: State) -> str:
             f"（超出 ±{float(v.get('max_regime', 0.02)):.0%}）：机器状态没有恢复，结果无效；稍后重跑")
 
 
-def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "correctness") -> dict:
+def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "correctness",
+                 golden_in: bool = True) -> dict:
+    """One functional run. With tests.golden on (用户 12-18) the tests get MF_GOLDEN_OUT = <out>/golden (new, empty)
+    and, unless golden_in is False (the freeze), MF_GOLDEN_IN = the current golden; res["golden_out"] is that dir."""
     cmd = st.task["commands"].get(key)
     if not cmd:
         raise MfError(f"commands.{key} is empty: correctness must be defined before any measurement")
     with Lease(_pool(st), exclusive=False, who=_who(st, ctx["lane"], key), gpu_cfg=st.task["gpu"],
                wait_s=st.task["gpu"].get("wait_s", 3600)) as L:
         c = dict(ctx, **L.gpu_fields())
-        res = run_cmd(expand(cmd, c), wt, build_env(st.task, c), out / "out.log", timeout, purge=True)
+        env = build_env(st.task, c)
+        if golden.enabled(st.task):
+            env.update(golden.env(st, out / "golden", with_in=golden_in))
+        res = run_cmd(expand(cmd, c), wt, env, out / "out.log", timeout, purge=True)
         res.update(L.gpu_fields())
+        if golden.enabled(st.task):
+            res["golden_out"] = str(out / "golden")
     return res
 
 
@@ -549,9 +557,12 @@ def cmd_freeze(a):
                 raise MfError(f"setup failed on baseline (rc={r['rc']}): {r['log']}\n{tail(r['log'])}")
         if idle:
             _wait_machine_idle(st)
-        c = _correctness(st, ctx, wt, run_dir / "correctness", timeout)
+        c = _correctness(st, ctx, wt, run_dir / "correctness", timeout, golden_in=False)
         if c["rc"] != 0:
             raise MfError(f"correctness fails on the BASELINE (rc={c['rc']}); fix the command first: {c['log']}\n{tail(c['log'])}")
+        gold = None
+        if golden.enabled(t):  # 用户 12-18: the first golden, kept with the freeze
+            gold = golden.write(golden.merge([("correctness", c.get("golden_out"))]), run_dir / "golden.jsonl")
         runs, quick = [], None
         with Lease(_pool(st), exclusive=True, who=_who(st, "_baseline", "freeze"), gpu_cfg=t["gpu"], prefer=a.gpu,
                    wait_s=t["gpu"].get("wait_s", 3600)) as L:
@@ -572,11 +583,13 @@ def cmd_freeze(a):
     finally:
         append_event(tdir, "run.end", "", by="mf", run=run_dir.name)
     med, noise = combine_runs(runs)
+    if gold:
+        gold = dict(golden.promote(gold, tdir / "golden" / "base.jsonl"), of="base")
     append_event(tdir, "freeze", f"基线 {base[:10]}：{len(med)} cases，噪声 {render.pct(noise)}", by="mf",
                  base=base, protect=protect, contract=contract_hash(t), goalposts=goalposts(t), t0=t0, baseline=med,
                  parse=t["parse"], metric={k: t["metric"][k] for k in ("direction", "aggregate", "weights") if k in t["metric"]},
                  baseline_quick=quick, noise=noise, runs=runs, **where, repeats=a.repeats, run=str(run_dir),
-                 correctness_log=c["log"])
+                 correctness_log=c["log"], **({"golden": gold} if gold else {}))
     st = State(tdir)
     if st.phase in ("spec", "bootstrap") and st.gate_ok("spec", 1):
         append_event(tdir, "phase", "基线已冻结", by="mf", phase="freeze", round=1)
@@ -584,6 +597,11 @@ def cmd_freeze(a):
           f"noise {render.pct(noise)}")
     for c_, v in list(med.items())[:12]:
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
+    if gold:
+        print(f"  金标：{gold['rows']} 行 → {gold['path']}")
+        if not gold["rows"]:
+            print("[mf] ⚠ tests.golden 开着，但正确性用例没往 MF_GOLDEN_OUT 写任何行：按约定每个用例行写一行 JSONL "
+                  '{"key", "hash", "err"}', file=sys.stderr)
     gaps = render.sweep_gaps(med) if (t.get("perf") or {}).get("sweep", True) else []
     if gaps:
         print("[mf] ⚠ bench 的规模档位按 2 的幂不连续：" + "；".join(gaps[:4]) + "。性能数据是最重要的交付物："
@@ -750,6 +768,8 @@ def cmd_try(a):
         raise MfError("commands.bench_quick is not defined")
     if getattr(a, "extra", False) and not t["commands"].get("verify_extra"):
         raise MfError("commands.verify_extra is not defined: --extra runs the other coverage tests after correctness")
+    if golden.enabled(t):
+        golden.load(golden.current(st))  # a missing or edited golden file is no fault of the lane: stop before running
     with _lane_lock(st, a.lane):
         return _try_locked(a, st, ln, kind)
 
@@ -793,6 +813,19 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                     status = "timeout" if x["timeout"] else "fail_correctness"
                     data["problems"] = [f"其他用例（commands.verify_extra）{'超时' if x['timeout'] else '未通过'}：rc={x['rc']}，"
                                         f"{x['log']}"]
+            if status == PASS and golden.enabled(t):  # 用户 12-18: the numbers against the current golden
+                outs = [(k, (data.get(k) or {}).get("golden_out")) for k in ("correctness", "verify_extra") if data.get(k)]
+                try:
+                    g = golden.check(st, outs, getattr(a, "golden_why", None))
+                except MfError as e:
+                    status, data["problems"] = "fail_correctness", [str(e)]
+                else:
+                    g.pop("_rows")
+                    data["golden"] = g
+                    if g["n_suspicious"] and not g.get("why_ok"):
+                        status, data["problems"] = "fail_correctness", [golden.refusal(g)]
+                    elif g.get("why_ok"):
+                        data["golden_why"] = g["why_ok"]
             if status == PASS and kind != "nobench":
                 key = "bench_quick" if kind == "quick" else "bench"
                 with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "bench"), gpu_cfg=t["gpu"],
@@ -840,6 +873,12 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                   + f"  log: {r['log']}")
             if r["rc"] != 0 or r.get("timeout"):
                 print("  ---- tail ----\n" + "\n".join("  " + x for x in tail(r["log"], 12).splitlines()))
+    if data.get("golden"):
+        g = data["golden"]
+        print(f"  {golden.line(g)}")
+        if g["n_missing"]:
+            print(f"  ⚠ 金标里有、这次没输出的行 {g['n_missing']} 个：{'、'.join(g['missing'][:6])}"
+                  f"{' …' if g['n_missing'] > 6 else ''}（只提醒）")
     if data.get("problems"):
         print("  问题: " + "; ".join(data["problems"][:8]))
     if data.get("per_case"):
@@ -952,12 +991,15 @@ def _checked(st: State, lane, commit: str, ctx: dict, wt, run_dir: Path, timeout
     data["correctness"] = _slim(c)
     if c["rc"] != 0:
         return "fail_correctness", f"correctness rc={c['rc']} (fresh seed {seed})"
+    gold = {"correctness": c.get("golden_out")}
     if st.task["commands"].get("verify_extra"):
         c = _correctness(st, ctx, wt, run_dir / "verify_extra", timeout, key="verify_extra")
         data["verify_extra"] = _slim(c)
         if c["rc"] != 0:
             return "fail_correctness", f"verify_extra rc={c['rc']}"
-    ms.record_check(st, commit, f"verify {lane}", data["correctness"].get("log"))
+        gold["verify_extra"] = c.get("golden_out")
+    ms.record_check(st, commit, f"verify {lane}", data["correctness"].get("log"),
+                    gold=gold if golden.enabled(st.task) else None)
     return None, ""
 
 
@@ -1433,6 +1475,16 @@ def cmd_report(a):
         L += ["没有通过复核的结果。", ""]
     if st.milestones:
         L += ["## 里程碑", render.roadmap_md(st), ""]
+        nums = []
+        for m in st.closed_ms:  # 用户 12-18: one line of numeric changes per milestone
+            pg, cg = (m.get("prep") or {}).get("golden"), (m.get("close") or {}).get("golden")
+            if pg:
+                nums.append(f"- {m['id']}：{golden.card_line(pg)}")
+            elif cg:
+                nums.append(f"- {m['id']}：没有新的金标，沿用 {golden.against_txt({'against': cg.get('carried')})} 的"
+                            f"（{cg.get('rows')} 行）")
+        if nums:
+            L += ["## 数值（金标，mf 生成）", *nums, ""]
     if st.lanes:
         L += ["## Lanes", "| lane | 方向 | 结局 | 尝试 | 最佳复核 |", "|---|---|---|---|---|"]
         for ln in st.lanes.values():
@@ -1725,6 +1777,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--size-why", help="reason to exceed milestone.max_lines (shown on the card)")
     s.add_argument("--regress-why", help="reason to accept cases that got slower than the previous milestone")
     s.add_argument("--verify-why", help="user-approved reason to use the latest of disagreeing repeated measurements")
+    s.add_argument("--golden-why", help="why golden rows whose error grew beyond tests.golden_growth are acceptable "
+                                        "(goes on the card)")
     s.add_argument("--pairs", type=int, help="ABBA rounds (default verify.pairs; maint milestones: verify.pairs_maint)")
     s.add_argument("--gpu", type=int)
     s.add_argument("--timeout", type=int)
@@ -1805,6 +1859,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--no-bench", action="store_true", help="correctness only")
     s.add_argument("--extra", action="store_true", help="also run commands.verify_extra (the other coverage tests) after "
                                                        "correctness, e.g. once before handing the lane in")
+    s.add_argument("--golden-why", help="why rows whose error grew beyond tests.golden_growth are acceptable (recorded)")
     s.add_argument("--force", action="store_true", help="override budget guard (logged and shown to the user)")
     s.add_argument("--timeout", type=int)
 

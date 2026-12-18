@@ -877,6 +877,11 @@ def text_attempt(st: State, n: int) -> str:
             g = r.get("gate_before")
             gtxt = f" gate before/after={_gate_txt(g)}/{_gate_txt(r.get('gate_after'))}" if g else ""
             L.append(f"  {key}: rc={r.get('rc')} {r.get('dur')}s {gpu_txt(r.get('gpu'), r.get('gpus'))}{gtxt} log={_rel(st, r.get('log'))}")
+    if a.get("golden"):  # 用户 12-18
+        from myflow import golden
+        L.append(f"  {golden.line(a['golden'])}")
+        if a["golden"].get("n_missing"):
+            L.append(f"    金标里有、这次没输出：{'、'.join(a['golden']['missing'][:10])}")
     if a.get("problems"):
         L.append("  问题: " + "; ".join(a["problems"][:8]))
     if a.get("per_case"):

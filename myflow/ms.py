@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from myflow import cli, docgen, guard, render
+from myflow import cli, docgen, golden, guard, render
 from myflow.core import (LANG_ZH, MS_TERMINAL, PASS, PKG_ROOT, MfError, MfRefused, State, append_event, atomic_write,
                          cjk_share, file_hash, gate_key, lang_rule, sha16, task_dir_of, verify_valid)
 from myflow.gitops import (DEFAULT_IGNORE, commit_tree, delete_tag, ensure_worktree, git, github_web, is_ancestor,
@@ -827,20 +827,26 @@ def check_key(st: State, treeish: str) -> str:
     pins, t = pins_now(st), st.task
     how = "|".join(str(t["commands"].get(k) or "") for k in ("setup", "correctness", "verify_extra"))
     how += "|" + json.dumps(t.get("env") or {}, sort_keys=True)
+    if golden.enabled(t):  # 用户 12-18: a result is compared with the current golden; a new golden needs a new run
+        how += "|golden=" + str((golden.current(st) or {}).get("sha") or "none")
     return sha16(runtime_tree_hash(_repo(st), treeish, lambda f: is_doc(f, pins)) + "|" + how)
 
 
 def reuse_check(st: State, treeish: str):
     hit = st.checks.get(check_key(st, treeish))
+    if hit and golden.enabled(st.task) and not (hit.get("golden") and all(Path(d).is_dir() for d in hit["golden"].values()
+                                                                           if d)):
+        hit = None  # the golden outputs of that run are gone: run again
     if hit:
         print(f"[mf] 功能用例：同一份代码与用例已在 {hit.get('what')}（{str(hit.get('commit', ''))[:10]}）通过，复用 {hit.get('log')}",
               flush=True)
     return hit
 
 
-def record_check(st: State, commit: str, what: str, log) -> None:
+def record_check(st: State, commit: str, what: str, log, gold=None) -> None:
+    """gold: the MF_GOLDEN_OUT directory of each command, reused with the result (用户 12-18)."""
     append_event(st.dir, "check", f"{what}: {commit[:10]}", by="mf", key=check_key(st, commit), commit=commit, what=what,
-                 log=str(log))
+                 log=str(log), **({"golden": gold} if gold else {}))
 
 
 def _correctness_at(st: State, commit: str, what: str) -> dict:
@@ -848,7 +854,7 @@ def _correctness_at(st: State, commit: str, what: str) -> dict:
     tests already passed that way."""
     hit = reuse_check(st, commit)
     if hit:
-        return {"rc": 0, "log": hit.get("log"), "reused": hit.get("what")}
+        return {"rc": 0, "log": hit.get("log"), "reused": hit.get("what"), "golden": hit.get("golden")}
     repo, t = _repo(st), st.task
     wt = st.dir / "wt" / "_ms-check"
     ensure_worktree(repo, wt, commit)
@@ -865,12 +871,16 @@ def _correctness_at(st: State, commit: str, what: str) -> dict:
             if r["rc"] != 0:
                 return r
         res = cli._correctness(st, ctx, wt, run_dir / "correctness", timeout)
+        gold = {"correctness": res.get("golden_out")}
         if res["rc"] == 0 and t["commands"].get("verify_extra"):
             extra = cli._correctness(st, ctx, wt, run_dir / "verify_extra", timeout, key="verify_extra")
             if extra["rc"] != 0:
                 return extra
+            gold["verify_extra"] = extra.get("golden_out")
         if res["rc"] == 0:
-            record_check(st, commit, f"{what} {commit[:10]}", res["log"])
+            record_check(st, commit, f"{what} {commit[:10]}", res["log"], gold=gold if golden.enabled(t) else None)
+        if golden.enabled(t):
+            res["golden"] = gold
         return res
     finally:
         append_event(st.dir, "run.end", "", by="mf", run=run_dir.name)
@@ -906,7 +916,20 @@ def _tests_attested(m: dict, key) -> dict:
     return max(recs, key=lambda r: r["t"]) if key and recs else {}
 
 
-def _static_check(st: State, wt: Path, candidate: str, rt: str):
+def _prep_golden(st: State, fres: dict, why, prep_run) -> dict:
+    """用户 12-18: the candidate's golden rows (correctness + verify_extra) against the current golden; suspicious rows
+    stop the prep unless --golden-why. Recorded as prep["golden"]: the summary and the file of the merged rows (out),
+    which mf ms close promotes to the next golden."""
+    try:
+        g = golden.check(st, [(k, d) for k, d in (fres.get("golden") or {}).items() if d], why)
+    except MfError as e:
+        raise MfRefused(f"金标：{e}") from None
+    golden.refuse_suspicious(g, "--golden-why")
+    rec = golden.write(g.pop("_rows"), prep_run() / "golden.jsonl")
+    return dict(g, out=rec["path"], sha=rec["sha"], rows=rec["rows"])
+
+
+def _static_check(st: State, wt: Path, candidate: str, rt: str, prep_run):
     """用户 12-18: commands.static_check on the candidate in the integration worktree, without a GPU (no lease, the gpu.env
     variable emptied), e.g. ISA replay + issue-trace dry run listing the kernels that changed against a reference; the
     review reads the log. {rc, log, dur} or None when not set; reused for the same runtime tree, command and env."""
@@ -920,7 +943,7 @@ def _static_check(st: State, wt: Path, candidate: str, rt: str):
         if old.get("key") == key and old.get("rc") == 0 and Path(str(old.get("log"))).is_file():
             print(f"[mf] 静态核对：同一运行时树已在 {m['id']} 的 prep 跑过，复用 {old['log']}", flush=True)
             return dict({k: old[k] for k in ("rc", "log", "dur", "key")}, reused=m["id"])
-    run_dir = cli._run_dir(st, "_ms", "prep")
+    run_dir = prep_run()
     ctx = cli._ctx(st, "_ms", wt, run_dir)
     env = cli.build_env(t, ctx)
     gpu_env = t["gpu"].get("env") or "HIP_VISIBLE_DEVICES"
@@ -953,9 +976,9 @@ def _card_skeleton(st: State, m: dict, prep: dict) -> str:
     """The commit card answers the user's three questions: what was done, did it deviate, what is covered."""
     zh = _zh(st)
     L = {"what": "做了什么", "why": "为什么", "dev": "与计划的差异", "cov": "覆盖", "known": "已知问题",
-         "perf": "性能（mf 生成）", "next": "下一步"} if zh else \
+         "perf": "性能（mf 生成）", "num": "数值（mf 生成）", "next": "下一步"} if zh else \
         {"what": "What", "why": "Why", "dev": "Deviation from plan", "cov": "Coverage", "known": "Known issues",
-         "perf": "Perf (by mf)", "next": "Next"}
+         "perf": "Perf (by mf)", "num": "Numerics (by mf)", "next": "Next"}
     P = ({"what": "«≤3 行：改了什么，用评审能核对的说法»",
           "why": "«≤3 行：需求或瓶颈 → 改法 → 为何正确 / 为何更快；数值是否逐位不变，否则给误差界»",
           "dev": "«无 | 计划是什么 → 实际怎么做 → 原因（含与上游 / 参照实现的差异）»",
@@ -970,9 +993,10 @@ def _card_skeleton(st: State, m: dict, prep: dict) -> str:
           "next": "(generated by mf at close from the plan cards; anything written here is replaced)"})
     perf = perf_line(st, prep) or ("无性能主张" if zh else "no performance claim")
     kind = TYPE_ZH.get(m.get("type"), m.get("type")) if zh else m.get("type")
+    num = [f"**{L['num']}**: {golden.card_line(prep['golden'], zh)}"] if prep.get("golden") else []  # 用户 12-18
     return "\n".join([f"### {m['id']} · {m.get('title', '')} · {kind}"]
                      + [f"**{L[k]}**: {P[k]}" for k in ("what", "why", "dev", "cov", "known")]
-                     + [f"**{L['perf']}**: {perf}", f"**{L['next']}**: {P['next']}", ""])
+                     + [f"**{L['perf']}**: {perf}"] + num + [f"**{L['next']}**: {P['next']}", ""])
 
 
 NEXT_RE = re.compile(r"^\*\*(?:Next|下一步)\*\*.*?(?=^\*\*|^```|\Z)", re.M | re.S)
@@ -1087,6 +1111,9 @@ def commit_message(st: State, m: dict, nxt: list) -> str:
                      f"Changed existing tests: {', '.join(tests['tests_files'][:6])}; why (review): {tests['tests_why']}")
     if perf_line(st, prep):
         lines.append(f"性能：{perf_line(st, prep)}" if zh else f"Perf: {perf_line(st, prep)}")
+    if prep.get("golden"):
+        lines.append(f"数值：{golden.card_line(prep['golden'], True)}" if zh else
+                     f"Numerics: {golden.card_line(prep['golden'], False)}")
     notes = (("size_why", "超出规模预算", "over size budget"), ("regress_why", "接受的变慢", "accepted regressions"),
              ("verify_why", "接受不一致的复核", "disagreeing verifies accepted"))
     for key, label_zh, label_en in notes:
@@ -1277,8 +1304,15 @@ def cmd_prep(a):
     if t["doc"].get("entry"):
         _check_entry(t["doc"]["entry"])
     parent = parent_commit(st)
-    inc = cum = func = None
+    inc = cum = func = fres = None
     attempt = lane = None
+    run_dirs = []
+
+    def prep_run() -> Path:  # one run directory for what prep runs itself (static check, merged golden)
+        if not run_dirs:
+            run_dirs.append(cli._run_dir(st, "_ms", "prep"))
+        return run_dirs[0]
+
     if a.bootstrap:
         if st.freeze:
             raise MfError("--bootstrap is only for the first milestone of a new operator, before freeze")
@@ -1297,7 +1331,7 @@ def cmd_prep(a):
         res = _correctness_at(st, candidate, "prep")
         if res["rc"] != 0:
             raise MfRefused(f"功能用例在 bootstrap 候选上未通过（rc={res['rc']}）：{res['log']}\n{cli.tail(res['log'])}")
-        func = {"rc": 0, "log": res["log"]}
+        func, fres = {"rc": 0, "log": res["log"]}, res
     else:
         why = guard.refusal(st, "verify")  # frozen, contract intact, spec confirmed
         if why:
@@ -1350,7 +1384,7 @@ def cmd_prep(a):
             if res["rc"] != 0:
                 raise MfRefused(f"功能用例在候选 {candidate[:10]} 上未通过（rc={res['rc']}）：{res['log']}\n"
                                 f"{cli.tail(res['log'])}")
-            func = {"rc": 0, "log": res["log"]}
+            func, fres = {"rc": 0, "log": res["log"]}, res
         else:
             # user request 11-22: prep measures what is missing itself (no separate verify / `mf try` first); when both
             # numbers are missing, one three-arm run (frozen base / previous milestone / candidate) gives both
@@ -1423,7 +1457,7 @@ def cmd_prep(a):
                 if res["rc"] != 0:
                     raise MfRefused(f"功能用例在候选 {candidate[:10]} 上未通过（rc={res['rc']}）：{res['log']}\n"
                                     f"{cli.tail(res['log'])}")
-                func = {"rc": 0, "log": res["log"]}
+                func, fres = {"rc": 0, "log": res["log"]}, res
     elif not a.bootstrap:
         if m["type"] not in ("analysis", "maint"):
             raise MfError("--lane (or --bootstrap) is required for feature/perf milestones; "
@@ -1436,6 +1470,15 @@ def cmd_prep(a):
             candidate = fb
             print(f"[mf] 冻结基线 {fb[:10]} 在 {prev_label(st)} 之后（重新冻结时改了度量）：本里程碑以它为候选，一并推送。"
                   "这一步现在不是必需的（用户 12-18）：lane 默认从冻结基线出发，下一个里程碑会一并带上它", flush=True)
+    gold = None
+    if golden.enabled(t) and (a.bootstrap or lane):  # 用户 12-18: the candidate's numbers against the current golden
+        if fres is None:  # measured on the lane commit by the verify: the candidate's own run (reused when the same)
+            fres = _correctness_at(st, candidate, "prep")
+            if fres["rc"] != 0:
+                raise MfRefused(f"功能用例在候选 {candidate[:10]} 上未通过（rc={fres['rc']}）：{fres['log']}\n"
+                                f"{cli.tail(fres['log'])}")
+            func = {"rc": 0, "log": fres["log"]}
+        gold = _prep_golden(st, fres, a.golden_why, prep_run)
     pins["bench_split"] = bench_split(repo, candidate, pins)
     if pins["tests"]:
         under = [p for p, _ in ls_tree(repo, candidate) if match(p, pins["tests"])]
@@ -1459,7 +1502,7 @@ def cmd_prep(a):
         update_branch(repo, br, parent)
     elif cur != parent:
         raise MfError(f"integration branch {br} is at {cur[:10]}, expected {parent[:10]} (the last milestone); moved by hand?")
-    static = _static_check(st, wt, candidate, rt)
+    static = _static_check(st, wt, candidate, rt, prep_run)
     if static:
         reset_detached(wt, candidate, "fd")  # whatever the tool wrote stays out of the milestone
         if static["rc"] != 0:
@@ -1468,7 +1511,7 @@ def cmd_prep(a):
     prep = {"id": a.id, "lane": lane, "attempt": attempt, "candidate": candidate, "parent": parent,
             "runtime_tree": rt, "pins": pins, "size": size, "size_why": a.size_why, "regress_why": a.regress_why,
             "verify_why": a.verify_why, "inc": inc, "cum": cum, "wt": str(wt), "bootstrap": bool(a.bootstrap),
-            "func": func, "freeze_seq": (st.freeze or {}).get("seq"), "static": static}
+            "func": func, "freeze_seq": (st.freeze or {}).get("seq"), "static": static, "golden": gold}
     entry = t["doc"].get("entry")
     if entry:
         p = wt / entry
@@ -1494,6 +1537,8 @@ def cmd_prep(a):
     print(f"{a.id} prep ok · 候选 {who} {candidate[:10]} · 父 {prev_label(st)} {parent[:10]} · 改动 {size['lines']} 行/{size['files']} 文件")
     if perf_line(st, prep):
         print(f"  {perf_line(st, prep)}")
+    if gold:
+        print(f"  {golden.line(gold)}；合并后的金标 {gold['out']}")
     if static:
         print(f"  静态核对：rc=0，{static['dur']:g}s{'（复用 ' + static['reused'] + ' 的结果）' if static.get('reused') else ''}，"
               f"日志 {static['log']}")
@@ -1642,6 +1687,34 @@ def _close_blockers(st: State, m: dict, tree=None) -> list:
 # ---------------------------------------------------------------- close / push
 
 
+def _close_golden_src(st: State, prep: dict):
+    """The golden this close promotes (用户 12-18): prep's merged rows, else (tests.golden on) the current one carried
+    over; checked against its record. None: nothing to record."""
+    g = prep.get("golden")
+    src = {"path": g["out"], "sha": g["sha"], "rows": g["rows"], "of": "prep"} if g and g.get("out") else \
+        (golden.current(st) if golden.enabled(st.task) else None)
+    if src:
+        try:
+            golden.load(src)
+        except MfError as e:
+            raise MfRefused(f"金标：{e}（prep 的金标坏了就 mf ms drop 后重新 prep）") from None
+    return src
+
+
+def _close_golden(st: State, prep: dict, src, mid: str):
+    """Promote src to <task>/golden/<mid>.jsonl: the golden the next attempts and milestones are compared with."""
+    if not src:
+        return None
+    rec = dict(golden.promote(src, st.dir / "golden" / f"{mid}.jsonl"), of=mid)
+    g = prep.get("golden")
+    if g and src.get("of") == "prep":
+        rec.update({k: g.get(k) for k in ("same", "changed", "n_changed", "n_suspicious", "why_ok", "n_new", "against")
+                    if g.get(k) is not None})
+    else:
+        rec.update(changed=[], n_changed=0, carried=src.get("of"))
+    return rec
+
+
 def cmd_close(a):
     tdir = task_dir_of(a.task)
     st = State(tdir)
@@ -1677,6 +1750,7 @@ def cmd_close(a):
     card = (ms_dir(st, a.id) / "card.md").read_text(encoding="utf-8")
     if PLACEHOLDER in card:
         raise MfRefused("卡片里还有 «…» 占位符")
+    gsrc = _close_golden_src(st, prep)  # checked before any ref moves
     entry = st.task["doc"].get("entry")
     if entry and (wt / entry).is_file() and _fill_entry(st, wt / entry, current=m, nxt=nxt):
         # mf's own blocks (roadmap, summary) show the plan as of this close, not as of prep
@@ -1708,6 +1782,7 @@ def cmd_close(a):
         raise
     try:
         atomic_write(d / "commit-msg.txt", msg)
+        gold = _close_golden(st, prep, gsrc, a.id)
         if files:
             rec = _tests_attested(m, key)
             append_event(tdir, "oracle.accept", f"{a.id}：{summary}", by="mf", id=a.id, gate=key, paths=files,
@@ -1715,12 +1790,15 @@ def cmd_close(a):
                          blobs={p: b for p, b in ls_tree(repo, tree) if p in files}, commit=commit)
         append_event(tdir, "ms.close", f"{a.id} {m.get('title', '')}", by="mf", id=a.id, commit=commit, tag=tag,
                      parent=parent, runtime_tree=rt, tree=tree, next=nxt, why=a.why, correctness_log=res["log"],
-                     msg=str(d / "commit-msg.txt"), oracle=files)
+                     msg=str(d / "commit-msg.txt"), oracle=files, **({"golden": gold} if gold else {}))
     except Exception:
         update_branch(repo, br, parent, commit)
         delete_tag(repo, tag)
         raise
     print(f"✅ {a.id} 已收尾：{commit[:10]}（分支 {br}，tag {tag}）")
+    if gold:
+        print(f"  金标升级为 {gold['path']}（{gold['rows']} 行"
+              + (f"，沿用 {gold['carried']} 的）" if gold.get("carried") else f"，数值有变化 {gold['n_changed']} 行）"))
     st = State(tdir)
     if nxt[0] in ("report", "done") and st.freeze:
         cli.auto_phase(st, "report", f"{a.id} 收尾：{nxt[0]}")

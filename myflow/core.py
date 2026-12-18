@@ -94,7 +94,10 @@ DEFAULTS = {
     "lanes": {"max_active": 2},
     # max_lines: entry document budget without mf's generated blocks (user request 11-22: easy to read, not long)
     "doc": {"entry": "", "paths": [], "lang": "zh", "max_lines": 150, "max_line_chars": 120},
-    "tests": {"paths": []},
+    # golden (用户 12-18): the functional tests write one JSONL row per case to $MF_GOLDEN_OUT ({"key", "hash", "err"}) and
+    # mf compares them with the current golden (myflow/golden.py); golden_growth: an error metric beyond this many
+    # times its old value is suspicious (stops mf try / mf ms prep unless --golden-why)
+    "tests": {"paths": [], "golden": False, "golden_growth": 2.0},
     # display only, never part of the measurement contract (user request 11-22: performance tables show TB/s and
     # TFLOPS for every implementation compared): device peaks for the "% of peak" cells, and perf.extract regexes
     # (named groups case / value; fields tbps, tflops, ref_tbps, ref_tflops) for frozen benches that print

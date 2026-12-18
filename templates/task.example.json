@@ -99,9 +99,12 @@
     "max_lines": 250
   },
   "tests": {
+    "_doc": "golden (用户 12-18): mf gives commands.correctness and commands.verify_extra MF_GOLDEN_OUT=<a new empty dir> and, except at the freeze, MF_GOLDEN_IN=<the current golden JSONL>; the tests write JSONL files under MF_GOLDEN_OUT (one per process), one line per test row: {\"key\": \"<stable row id incl. card>\", \"hash\": \"<hex hash of the output bytes>\", \"err\": {\"<metric>\": <float>}} (e.g. calc_diff, err_ratio) and compare nothing themselves. mf reports rows bit-identical / changed / new / missing and stops mf try and mf ms prep on rows whose error grew beyond golden_growth x the old value unless --golden-why; mf ms close promotes prep's rows to the next golden.",
     "paths": [
       "op_tests/test_flydsl_qsa_sparse_prefill.py"
-    ]
+    ],
+    "golden": false,
+    "golden_growth": 2.0
   },
   "milestone": {
     "_doc": "max_count: milestones per task (dropped / revoked ones not counted; 用户 12-18); more only with the user's words in mf ms plan --over-limit; 0 = no limit. mf ms plan --final marks the last one (its review writes the entry document and kernels.md).",

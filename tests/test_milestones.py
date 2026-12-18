@@ -1244,6 +1244,135 @@ class SettingsAndRenderingTest(Base):
             httpd.server_close()
 
 
+GOLD_PY = '''"""Golden rows of the toy tests (the test side of tests.golden): one JSONL row per case, written to MF_GOLDEN_OUT."""
+import hashlib
+import json
+import os
+import sys
+
+import kernel
+
+print(f"MF_GOLDEN_OUT={os.environ.get('MF_GOLDEN_OUT', '')}")
+print(f"MF_GOLDEN_IN={os.environ.get('MF_GOLDEN_IN', '')}")
+out = os.environ.get("MF_GOLDEN_OUT")
+if out:
+    pre = "extra/" if sys.argv[1:] == ["extra"] else ""
+    rows = []
+    for case in ("small", "large"):
+        y = kernel.run([1, 2, 3]) + [getattr(kernel, "NOISE", 0)]
+        rows.append({"key": f"{pre}{case}/card0", "hash": hashlib.sha256(repr(y).encode()).hexdigest(),
+                     "err": {"calc_diff": getattr(kernel, "ERR", {}).get(case, 0.001)}})
+    rows += rows[:getattr(kernel, "DUP", 0)]
+    with open(os.path.join(out, f"{pre.strip('/') or 'basic'}-{os.getpid()}.jsonl"), "w") as f:
+        f.write("".join(json.dumps(r) + "\\n" for r in rows))
+'''
+
+
+class GoldenTest(MilestoneBase):
+    """用户 12-18: golden numerics, the default rule for judging the functional side: the tests report a hash and error
+    metrics per row, mf compares them with the current golden and stops a grown error until someone says why."""
+
+    def test_compare_rules(self):
+        from myflow import golden
+        old = {k: {"key": k, "hash": "h", "err": {"m": 0.1, "z": 0.0}, "src": src}
+               for k, src in (("same", "correctness"), ("chg", "correctness"), ("bad", "correctness"),
+                              ("zero", "correctness"), ("nan", "correctness"), ("gone", "correctness"),
+                              ("xgone", "verify_extra"))}
+        new = {"same": {"hash": "h", "err": {"m": 9.0}}, "chg": {"hash": "2", "err": {"m": 0.2, "z": 0.0}},
+               "bad": {"hash": "2", "err": {"m": 0.21}}, "zero": {"hash": "2", "err": {"z": 1e-6}},
+               "nan": {"hash": "2", "err": {"m": float("nan")}}, "fresh": {"hash": "2", "err": {}}}
+        c = golden.compare(new, old, 2.0, {"correctness"})
+        self.assertEqual({k: sorted(v) for k, v in c.items() if k != "why"},
+                         {"same": ["same"], "changed": ["chg", "zero"], "suspicious": ["bad", "nan"],
+                          "from_zero": ["zero"], "new": ["fresh"], "missing": ["gone"]})  # xgone: verify_extra did not run
+        self.assertIn("bad（m 0.1 → 0.21）", c["why"])
+        s = golden.summary(c, 2.0, "M1")
+        self.assertEqual((s["same"], s["n_changed"], s["n_suspicious"], s["n_new"], s["n_missing"]), (1, 2, 2, 1, 1))
+        self.assertIn("金标（对 M1）：逐位不变 1 行；数值有变化 2 行（chg、zero），其中 1 行原误差为 0；可疑 2 行", golden.line(s))
+        d = self.tmp / "out"
+        d.mkdir()
+        (d / "a.jsonl").write_text('{"key": "k", "hash": "1", "err": {}}\n')
+        (d / "b.jsonl").write_text('{"key": "k", "hash": "2", "err": {}}\n')
+        with self.assertRaisesRegex(Exception, "key 'k' 重复"):
+            golden.merge([("correctness", d)])
+        (d / "b.jsonl").write_text('{"key": "j"}\n')
+        with self.assertRaisesRegex(Exception, "不是约定的格式"):
+            golden.merge([("correctness", d)])
+
+    def test_golden_numbers_from_freeze_to_close(self):
+        (self.repo / "gold.py").write_text(GOLD_PY)
+        git("add", "gold.py", cwd=self.repo)
+        git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "golden rows", cwd=self.repo)
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", "commands.correctness=python3 test_kernel.py && python3 gold.py",
+                "commands.verify_extra=python3 gold.py extra")
+        self.ok("freeze", "t1")
+        self.assertIn("MF_GOLDEN_OUT=\n", Path(self.st().freeze["correctness_log"]).read_text())  # off: nothing set
+        self.ok("set", "t1", "tests.golden=true")  # not part of the contract
+        self.assertIn("金标：2 行", self.ok("freeze", "t1"))
+        fz = self.st().freeze
+        self.assertEqual((fz["golden"]["rows"], fz["golden"]["of"], fz["golden"]["path"]),
+                         (2, "base", str(tdir / "golden" / "base.jsonl")))
+        self.assertIn("MF_GOLDEN_IN=\n", Path(fz["correctness_log"]).read_text())  # the freeze sets OUT only
+        k = tdir / "wt" / "L1" / "kernel.py"
+        k.write_text(k.read_text().replace("SPEED = 1.0", "SPEED = 1.3") + "NOISE = 1\n")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "other bytes, same error")
+        a = self.st().attempts[-1]
+        self.assertEqual(a["status"], "pass")
+        self.assertEqual((a["golden"]["same"], a["golden"]["changed"], a["golden"]["n_missing"]),
+                         (0, ["large/card0", "small/card0"], 0))
+        self.assertIn("金标（对 冻结基线）：逐位不变 0 行；数值有变化 2 行", out)
+        self.assertIn(f"MF_GOLDEN_IN={tdir / 'golden' / 'base.jsonl'}", Path(a["correctness"]["log"]).read_text())
+        k.write_text(k.read_text() + "DUP = 1\n")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "a row twice")
+        self.assertIn("重复", self.st().attempts[-1]["problems"][0])
+        k.write_text(k.read_text().replace("DUP = 1\n", 'ERR = {"large": 0.01}\n'))
+        self.ok("try", "t1", "--lane", "L1", "--idea", "a larger error")
+        a = self.st().attempts[-1]
+        self.assertEqual(a["status"], "fail_correctness")
+        self.assertEqual(a["problems"], ["金标：1 行误差比上一版大 >2 倍：large/card0（calc_diff 0.001 → 0.01）"])
+        self.assertIn("可疑 1 行", self.ok("status", "t1", f"A{a['n']}"))
+        self.ok("try", "t1", "--lane", "L1", "--idea", "accepted", "--golden-why", "近似算法，用户认可")
+        a = self.st().attempts[-1]
+        self.assertEqual((a["status"], a["golden_why"]), ("pass", "近似算法，用户认可"))
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "next", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        rc, out = mf("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", a["n"])
+        self.assertEqual(rc, 3, out)
+        self.assertIn("--golden-why", out)
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", a["n"], "--golden-why", "近似算法，用户认可")
+        st = self.st()
+        g = st.milestones["M1"]["prep"]["golden"]
+        self.assertEqual((g["rows"], g["n_suspicious"], g["why_ok"], g["new"]),
+                         (4, 1, "近似算法，用户认可", ["extra/large/card0", "extra/small/card0"]))
+        self.assertIn("**Numerics (by mf)**: bit-identical 0 rows; changed 1 rows (small/card0); suspicious, accepted 1 rows "
+                      "(近似算法，用户认可); new 2 rows", (tdir / "milestones" / "M1" / "card.md").read_text())
+        cand = st.milestones["M1"]["prep"]["candidate"]
+        self.roles("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.ok("ms", "close", "t1", "M1", "--next", "M2")
+        st = self.st()
+        cg = st.milestones["M1"]["close"]["golden"]
+        self.assertEqual((cg["path"], cg["rows"], cg["of"], cg["changed"]),
+                         (str(tdir / "golden" / "M1.jsonl"), 4, "M1", ["small/card0"]))
+        self.assertIn("Numerics: bit-identical 0 rows", git("log", "-1", "--format=%B", st.milestones["M1"]["close"]["commit"],
+                                                            cwd=self.repo))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertIsNone(ms.reuse_check(st, cand))  # the golden moved on: results checked against M1's from now on
+        self.ok("try", "t1", "--lane", "L1", "--idea", "same code")
+        a = self.st().attempts[-1]
+        self.assertEqual((a["status"], a["golden"]["same"], a["golden"]["n_missing"], a["golden"]["against"]),
+                         ("pass", 2, 0, "M1"))  # the verify_extra rows are not missing: --extra did not run
+        self.assertIn(f"MF_GOLDEN_IN={tdir / 'golden' / 'M1.jsonl'}", Path(a["correctness"]["log"]).read_text())
+        self.ok("report", "t1")
+        self.assertIn("- M1：逐位不变 0 行；数值有变化 1 行（small/card0）；可疑已认可 1 行（近似算法，用户认可）；新增 2 行",
+                      (tdir / "REPORT.md").read_text())
+        (tdir / "golden" / "M1.jsonl").write_text("{}\n")
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "edited golden")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("与记录的 sha 不符", out)
+
+
 class CliAndDirectionTest(Base):
     def test_parser_and_run_still_work(self):
         p = cli.build_parser()

@@ -1640,6 +1640,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--hours", type=float, help="estimated effort")
     s.add_argument("--tentative", action="store_true")
     s.add_argument("--why", help="why this differs from what the last push promised")
+    s.add_argument("--final", action="store_true",
+                   help="the task's last milestone: its review writes the entry document and kernels.md (用户 12-18)")
+    s.add_argument("--over-limit", metavar="QUOTE",
+                   help="the user's words allowing a milestone beyond milestone.max_count (recorded)")
     s.add_argument("--ask", action="store_true")
     s = msub.add_parser("bootstrap", help="new operator: a worktree to build the functional milestones before the freeze")
     s.add_argument("task")

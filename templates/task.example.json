@@ -101,7 +101,9 @@
     ]
   },
   "milestone": {
+    "_doc": "max_count: milestones per task (dropped / revoked ones not counted; 用户 12-18); more only with the user's words in mf ms plan --over-limit; 0 = no limit. mf ms plan --final marks the last one (its review writes the entry document and kernels.md).",
     "max_lines": 800,
-    "max_hours": 24
+    "max_hours": 24,
+    "max_count": 3
   }
 }

@@ -81,7 +81,9 @@ DEFAULTS = {
     "survey": {"repos": []},
     # milestones (docs/DESIGN-v2-milestones.md): url is pinned by the user's first push approval
     "git": {"url": "", "branch": "", "push": "first-ask", "lang": "en", "sign": False},
-    "milestone": {"max_lines": 800, "max_hours": 24},
+    # max_count: milestones per task, dropped / revoked ones not counted; more only with the user's words in
+    # mf ms plan --over-limit; 0 = no limit (用户 12-18)
+    "milestone": {"max_lines": 800, "max_hours": 24, "max_count": 3},
     # max_lines: entry document budget without mf's generated blocks (user request 11-22: easy to read, not long)
     "doc": {"entry": "", "paths": [], "lang": "zh", "max_lines": 150, "max_line_chars": 120},
     "tests": {"paths": []},
@@ -582,7 +584,7 @@ class State:
                                         "t_plan": ev["t"], "pushed": False}
         if k == "ms.plan":
             m["title"] = ev.get("title") or m["title"]
-            for key in ("type", "goals", "accept", "expect", "basis", "scope", "est_h", "why", "round"):
+            for key in ("type", "goals", "accept", "expect", "basis", "scope", "est_h", "why", "round", "final"):
                 if d.get(key) not in (None, "", []):
                     m[key] = d[key]
             m["commitment"] = d.get("commitment", m["commitment"])

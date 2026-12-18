@@ -730,6 +730,8 @@ def plan_line(m: dict) -> str:
         s += f" · 约 {m['est_h']:g}h"
     if m.get("commitment") == "tentative":
         s += " · 暂定"
+    if m.get("final"):
+        s += " · 最后一个里程碑"
     return s
 
 
@@ -1118,6 +1120,19 @@ def ensure_plan_gate(st: State, rnd: int) -> bool:
     return True
 
 
+def _over_count(st: State, a) -> bool:
+    """用户 12-18: a task has at most milestone.max_count milestones (dropped and revoked ones do not count); a new one
+    beyond that only with the user's words in --over-limit. True when this one is beyond it (and allowed)."""
+    mx = int(st.task["milestone"].get("max_count") or 0)
+    live = [m["id"] for m in st.milestones.values() if m["status"] not in ("dropped", "revoked")]
+    if not mx or len(live) < mx:
+        return False
+    if not (a.over_limit or "").strip():
+        raise MfRefused(f"任务已有 {len(live)} 个里程碑（{'、'.join(live)}），上限 milestone.max_count={mx}：并进已有里程碑"
+                        f"（{cli.MF} ms plan {st.id} <已有编号> … 改它的计划卡），或经用户同意后加 --over-limit \"<用户原话>\"")
+    return True
+
+
 def cmd_plan(a):
     tdir = task_dir_of(a.task)
     st = State(tdir)
@@ -1129,19 +1144,23 @@ def cmd_plan(a):
         raise MfRefused(f"{a.id} 正在收尾，计划卡不能再改（类型、验收会影响收尾要求）：先 mf ms drop，再用新编号计划")
     if not m and not a.title:
         raise MfError("--title is required for a new milestone")
+    over = (not m or m["status"] == "revoked") and _over_count(st, a)  # a new milestone (a revoked id starts over)
     mtype = a.type or (m or {}).get("type") or "perf"
     if mtype == "perf" and a.expect is None and not (m or {}).get("expect"):
         print("[mf] 提示：性能型里程碑请给出 --expect（预期相对上一里程碑的加速，如 1.10）和 --basis（依据）；"
               "方向检查会拿它对照实测", file=sys.stderr)
     data = {"id": a.id, "type": mtype, "goals": a.goal or [], "accept": a.accept, "expect": a.expect, "basis": a.basis,
             "scope": a.scope, "est_h": a.hours, "why": a.why, "round": st.round,
-            "commitment": "tentative" if a.tentative else "committed"}
+            "commitment": "tentative" if a.tentative else "committed",
+            "final": True if a.final else None, "over_limit": (a.over_limit or "").strip()}
     append_event(tdir, "ms.plan", a.title or m["title"], by="agent",
                  **{k: v for k, v in data.items() if v not in (None, "", [])})
     if getattr(a, "ceiling", None):
         append_event(tdir, "ceiling", a.basis or f"{a.id} 计划时的估计", by="agent", value=a.ceiling)
     st = State(tdir)
     print("计划卡 " + plan_line(st.milestones[a.id]))
+    if over:
+        print(f"[mf] 超出里程碑上限 milestone.max_count：已记下用户原话「{data['over_limit']}」")
     # rounds are performance rounds (a docs-only milestone does not start one), except after done: any plan means more
     # work was asked for, and reopening the task lets mf await and the stall / report signals watch it again
     if st.freeze and (mtype == "perf" or st.done()):

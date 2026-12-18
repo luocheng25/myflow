@@ -506,6 +506,32 @@ class MilestoneTest(MilestoneBase):
         ms.stage_worktree(wt, ms._ignore(self.st()))
         self.assertFalse(ms._blocks_only(self.st(), tv, ms.write_tree(wt)))
 
+    def test_milestone_count_is_capped_and_the_last_one_is_marked(self):
+        """用户 12-18: at most milestone.max_count milestones (dropped / revoked ones do not count), more only with the
+        user's words in --over-limit (recorded); --final marks the task's last milestone."""
+        self.ready()
+        for mid in ("M1", "M2"):
+            self.ok("ms", "plan", "t1", mid, "--title", mid, "--type", "maint")
+        out = self.ok("ms", "plan", "t1", "M3", "--title", "docs", "--type", "maint", "--final")
+        self.assertIn("最后一个里程碑", out)
+        self.assertTrue(self.st().milestones["M3"]["final"])
+        rc, out = mf("ms", "plan", "t1", "M4", "--title", "one more", "--type", "maint")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("任务已有 3 个里程碑（M1、M2、M3），上限 milestone.max_count=3：并进已有里程碑", out)
+        self.assertIn("--over-limit", out)
+        self.ok("ms", "plan", "t1", "M2", "--title", "M2 updated")  # changing a card is not a new milestone
+        self.ok("ms", "drop", "t1", "M2", "merged into M1")
+        self.ok("ms", "plan", "t1", "M4", "--title", "instead of M2", "--type", "maint")
+        self.assertTrue(self.st().milestones["M3"]["final"])  # a later plan of another card keeps it
+        rc, out = mf("ms", "plan", "t1", "M5", "--title", "fifth", "--type", "maint")
+        self.assertEqual(rc, 3, out)
+        out = self.ok("ms", "plan", "t1", "M5", "--title", "fifth", "--type", "maint", "--over-limit", "用户：再加一个")
+        self.assertIn("已记下用户原话「用户：再加一个」", out)
+        ev = [e for e in self.st().events if e["kind"] == "ms.plan"][-1]
+        self.assertEqual(ev["data"]["over_limit"], "用户：再加一个")
+        self.ok("set", "t1", "milestone.max_count=0")
+        self.ok("ms", "plan", "t1", "M6", "--title", "no limit", "--type", "maint")
+
     def test_pyhip_publishes_in_chinese(self):
         self.repo = self.tmp / "pyhip"  # the language rule keys on the repository name
         subprocess.run(["bash", str(ROOT / "examples" / "toy" / "make_toy_repo.sh"), str(self.repo)], check=True,

@@ -63,7 +63,9 @@
     "repeats": 3
   },
   "verify": {
+    "_doc": "pairs: ABBA rounds of the verify mf ms prep runs; pairs_maint: the same for a maint milestone (用户 12-18: it only has to show it is not slower). --pairs overrides both.",
     "pairs": 4,
+    "pairs_maint": 2,
     "clean": "fd",
     "max_case_regress": 0.02
   },

@@ -1653,7 +1653,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--size-why", help="reason to exceed milestone.max_lines (shown on the card)")
     s.add_argument("--regress-why", help="reason to accept cases that got slower than the previous milestone")
     s.add_argument("--verify-why", help="user-approved reason to use the latest of disagreeing repeated measurements")
-    s.add_argument("--pairs", type=int)
+    s.add_argument("--pairs", type=int, help="ABBA rounds (default verify.pairs; maint milestones: verify.pairs_maint)")
     s.add_argument("--gpu", type=int)
     s.add_argument("--timeout", type=int)
     s = msub.add_parser("review", help="record the closing review (docs, coverage table, missing tests, card); never code")

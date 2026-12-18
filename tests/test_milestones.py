@@ -771,6 +771,25 @@ class MilestoneTest(MilestoneBase):
         self.assertNotIn("三方交替", out)
         self.assertIsNone(self.st().milestones["M1"]["prep"]["inc"])
 
+    def test_maint_milestone_is_timed_with_fewer_pairs(self):
+        """用户 12-18: prep times a maint milestone with verify.pairs_maint rounds (it only has to show it is not slower);
+        perf milestones keep verify.pairs."""
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", "verify.pairs_maint=1")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "tidy", "--type", "maint", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.assertEqual(self.st().verifies[-1]["pairs"], 1)
+        self.ok("ms", "drop", "t1", "M1", "as perf instead")
+        self.edit(tdir, "L1", r"^HANG = .*", "HANG = 0  # other code")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3, other code")
+        n = self.st().attempts[-1]["n"]
+        self.ok("ms", "plan", "t1", "M2", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M2", "--lane", "L1", "--attempt", n)
+        self.assertEqual(self.st().verifies[-1]["pairs"], 2)  # verify.pairs (set by ready())
+
     def test_report_states_the_shipped_milestone_not_the_best_verify(self):
         """The final result is the latest closed milestone's cumulative verify (the code that was pushed); a faster
         verify that never closed (or a later milestone traded speed away with approval) is only mentioned."""

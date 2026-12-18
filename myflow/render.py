@@ -365,6 +365,8 @@ def _ms_cells(st: State, m: dict, current=None) -> dict:
     inc_txt = "—"
     if inc and not (cum and inc.get("v") == cum.get("v")):
         inc_txt = f"{fx(inc['speedup'])} 对 {inc.get('against_ms')}"
+    elif inc and inc.get("note"):  # 用户 12-18: the frozen base runs the previous milestone's code
+        inc_txt = f"{fx(inc['speedup'])} 对 {inc.get('against_ms')}（同冻结基线）"
     elif inc:
         inc_txt = f"{fx(inc['speedup'])} 对基线"
     if m.get("expect"):
@@ -525,7 +527,10 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
         cum = _verify_n(st, latest["prep"]["cum"]["v"]) or {}
         inc_s = latest["prep"].get("inc") or {}
         inc = _verify_n(st, inc_s.get("v")) if inc_s.get("v") != latest["prep"]["cum"]["v"] else None
-        vs = f"，相对 {inc_s.get('against_ms') or '上一里程碑'} {fx(inc_s.get('speedup'))}" if inc else ""
+        if inc_s.get("note") and inc_s.get("v") == latest["prep"]["cum"]["v"]:
+            inc = cum  # 用户 12-18: the frozen base runs the previous milestone's code, one measurement is both
+        vs = (f"，相对 {inc_s.get('against_ms') or '上一里程碑'} {fx(inc_s.get('speedup'))}"
+              + (f"（{inc_s['note']}）" if inc_s.get("note") else "")) if inc else ""
         cases = [(c, cum["per_case"][c]) for c in case_order(cum.get("per_case") or {})]
         pa, pb = verify_perf(st, cum)
         heads, extra, legend = perf_cols(st, [c for c, _ in cases], pa, pb, ("基线", "当前"))

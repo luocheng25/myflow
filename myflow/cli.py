@@ -590,6 +590,12 @@ def cmd_freeze(a):
         print("[mf] ⚠ bench 的规模档位按 2 的幂不连续：" + "；".join(gaps[:4]) + "。性能数据是最重要的交付物："
               "主规模维度按 2 的幂细扫（如 batch 1、2、4…32768），见 skill myflow-bench；确实不需要时 perf.sweep=false",
               file=sys.stderr)
+    last = st.last_ms_commit
+    if last and base != last and is_ancestor(repo, last, base):
+        from myflow import ms
+        if ms.same_code(st, last, base):  # 用户 12-18
+            print(f"[mf] 冻结基线在 {st.last_ms['id']} 之后、运行时代码与它相同（只差用例 / bench / 文档）：新 lane 默认从这里出发，"
+                  f"prep 拿它当 {st.last_ms['id']} 那一臂；不需要单独发布它的维护里程碑")
     _after(tdir)
 
 
@@ -611,8 +617,12 @@ def cmd_lane_new(a):
                         + f"。先结束一条：{MF} lane set {st.id} <lane> --status done|abandoned|blocked|paused "
                           f"--reason \"…\"；或加 --over-limit \"<原因>\"")
     repo, base = Path(st.task["repo"]), st.freeze["base"]
-    # the next work builds on the latest milestone; while one is being closed, on its candidate (pipelining)
-    start = ((st.open_ms or {}).get("prep") or {}).get("candidate") or st.last_ms_commit or base
+    # the next work builds on the latest milestone; while one is being closed, on its candidate (pipelining); 用户 12-18:
+    # re-frozen on a commit after the latest milestone (e.g. bench cases added), on that commit: no milestone has to
+    # publish it first
+    last = st.last_ms_commit
+    refrozen = bool(last) and base != last and is_ancestor(repo, last, base)
+    start = ((st.open_ms or {}).get("prep") or {}).get("candidate") or (base if refrozen else last) or base
     if a.start == "base":
         start = base
     elif a.start is not None:
@@ -668,6 +678,8 @@ def cmd_lane_new(a):
     if st.freeze:
         auto_phase(State(tdir), "implement", f"lane {a.lane}")
     print(f"lane {a.lane}: worktree {wt} (branch {branch}, from {start[:10]})")
+    if a.start is None and refrozen and start == base:
+        print(f"[mf] 起点是冻结基线 {base[:10]}：它是在 {st.last_ms['id']} 之后重新冻结的（含改过的用例 / bench），新 lane 默认从这里出发")
     if over and mx and len(active) >= mx:
         print(f"[mf] 超出活跃 lane 上限 lanes.max_active={mx}（现有 {len(active)} 条）：已记下原因「{over}」")
     print(f"brief: {brief}")

@@ -369,6 +369,48 @@ class MilestoneTest(MilestoneBase):
         self.assertIn("渲染：第 6 行「## 5」", " ".join(ms.doc_problems(
             self.st(), "## 性能\n1.9 TB/s\n<!-- mf:perf -->\n</details>\n<!-- /mf:perf -->\n## 5\n")))
 
+    def test_refreeze_after_the_last_milestone_needs_no_publishing_milestone(self):
+        """用户 12-18: re-frozen on a commit X after the last milestone that only changed the bench: new lanes start from
+        X (an explicit --from does not), and prep uses X as the previous-milestone arm (same code), so one measurement
+        gives both numbers; the milestone's parent, size and test-change check stay relative to the last milestone."""
+        tdir, wt, c1 = self.milestone1()
+        side = self.tmp / "side"
+        git("worktree", "add", "-q", "--detach", str(side), c1, cwd=self.repo)
+        (side / "bench.py").write_text((side / "bench.py").read_text() + "\n# finer sweep\n")
+        git("commit", "-qam", "finer bench", cwd=side)
+        x = git("rev-parse", "HEAD", cwd=side)
+        self.assertIn("不需要单独发布它的维护里程碑", self.ok("freeze", "t1", "--base", x))
+        self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "in M1")
+        self.assertIn("新 lane 默认从这里出发", self.ok("lane", "new", "t1", "L2", "--direction", "more speed"))
+        self.ok("lane", "new", "t1", "L0", "--from", "M1", "--direction", "explicit start")
+        st = self.st()
+        self.assertEqual((st.lanes["L2"]["start"], st.lanes["L0"]["start"]), (x, c1))
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        out = self.ok("ms", "prep", "t1", "M2", "--lane", "L2")
+        self.assertIn(f"冻结基线 {x[:10]} 与 M1 的运行时代码相同（只差用例 / bench / 文档）", out)
+        self.assertNotIn("三方交替", out)
+        st = self.st()
+        prep = st.milestones["M2"]["prep"]
+        self.assertEqual(len([v for v in st.verifies if v.get("freeze_seq") == st.freeze["seq"]]), 1)
+        self.assertEqual((prep["inc"]["v"], prep["inc"]["against_ms"], prep["inc"]["note"]),
+                         (prep["cum"]["v"], "M1", "冻结基线与上一里程碑运行时代码相同"))
+        self.assertAlmostEqual(prep["inc"]["speedup"], 1.6 / 1.3, delta=0.06)
+        self.assertIn("the frozen base runs M1's code: incremental vs M1 = cumulative", ms.perf_line(st, prep))
+        self.assertEqual(prep["parent"], c1)
+        self.assertIn("bench.py", prep["size"]["names"])  # what M2 publishes on top of M1
+        d = tdir / "milestones" / "M2"
+        (d / "card.md").write_text("### M2\n**What**: 1.6\n")
+        rc, out = mf("ms", "review", "t1", "M2", "--session", "rv2", "--card", d / "card.md")
+        self.assertEqual(rc, 3, out)  # the bench change since M1 is explained like any change of an existing test
+        self.assertIn("bench.py", out)
+        self.ok("ms", "review", "t1", "M2", "--session", "rv2", "--card", d / "card.md", "--tests-why", "用户要求细扫")
+        self.ok("ms", "close", "t1", "M2", "--next", "done")
+        c2 = self.st().milestones["M2"]["close"]["commit"]
+        self.assertEqual(git("rev-parse", f"{c2}^", cwd=self.repo), c1)
+        self.assertIn("finer sweep", git("show", f"{c2}:bench.py", cwd=self.repo))
+        self.assertIn("对 M1（同冻结基线）", render.roadmap_text(self.st()))
+
     def test_bench_part_follows_what_the_script_entry_runs(self):
         src = ("import json\nimport os\n\nA = 1\nB = 2\n\n\ndef f():\n    return A\n\n\ndef test_x():\n    assert f() == 1\n"
                "\n\ndef g():\n    return B\n\n\nif __name__ == '__main__':\n    print(json.dumps(g()))\n")

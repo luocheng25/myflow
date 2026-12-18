@@ -765,6 +765,25 @@ def same_runtime(st: State, commit, others) -> set:
     return out | {c for c in others - out if want and _runtime_of(repo, c, pins) == want}
 
 
+SAME_CODE_NOTE = "冻结基线与上一里程碑运行时代码相同"
+
+
+def same_code(st: State, a: str, b: str) -> bool:
+    """用户 12-18: commit b descends from a and differs from it only in documents, protected tests and the protected
+    files the bench command runs (a re-freeze that added bench cases changed no code): runtime_hash under pins in which
+    those bench files count as tests."""
+    repo, pins = _repo(st), pins_now(st)
+    try:
+        if not is_ancestor(repo, a, b):
+            return False
+        files = {p for c in (a, b) for p, _ in ls_tree(repo, c)}
+        bench = sorted(p for p in files if match(p, pins["protect"]) and _bench_ref(p, pins))
+        code = dict(pins, tests=list(pins["tests"]) + bench, bench="", bench_split=[])
+        return runtime_hash(repo, a, code) == runtime_hash(repo, b, code)
+    except (MfError, OSError):
+        return False
+
+
 def _pick_verify(st: State, attempt, against=None):
     """The verify to use for (attempt's commit, comparison), from the current freeze: the latest valid one of any
     commit with the same runtime tree (same_runtime), so a commit that changed only documents or protected tests (e.g.
@@ -982,6 +1001,12 @@ def perf_line(st: State, prep: dict) -> str:
             return f"{v + '，' if v else ''}V{x['v']}，同卡 ABBA {x['pairs']} 对，{gpu}"
         return f"{v + ', ' if v else ''}V{x['v']}, ABBA {x['pairs']} pairs, {gpu}"
 
+    if inc and cum and inc.get("v") == cum.get("v") and inc.get("note"):  # 用户 12-18: re-frozen after the previous one
+        if zh:
+            return (f"相对冻结基线 {render.fx(cum['speedup'])}（{how(cum)}；{inc['note']}：相对 {inc.get('against_ms')} "
+                    "的增量 = 累计）")
+        return (f"vs frozen base {render.fx(cum['speedup'])} ({how(cum)}; the frozen base runs {inc.get('against_ms')}'s "
+                f"code: incremental vs {inc.get('against_ms')} = cumulative)")
     if inc and cum and inc.get("v") == cum.get("v"):
         if zh:
             return f"相对冻结基线 {render.fx(cum['speedup'])}（{how(cum)}；冻结后第一个里程碑：增量 = 累计）"
@@ -1266,15 +1291,21 @@ def cmd_prep(a):
             raise MfRefused(f"A{at.get('n')} did not pass ({at.get('status')})")
         candidate, attempt = at["commit"], at.get("n")
         last_pipe = _pipeline_base(st, candidate, parent, f"A{attempt}" if attempt else f"lane {lane} 的头部")
+        # 用户 12-18: re-frozen on a commit after the previous milestone that changed only tests, bench or documents
+        # runs the previous milestone's code: it is the previous-milestone arm (the frozen-base and previous arms are
+        # then the same code, so one measurement against it gives both numbers); parent, size and the test-change check
+        # stay relative to the previous milestone
+        fb = st.freeze["base"]
+        prev = fb if fb != parent and same_code(st, parent, fb) else parent
         # a maintenance / analysis lane that changed only docs and tests (same runtime tree as the previous milestone)
         # runs the previous milestone's code: no timing at all (the increment is 1 by construction; it would wait for
         # exclusive GPUs to measure nothing), but its tests run on the candidate as for a reused verify below
         split = dict(pins, bench_split=bench_split(repo, candidate, pins))
         same = m["type"] in ("maint", "analysis") and \
-            runtime_hash(repo, candidate, split) == runtime_hash(repo, parent, split)
+            runtime_hash(repo, candidate, split) in {runtime_hash(repo, c, split) for c in {parent, prev}}
         if same:
-            print(f"[mf] 候选与 {prev_label(st)} 的运行时树相同（只改了文档 / 用例）：不测性能，沿用 {prev_label(st)} 的数字；"
-                  "在候选上补跑功能用例 …", flush=True)
+            print(f"[mf] 候选与 {prev_label(st)}{'（或与它代码相同的冻结基线）' if prev != parent else ''}的运行时树相同"
+                  f"（只改了文档 / 用例）：不测性能，沿用 {prev_label(st)} 的数字；在候选上补跑功能用例 …", flush=True)
             if attempt is None:  # an integration lane's head: no `mf try` checked its protected files and scope
                 oracle, scope, _ = cli._oracle_check(st, ln, Path(ln["wt"]), cli._scope_base(st, ln), _ignore(st))
                 if oracle or scope:
@@ -1290,7 +1321,7 @@ def cmd_prep(a):
         else:
             # user request 11-22: prep measures what is missing itself (no separate verify / `mf try` first); when both
             # numbers are missing, one three-arm run (frozen base / previous milestone / candidate) gives both
-            need_inc = parent != st.freeze["base"]
+            need_inc = prev != fb
             cumv, problem = _pick_verify(st, candidate)
             if problem and not a.verify_why:
                 raise MfRefused(problem)
@@ -1308,6 +1339,10 @@ def cmd_prep(a):
                 if not cumv and need_inc:
                     print(f"[mf] 验收：一次三方交替测量（冻结基线 / {prev_label(st)} / 候选），同时得到累计与增量 …", flush=True)
                     cli.verify_commit(st, lane, at, against=parent, against_ms=prev_ms, both=True, **kw)
+                elif not cumv and prev != parent:
+                    print(f"[mf] 验收：冻结基线 {fb[:10]} 与 {prev_label(st)} 的运行时代码相同（只差用例 / bench / 文档）："
+                          "候选对冻结基线做一次同卡 ABBA，同时记作累计与增量 …", flush=True)
+                    cli.verify_commit(st, lane, at, **kw)
                 elif not cumv:
                     print("[mf] 验收：候选对冻结基线做同卡 ABBA …", flush=True)
                     cli.verify_commit(st, lane, at, **kw)
@@ -1328,6 +1363,8 @@ def cmd_prep(a):
                 candidate = _merge_close(st, candidate, parent, last_pipe, a.id)
             if inc and not inc.get("against_ms"):
                 inc["against_ms"] = st.last_ms["id"] if st.last_ms else "base"
+            if inc and prev != parent:
+                inc["note"] = SAME_CODE_NOTE
             if m["type"] in ("perf", "maint"):
                 if not inc:
                     raise MfRefused(f"增量验收没有得到有效结果（见上面的 verify 输出）：{a.id} 不进入收尾")
@@ -1364,8 +1401,8 @@ def cmd_prep(a):
             # re-frozen on a commit after the last milestone (a user-approved measurement change, e.g. a finer
             # bench): that commit is what the new baseline measured, so this milestone publishes it
             candidate = fb
-            print(f"[mf] 冻结基线 {fb[:10]} 在 {prev_label(st)} 之后（重新冻结时改了度量）：本里程碑以它为候选，一并推送",
-                  flush=True)
+            print(f"[mf] 冻结基线 {fb[:10]} 在 {prev_label(st)} 之后（重新冻结时改了度量）：本里程碑以它为候选，一并推送。"
+                  "这一步现在不是必需的（用户 12-18）：lane 默认从冻结基线出发，下一个里程碑会一并带上它", flush=True)
     pins["bench_split"] = bench_split(repo, candidate, pins)
     if pins["tests"]:
         under = [p for p, _ in ls_tree(repo, candidate) if match(p, pins["tests"])]

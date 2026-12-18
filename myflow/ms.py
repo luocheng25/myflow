@@ -1133,10 +1133,25 @@ def commit_message(st: State, m: dict, nxt: list) -> str:
     return "\n".join(lines).strip() + "\n"
 
 
+def prep_results(st: State, prep: dict) -> str:
+    """用户 12-18: the three results of prep the review reads and writes on the card: functional (with the golden
+    summary), performance, static check."""
+    func = (prep.get("func") or {}).get("log") or \
+        ((render._verify_n(st, (prep.get("cum") or {}).get("v")) or {}).get("correctness") or {}).get("log")
+    ftxt = f"日志 {func}" if func else "prep 没有单独跑，收尾时 mf 在最终提交上跑完整功能用例"
+    g = prep.get("golden")
+    if g:
+        ftxt += f"；{golden.line(g)}；合并后的金标 {g['out']}"
+    s = prep.get("static")
+    stxt = f"日志 {s['log']}：与参考相比变了哪些 kernel" if s else "未设置 commands.static_check"
+    return f"功能（{ftxt}）、性能（{perf_line(st, prep) or '无性能主张'}）、静态核对（{stxt}）"
+
+
 def role_prompts(st: State, m: dict) -> str:
     prep, mid = m["prep"], m["id"]
     wt, pins = prep["wt"], prep["pins"]
     d = ms_dir(st, mid)
+    card = d / "card.md"
     entry = st.task["doc"].get("entry")
     entry_p = (f"{wt}/{entry}（给 tech lead 的设计文档，标准见 skill myflow-review：不含 mf 生成块与空行 ≤{doc_budget(st)} 行）"
                if entry else "（未设置 doc.entry：只写卡片）")
@@ -1152,22 +1167,31 @@ def role_prompts(st: State, m: dict) -> str:
     reports = [st.dir / "notes" / f"{x}-report.md" for x in ([lane] if lane else [mid]) + merged]
     have = [str(p) for p in reports if p.is_file()]
     report = "、".join(have) if have else f"{reports[0]}（没有：直接读代码）"
+    if m.get("final"):  # 用户 12-18: the documents are written once, at the task's last milestone
+        docs = (f"本里程碑是任务的最后一个：更新入口文档 {entry_p}（只改受影响的节，写成现在的设计；本里程碑改了什么、为什么、"
+                "与计划的差异写在卡片里），核对基线与对照的来源、测试覆盖表（按基本功能 / 性能 / 其他三类写覆盖了什么，"
+                "其他类写明前两类为何覆盖不了，及未覆盖 / 跳过清单）。按现在的设计写入口文档与 kernels.md；写完由编排者做一次"
+                "听讲（mf teachback prep / check），没过补写一轮、不重测。")
+        can = f"能改 {dp}，以及 {tp}"
+    else:
+        docs = ("本里程碑不是最后一个：只写卡片和用例，不改入口文档与 kernels.md（它们在最后一个里程碑统一写；"
+                "prep 自动填的 mf 生成块照旧）。")
+        can = f"能改 {tp}"
     return "\n".join([
         f"收尾 {mid} 已就绪：集成 worktree {wt}（候选 {prep['candidate'][:10]}，运行时树 {prep['runtime_tree']}）。",
         "派 1 个独立的复核子 agent（不是实现者的会话），只做一次；下一个里程碑的实现者现在就可以开工（流水线：下一个 prep 时 mf 自动合并本次收尾）：",
         f"子 agent 模型：{cli.SUBAGENT_MODEL}",
         f"prompt：使用 skill myflow-review。任务 {tid} 里程碑 {mid}：对照改动（{diff}）、{wt} 里的代码与用例、"
-        f"实现者报告 {report}、`{mf} status {tid} {mid}` 的数据（计划卡、验收数字）"
-        + (f"、静态核对日志 {(prep.get('static') or {})['log']}（与参考相比变了哪些 kernel，写进卡片）" if prep.get("static") else "")
-        + f"，更新入口文档 {entry_p}"
-        "（只改受影响的节，写成现在的设计；本里程碑改了什么、为什么、与计划的差异写在卡片里），核对基线与对照的来源、"
-        "测试覆盖表（按基本功能 / 性能 / 其他三类写覆盖了什么，其他类写明前两类为何覆盖不了，及未覆盖 / 跳过清单），"
-        f"按测试原则补上本里程碑新增或改动的逻辑缺的用例，把卡片 {d / 'card.md'} 的 «…» 换成实际内容；能改 {dp}，以及 {tp}。"
+        f"实现者报告 {report}、`{mf} status {tid} {mid}` 的数据（计划卡、验收数字）。读 prep 的三份结果并写进卡片 {card}："
+        f"{prep_results(st, prep)}。{docs}"
+        f"按测试原则补上本里程碑新增或改动的逻辑缺的用例，把卡片 {card} 的 «…» 换成实际内容；{can}。"
         "发现与代码不符直接改，不打回。只跑你新增 / 改动的用例文件（完整功能用例由 mf 收尾时在最终提交上跑），然后运行："
-        f"{mf} ms review {tid} {mid} --session <你的会话名> --card {d / 'card.md'} -m \"<一句话>\"（改动或删除了已有用例时加 --tests-why）；"
+        f"{mf} ms review {tid} {mid} --session <你的会话名> --card {card} -m \"<一句话>\"（改动或删除了已有用例时加 --tests-why）；"
         "输出里若有「需要用户确认【…】」，原样放在给编排者的结果最前面",
         f"最后：{mf} ms close {tid} {mid} --next <已计划的下一个里程碑 id，或 done|report|stop|await-user>",
-        "编排者：子 agent 带回「需要用户确认」时当回合问用户，并 mf brief <任务> --gate <key>；复核完成后 mf brief 向用户汇报",
+        "编排者：子 agent 带回「需要用户确认」时当回合问用户，并 mf brief <任务> --gate <key>；复核完成后 mf brief 向用户汇报"
+        + (f"；这是最后一个里程碑：复核写完文档后做一次听讲（{mf} teachback prep {tid} → 三个读者 → {mf} teachback check {tid}），"
+           "没过补写一轮、不重测" if m.get("final") else ""),
     ])
 
 

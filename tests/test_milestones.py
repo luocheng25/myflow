@@ -438,12 +438,41 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(static["rc"], 0)
         self.assertIn("changed: k1", Path(static["log"]).read_text())
         self.assertIn("-_ms-prep-", static["log"])
-        self.assertIn(f"静态核对日志 {static['log']}", out)
+        self.assertIn(f"静态核对（日志 {static['log']}：与参考相比变了哪些 kernel）", out)  # in the review's prompt
         self.assertFalse((tdir / "wt" / "_ms" / "isa.txt").exists())  # what the tool wrote is not committed
         self.ok("ms", "drop", "t1", "M1", "again")
         self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
         self.assertIn("同一运行时树已在 M1 的 prep 跑过", self.ok("ms", "prep", "t1", "M2", "--lane", "L1"))
         self.assertEqual(self.st().milestones["M2"]["prep"]["static"]["log"], static["log"])
+
+    def test_review_writes_the_documents_only_at_the_last_milestone(self):
+        """用户 12-18: the documents are written once, at the milestone planned with --final (then one teach-back, one
+        rewrite if it fails, no re-test); before that the review writes the card and tests only. Either way it reads
+        prep's three results (functional with the golden summary, performance, static check) onto the card."""
+        tdir = self.ready()
+        self.configure()
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        st = self.st()
+        v = st.verifies[-1]
+        self.assertIn(f"读 prep 的三份结果并写进卡片 {tdir / 'milestones' / 'M1' / 'card.md'}：功能（日志 "
+                      f"{v['correctness']['log']}）、性能（vs frozen base", out)
+        self.assertIn("、静态核对（未设置 commands.static_check）。", out)
+        self.assertIn("本里程碑不是最后一个：只写卡片和用例，不改入口文档与 kernels.md（它们在最后一个里程碑统一写；"
+                      "prep 自动填的 mf 生成块照旧）", out)
+        self.assertNotIn("更新入口文档", out)
+        self.assertNotIn("teachback", out)
+        self.ok("ms", "drop", "t1", "M1", "planned as the last one")
+        self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1",
+                "--final")
+        out = self.ok("ms", "prep", "t1", "M2", "--lane", "L1")
+        self.assertIn("本里程碑是任务的最后一个：更新入口文档", out)
+        self.assertIn("按现在的设计写入口文档与 kernels.md；写完由编排者做一次听讲（mf teachback prep / check），没过补写一轮、"
+                      "不重测", out)
+        self.assertIn("、静态核对（未设置 commands.static_check）。", out)
+        self.assertIn("teachback check t1", out)  # the orchestrator's line
 
     def test_bench_part_follows_what_the_script_entry_runs(self):
         src = ("import json\nimport os\n\nA = 1\nB = 2\n\n\ndef f():\n    return A\n\n\ndef test_x():\n    assert f() == 1\n"

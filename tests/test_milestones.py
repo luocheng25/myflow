@@ -11,6 +11,7 @@ import subprocess
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace as NS
 
 from test_myflow import ROOT, Base, mf
 
@@ -476,10 +477,12 @@ class MilestoneTest(MilestoneBase):
                 "--final")
         out = self.ok("ms", "prep", "t1", "M2", "--lane", "L1")
         self.assertIn("本里程碑是任务的最后一个：更新入口文档", out)
-        self.assertIn("按现在的设计写入口文档与 kernels.md；写完由编排者做一次听讲（mf teachback prep / check），没过补写一轮、"
-                      "不重测", out)
+        self.assertIn("按现在的设计写入口文档与 kernels.md；复核记录之后、ms close 之前由编排者做一次听讲（mf teachback prep / "
+                      "check）；没过按修订单补写一轮、重新 ms review，不重测。", out)
         self.assertIn("、静态核对（未设置 commands.static_check）。", out)
-        self.assertIn("teachback check t1", out)  # the orchestrator's line
+        self.assertIn("最后（听讲之后）：", out)
+        self.assertIn("这是最后一个里程碑：复核记录之后、ms close 之前做一次听讲", out)  # the orchestrator's line
+        self.assertIn("teachback check t1）；没过按修订单补写一轮、重新 ms review，不重测", out)
 
     def test_bench_part_follows_what_the_script_entry_runs(self):
         src = ("import json\nimport os\n\nA = 1\nB = 2\n\n\ndef f():\n    return A\n\n\ndef test_x():\n    assert f() == 1\n"
@@ -1333,6 +1336,11 @@ class GoldenTest(MilestoneBase):
         (d / "b.jsonl").write_text('{"key": "j"}\n')
         with self.assertRaisesRegex(Exception, "不是约定的格式"):
             golden.merge([("correctness", d)])
+        mg, fg = {"of": "M1"}, {"of": "base"}  # the current golden: the later record, by seq, else by time
+        self.assertEqual(golden.current(NS(last_ms={"close": {"golden": mg, "t": 2.0}}, freeze={"golden": fg, "t": 1.0})),
+                         mg)
+        self.assertEqual(golden.current(NS(last_ms={"close": {"golden": mg, "t": 2.0, "seq": 5}},
+                                           freeze={"golden": fg, "t": 1.0, "seq": 9})), fg)
 
     def test_golden_numbers_from_freeze_to_close(self):
         (self.repo / "gold.py").write_text(GOLD_PY)
@@ -1402,15 +1410,24 @@ class GoldenTest(MilestoneBase):
         self.ok("report", "t1")
         self.assertIn("- M1：逐位不变 0 行；数值有变化 1 行（small/card0）；可疑已认可 1 行（近似算法，用户认可）；新增 2 行",
                       (tdir / "REPORT.md").read_text())
-        side = self.tmp / "side"  # re-frozen on a commit whose tests feed other inputs: the golden stays M1's, said so
+        # re-frozen after M1 on a commit whose tests feed other inputs and report a larger error: the freeze's golden is
+        # the most recent record, so a lane from the frozen commit is compared with it (against M1's: small 0.001 → 0.004)
+        side = self.tmp / "side"
         git("worktree", "add", "-q", "--detach", str(side), st.milestones["M1"]["close"]["commit"], cwd=self.repo)
-        (side / "gold.py").write_text(GOLD_PY.replace("[1, 2, 3]", "[4, 5, 6]"))
+        (side / "gold.py").write_text(GOLD_PY.replace("[1, 2, 3]", "[4, 5, 6]").replace("0.001", "0.004"))
         git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qam", "other test inputs", cwd=side)
         out = self.ok("freeze", "t1", "--base", git("rev-parse", "HEAD", cwd=side))
-        self.assertIn("冻结基线上的用例输出与当前金标（M1）有 2 行不同", out)
-        self.assertEqual(golden.current(self.st())["of"], "M1")
-        (tdir / "golden" / "M1.jsonl").write_text("{}\n")
-        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "edited golden")
+        self.assertIn("冻结基线上的用例输出与 M1 的金标有 2 行不同（large/card0、small/card0）：之后以冻结基线的金标为准", out)
+        self.assertNotIn("--golden-why", out)
+        self.assertEqual(golden.current(self.st())["of"], "base")
+        self.ok("lane", "new", "t1", "L2", "--direction", "after the re-freeze")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "unchanged code")
+        a = self.st().attempts[-1]
+        self.assertEqual((a["status"], a["golden"]["against"], a["golden"]["same"], a["golden"]["n_changed"],
+                          a["golden"]["n_suspicious"]), ("pass", "base", 2, 0, 0))
+        self.assertIn(f"MF_GOLDEN_IN={tdir / 'golden' / 'base.jsonl'}", Path(a["correctness"]["log"]).read_text())
+        (tdir / "golden" / "base.jsonl").write_text("{}\n")
+        rc, out = mf("try", "t1", "--lane", "L2", "--idea", "edited golden")
         self.assertEqual(rc, 2, out)
         self.assertIn("与记录的 sha 不符", out)
 

@@ -485,21 +485,20 @@ def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "
 
 
 def _refreeze_golden_note(st: State) -> None:
-    """用户 12-18: the current golden stays the latest closed milestone's after a re-freeze; say so when the freeze's
-    rows differ from it (e.g. the new commit changed test inputs), so changed rows in later attempts are expected."""
-    cur = golden.current(st)
-    if not cur or cur.get("of") == "base":
+    """用户 12-18: after a re-freeze the freeze's golden is the current one (the most recently recorded); for
+    information, how its rows differ from the latest milestone's golden."""
+    mg, fg = ((st.last_ms or {}).get("close") or {}).get("golden"), (st.freeze or {}).get("golden")
+    if not (mg and fg):
         return
     try:
-        c = golden.compare(golden.load(st.freeze["golden"]), golden.load(cur), golden.growth(st.task), {"correctness"})
+        c = golden.compare(golden.load(fg), golden.load(mg), golden.growth(st.task), {"correctness"})
     except MfError as e:
         print(f"[mf] ⚠ {e}", file=sys.stderr)
         return
-    moved = c["changed"] + c["suspicious"]
+    moved = sorted(c["changed"] + c["suspicious"])
     if moved:
-        print(f"[mf] ⚠ 冻结基线上的用例输出与当前金标（{cur['of']}）有 {len(moved)} 行不同（{'、'.join(sorted(moved)[:3])}"
-              f"{' …' if len(moved) > 3 else ''}）：当前金标仍是 {cur['of']} 的，之后的尝试会把这些行算作有变化，误差变大时要用 "
-              "--golden-why 说明；下一个里程碑收尾后金标随之更新", file=sys.stderr)
+        print(f"[mf] 冻结基线上的用例输出与 {st.last_ms['id']} 的金标有 {len(moved)} 行不同（{'、'.join(moved[:3])}"
+              f"{' …' if len(moved) > 3 else ''}）：之后以冻结基线的金标为准")
 
 
 IDLE_POLL_S = 30  # 用户 12-18: how often mf freeze re-reads a busy machine

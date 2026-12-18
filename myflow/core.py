@@ -623,7 +623,7 @@ class State:
             if d.get("tree"):
                 m["checkpoint"] = d["tree"]  # latest recorded state of the integration worktree
         elif k == "ms.close":
-            m.update(status="done", close=dict(d, t=ev["t"]))
+            m.update(status="done", close=dict(d, t=ev["t"], seq=ev["seq"]))
         elif k == "ms.drop":
             m.update(status="dropped", drop={"reason": ev.get("title", ""), "t": ev["t"]})
 

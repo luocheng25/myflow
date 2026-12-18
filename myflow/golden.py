@@ -6,8 +6,9 @@ Test side, with tests.golden on: mf gives commands.correctness and commands.veri
 directory, and (except at the freeze) MF_GOLDEN_IN = the current golden JSONL. The tests write JSONL files anywhere
 under MF_GOLDEN_OUT (one per process), one line per row:
   {"key": "<stable row id, card included>", "hash": "<hex hash of the output bytes>", "err": {"<metric>": <float>, ...}}
-and compare nothing themselves. The current golden is the one recorded by the latest closed milestone (mf ms close
-promotes what its prep measured), else the freeze's.
+and compare nothing themselves. The current golden is the most recently recorded one: the latest closed milestone's
+(mf ms close promotes what its prep measured) or the freeze's, whichever was recorded later. A re-freeze after the last
+milestone therefore wins: lanes start from the frozen commit, so its output is the previous version.
 """
 
 from __future__ import annotations
@@ -32,12 +33,15 @@ def growth(task: dict) -> float:
 
 
 def current(st):
-    """The golden record ({path, sha, rows, of}) new results are compared with, or None."""
-    if st.last_ms:
-        g = (st.last_ms.get("close") or {}).get("golden")
-        if g:
-            return g
-    return (st.freeze or {}).get("golden")
+    """The golden record ({path, sha, rows, of}) new results are compared with, or None: 用户 12-18, the most recently
+    recorded of the latest closed milestone's and the freeze's (by event seq; records without one by time)."""
+    close, fz = (st.last_ms or {}).get("close") or {}, st.freeze or {}
+    mg, fg = close.get("golden"), fz.get("golden")
+    if not (mg and fg):
+        return mg or fg
+    if close.get("seq") is not None and fz.get("seq") is not None:
+        return fg if fz["seq"] > close["seq"] else mg
+    return fg if (fz.get("t") or 0) > (close.get("t") or 0) else mg
 
 
 def env(st, out_dir: Path, with_in: bool = True) -> dict:

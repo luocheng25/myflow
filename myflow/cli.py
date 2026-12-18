@@ -748,6 +748,8 @@ def cmd_try(a):
     kind = "nobench" if a.no_bench else ("quick" if a.quick else "full")
     if kind == "quick" and not t["commands"].get("bench_quick"):
         raise MfError("commands.bench_quick is not defined")
+    if getattr(a, "extra", False) and not t["commands"].get("verify_extra"):
+        raise MfError("commands.verify_extra is not defined: --extra runs the other coverage tests after correctness")
     with _lane_lock(st, a.lane):
         return _try_locked(a, st, ln, kind)
 
@@ -776,7 +778,7 @@ def _try_locked(a, st: State, ln: dict, kind: str):
     else:
         ctx = _ctx(st, a.lane, wt, run_dir)
         append_event(tdir, "run.start", f"try {a.lane}: {a.idea[:80]}", lane=a.lane, by="mf", run=run_dir.name,
-                     timeout=timeout * 2)
+                     timeout=timeout * (3 if getattr(a, "extra", False) else 2))
         try:
             c = _correctness(st, ctx, wt, run_dir / "correctness", timeout)
             data["correctness"] = _slim(c)
@@ -784,7 +786,14 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                 status = "timeout"
             elif c["rc"] != 0:
                 status = "fail_correctness"
-            elif kind != "nobench":
+            elif getattr(a, "extra", False):  # 用户 12-18: the other coverage tests too, before the lane is handed in
+                x = _correctness(st, ctx, wt, run_dir / "verify_extra", timeout, key="verify_extra")
+                data["verify_extra"] = _slim(x)
+                if x["timeout"] or x["rc"] != 0:
+                    status = "timeout" if x["timeout"] else "fail_correctness"
+                    data["problems"] = [f"其他用例（commands.verify_extra）{'超时' if x['timeout'] else '未通过'}：rc={x['rc']}，"
+                                        f"{x['log']}"]
+            if status == PASS and kind != "nobench":
                 key = "bench_quick" if kind == "quick" else "bench"
                 with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "bench"), gpu_cfg=t["gpu"],
                            wait_s=t["gpu"].get("wait_s", 3600)) as L:
@@ -822,7 +831,7 @@ def _try_locked(a, st: State, ln: dict, kind: str):
         tag = "（新的自测最佳）" if best and best.get("n") == n else ""
         head += f"  自测 {render.fx(data['speedup'])}{tag}（对冻结基线、未配对；正式数字在 mf ms prep 时同卡复核）"
     print(head)
-    for key in ("correctness", "bench"):
+    for key in ("correctness", "verify_extra", "bench"):
         r = data.get(key)
         if r:
             g = r.get("gate_before")
@@ -1794,6 +1803,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--note")
     s.add_argument("--quick", action="store_true", help="use commands.bench_quick (not counted toward best)")
     s.add_argument("--no-bench", action="store_true", help="correctness only")
+    s.add_argument("--extra", action="store_true", help="also run commands.verify_extra (the other coverage tests) after "
+                                                       "correctness, e.g. once before handing the lane in")
     s.add_argument("--force", action="store_true", help="override budget guard (logged and shown to the user)")
     s.add_argument("--timeout", type=int)
 

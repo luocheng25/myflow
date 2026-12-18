@@ -871,7 +871,7 @@ def text_attempt(st: State, n: int) -> str:
          f"  想法: {a.get('idea', '')}" + (f"   假设: {a['hyp']}" if a.get("hyp") else ""),
          f"  提交: {a.get('commit', '')}  改动: +{(a.get('diff') or {}).get('ins', 0)}/-{(a.get('diff') or {}).get('del', 0)} "
          f"{(a.get('diff') or {}).get('files', 0)} files {', '.join((a.get('diff') or {}).get('names', [])[:6])}"]
-    for key in ("correctness", "bench"):
+    for key in ("correctness", "verify_extra", "bench"):
         r = a.get(key)
         if r:
             g = r.get("gate_before")

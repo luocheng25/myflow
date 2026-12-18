@@ -176,6 +176,32 @@ class FlowTest(Base):
         self.ok("ms", "plan", "t1", "M9", "--title", "docs", "--type", "maint", "--hours", "1", "--why", "asked for")
         self.assertEqual((self.st().phase, self.st().round, self.st().done()), ("plan", 2, False))
 
+    def test_try_extra_runs_the_other_tests_too(self):
+        """用户 12-18: `mf try --extra` also runs commands.verify_extra (the other coverage tests) after the basic ones,
+        e.g. once before a lane is handed in, so prep does not find it first; a failure is fail_correctness naming the
+        other tests. It works with --no-bench."""
+        tdir = self.ready()
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x", "--extra")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("commands.verify_extra is not defined", out)
+        self.ok("set", "t1", "commands.verify_extra=python3 -c "
+                             "\"import kernel, sys; sys.exit(getattr(kernel, 'EXTRA_FAIL', 0))\"")
+        self.ok("freeze", "t1")
+        p = tdir / "wt" / "L1" / "kernel.py"
+        p.write_text(p.read_text() + "EXTRA_FAIL = 1\n")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "without the other tests")
+        self.assertEqual(self.st().attempts[-1]["status"], "pass")
+        self.assertNotIn("verify_extra", self.st().attempts[-1])
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "with them", "--extra", "--no-bench")
+        a = self.st().attempts[-1]
+        self.assertEqual((a["status"], a["verify_extra"]["rc"], "bench" in a), ("fail_correctness", 1, False))
+        self.assertIn("其他用例（commands.verify_extra）未通过：rc=1", out)
+        p.write_text(p.read_text().replace("EXTRA_FAIL = 1\n", ""))
+        self.ok("try", "t1", "--lane", "L1", "--idea", "fixed", "--extra", "--no-bench")
+        a = self.st().attempts[-1]
+        self.assertEqual((a["status"], a["verify_extra"]["rc"]), ("pass", 0))
+        self.assertIn("verify_extra: rc=0", self.ok("status", "t1", f"A{a['n']}"))
+
     def test_stale_pycache_is_not_measured(self):
         tdir = self.ready()
         self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")

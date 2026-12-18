@@ -22,9 +22,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from myflow import __version__, guard, kb, render
-from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, REFREEZE_KEYS, LOOP_PHASES, MfError, MfRefused, State,
+from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, MfError, MfRefused, State,
                          append_event, atomic_write, audit_chain, contract_hash, file_hash, gate_key, get_key,
-                         goalposts, home, lang_rule, register, registry, save_task, set_key, task_dir_of,
+                         goalposts, home, lang_rule, refreezes, register, registry, save_task, set_key, task_dir_of,
                          CONFIG_KEYS, config_path, load_config, setting, tasks_root)
 from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_worktree, git, is_ancestor, is_repo, merge,
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
@@ -204,8 +204,7 @@ def _set(tdir: Path, pairs: list, why: str, by: str) -> list:
         if old == value:
             continue
         set_key(task, key, value)
-        refreeze = bool(st.freeze) and any(key == k or key.startswith(k + ".") or k.startswith(key + ".")
-                                           for k in REFREEZE_KEYS)
+        refreeze = bool(st.freeze) and refreezes(key)
         append_event(tdir, "contract.change", why, by=by, key=key, old=old, new=value, refreeze=refreeze)
         changed.append((key, old, value, refreeze))
     save_task(tdir, task)

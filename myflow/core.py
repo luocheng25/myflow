@@ -55,7 +55,10 @@ DEFAULTS = {
         "min_improve": 0.02,
         "weights": {},
     },
-    "commands": {"setup": "", "correctness": "", "bench": "", "bench_quick": "", "verify_extra": "", "gate": ""},
+    # static_check (用户 12-18): optional, no GPU (e.g. ISA replay + issue-trace dry run listing the kernels that changed
+    # against a reference); mf ms prep runs it on the candidate for the review. Not part of the contract (CONTRACT_EXEMPT)
+    "commands": {"setup": "", "correctness": "", "bench": "", "bench_quick": "", "verify_extra": "", "gate": "",
+                 "static_check": ""},
     "parse": {"mode": "mf"},
     "env": {},
     "scope": {"allow": [], "protect": []},
@@ -123,6 +126,9 @@ def cjk_share(text: str) -> float:
 # Changing any of these after `mf freeze` invalidates the baseline (they define what is measured).
 REFREEZE_KEYS = ["repo", "base", "commands", "parse", "env", "scope.protect",
                  "metric.direction", "metric.aggregate", "metric.weights"]
+# ... except these: they measure nothing, so changing them after mf freeze needs no re-freeze (用户 12-18); a task
+# without them hashes exactly as before they existed
+CONTRACT_EXEMPT = ("commands.static_check",)
 # Changing these is legal but always surfaced, because it moves the goalposts.
 GOALPOST_KEYS = ["goal", "metric.target", "metric.min_improve", "budget", "scope.allow", "gates"]
 
@@ -281,7 +287,18 @@ def sha16(data) -> str:
 
 
 def contract_hash(task: dict) -> str:
-    return sha16(json.dumps({k: get_key(task, k) for k in REFREEZE_KEYS}, sort_keys=True, ensure_ascii=False))
+    view = {}
+    for k in REFREEZE_KEYS:
+        v, drop = get_key(task, k), [e[len(k) + 1:] for e in CONTRACT_EXEMPT if e.startswith(k + ".")]
+        view[k] = {x: y for x, y in v.items() if x not in drop} if drop and isinstance(v, dict) else v
+    return sha16(json.dumps(view, sort_keys=True, ensure_ascii=False))
+
+
+def refreezes(key: str) -> bool:
+    """Does changing task.json `key` change the measurement contract (a frozen baseline then needs a re-freeze)?"""
+    if any(key == e or key.startswith(e + ".") for e in CONTRACT_EXEMPT):
+        return False
+    return any(key == k or key.startswith(k + ".") or k.startswith(key + ".") for k in REFREEZE_KEYS)
 
 
 def flatten(prefix: str, value) -> dict:

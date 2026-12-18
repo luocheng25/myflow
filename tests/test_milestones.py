@@ -4,16 +4,18 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import copy
 import io
 import os
 import subprocess
 import time
 import unittest
+from pathlib import Path
 
 from test_myflow import ROOT, Base, mf
 
 from myflow import cli, guard, ms, render
-from myflow.core import State, append_event, task_dir_of
+from myflow.core import DEFAULTS, State, append_event, contract_hash, task_dir_of
 
 
 def git(*args, cwd=None) -> str:
@@ -410,6 +412,38 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(git("rev-parse", f"{c2}^", cwd=self.repo), c1)
         self.assertIn("finer sweep", git("show", f"{c2}:bench.py", cwd=self.repo))
         self.assertIn("对 M1（同冻结基线）", render.roadmap_text(self.st()))
+
+    def test_static_check_runs_at_prep_without_a_gpu_and_is_no_contract(self):
+        """用户 12-18: commands.static_check runs on the candidate in the integration worktree at prep without a GPU (the
+        gpu.env variable emptied); its log goes to the review; rc != 0 means the tool failed; reused for the same runtime
+        tree. It measures nothing: setting it after the freeze needs no re-freeze, and a task without it hashes exactly
+        as before the key existed (frozen tasks must not turn crit)."""
+        self.assertEqual(contract_hash(copy.deepcopy(DEFAULTS)), "aa8f8b23088e5766")  # the hash before the key existed
+        tdir = self.ready()
+        self.configure()
+        os.environ["HIP_VISIBLE_DEVICES"] = "3"
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.assertNotIn("重新 mf freeze", self.ok("set", "t1", "commands.static_check=exit 3"))
+        st = self.st()
+        self.assertTrue(st.contract_ok)
+        self.assertFalse(st.changes[-1]["refreeze"])
+        rc, out = mf("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("静态核对出错（commands.static_check rc=3：工具本身出了错", out)
+        self.ok("set", "t1", 'commands.static_check=test -z "$HIP_VISIBLE_DEVICES" && echo changed: k1 && touch isa.txt')
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        static = self.st().milestones["M1"]["prep"]["static"]
+        self.assertEqual(static["rc"], 0)
+        self.assertIn("changed: k1", Path(static["log"]).read_text())
+        self.assertIn("-_ms-prep-", static["log"])
+        self.assertIn(f"静态核对日志 {static['log']}", out)
+        self.assertFalse((tdir / "wt" / "_ms" / "isa.txt").exists())  # what the tool wrote is not committed
+        self.ok("ms", "drop", "t1", "M1", "again")
+        self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.assertIn("同一运行时树已在 M1 的 prep 跑过", self.ok("ms", "prep", "t1", "M2", "--lane", "L1"))
+        self.assertEqual(self.st().milestones["M2"]["prep"]["static"]["log"], static["log"])
 
     def test_bench_part_follows_what_the_script_entry_runs(self):
         src = ("import json\nimport os\n\nA = 1\nB = 2\n\n\ndef f():\n    return A\n\n\ndef test_x():\n    assert f() == 1\n"

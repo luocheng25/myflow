@@ -906,6 +906,37 @@ def _tests_attested(m: dict, key) -> dict:
     return max(recs, key=lambda r: r["t"]) if key and recs else {}
 
 
+def _static_check(st: State, wt: Path, candidate: str, rt: str):
+    """用户 12-18: commands.static_check on the candidate in the integration worktree, without a GPU (no lease, the gpu.env
+    variable emptied), e.g. ISA replay + issue-trace dry run listing the kernels that changed against a reference; the
+    review reads the log. {rc, log, dur} or None when not set; reused for the same runtime tree, command and env."""
+    t = st.task
+    cmd = (t["commands"].get("static_check") or "").strip()
+    if not cmd:
+        return None
+    key = sha16(f"{rt}|{cmd}|{json.dumps(t.get('env') or {}, sort_keys=True)}")
+    for m in st.milestones.values():
+        old = (m.get("prep") or {}).get("static") or {}
+        if old.get("key") == key and old.get("rc") == 0 and Path(str(old.get("log"))).is_file():
+            print(f"[mf] 静态核对：同一运行时树已在 {m['id']} 的 prep 跑过，复用 {old['log']}", flush=True)
+            return dict({k: old[k] for k in ("rc", "log", "dur", "key")}, reused=m["id"])
+    run_dir = cli._run_dir(st, "_ms", "prep")
+    ctx = cli._ctx(st, "_ms", wt, run_dir)
+    env = cli.build_env(t, ctx)
+    gpu_env = t["gpu"].get("env") or "HIP_VISIBLE_DEVICES"
+    env[gpu_env] = ""
+    if gpu_env != "CUDA_VISIBLE_DEVICES":
+        env.pop("CUDA_VISIBLE_DEVICES", None)  # HIP reads both
+    timeout = cli._timeout(st)
+    print(f"[mf] 静态核对（commands.static_check，不占卡）：候选 {candidate[:10]} …", flush=True)
+    append_event(st.dir, "run.start", f"ms static check on {candidate[:10]}", by="mf", run=run_dir.name, timeout=timeout)
+    try:
+        r = cli.run_cmd(cli.expand(cmd, ctx), wt, env, run_dir / "static" / "out.log", timeout)
+    finally:
+        append_event(st.dir, "run.end", "", by="mf", run=run_dir.name)
+    return {"rc": r["rc"], "log": r["log"], "dur": r["dur"], "key": key}
+
+
 # ---------------------------------------------------------------- texts
 
 
@@ -1099,7 +1130,9 @@ def role_prompts(st: State, m: dict) -> str:
         "派 1 个独立的复核子 agent（不是实现者的会话），只做一次；下一个里程碑的实现者现在就可以开工（流水线：下一个 prep 时 mf 自动合并本次收尾）：",
         f"子 agent 模型：{cli.SUBAGENT_MODEL}",
         f"prompt：使用 skill myflow-review。任务 {tid} 里程碑 {mid}：对照改动（{diff}）、{wt} 里的代码与用例、"
-        f"实现者报告 {report}、`{mf} status {tid} {mid}` 的数据（计划卡、验收数字），更新入口文档 {entry_p}"
+        f"实现者报告 {report}、`{mf} status {tid} {mid}` 的数据（计划卡、验收数字）"
+        + (f"、静态核对日志 {(prep.get('static') or {})['log']}（与参考相比变了哪些 kernel，写进卡片）" if prep.get("static") else "")
+        + f"，更新入口文档 {entry_p}"
         "（只改受影响的节，写成现在的设计；本里程碑改了什么、为什么、与计划的差异写在卡片里），核对基线与对照的来源、"
         "测试覆盖表（按基本功能 / 性能 / 其他三类写覆盖了什么，其他类写明前两类为何覆盖不了，及未覆盖 / 跳过清单），"
         f"按测试原则补上本里程碑新增或改动的逻辑缺的用例，把卡片 {d / 'card.md'} 的 «…» 换成实际内容；能改 {dp}，以及 {tp}。"
@@ -1426,10 +1459,16 @@ def cmd_prep(a):
         update_branch(repo, br, parent)
     elif cur != parent:
         raise MfError(f"integration branch {br} is at {cur[:10]}, expected {parent[:10]} (the last milestone); moved by hand?")
+    static = _static_check(st, wt, candidate, rt)
+    if static:
+        reset_detached(wt, candidate, "fd")  # whatever the tool wrote stays out of the milestone
+        if static["rc"] != 0:
+            raise MfRefused(f"静态核对出错（commands.static_check rc={static['rc']}：工具本身出了错，不是发现了变化；变化只写在"
+                            f"日志里给复核看）：修好命令或工具后再 prep。{static['log']}\n{cli.tail(static['log'])}")
     prep = {"id": a.id, "lane": lane, "attempt": attempt, "candidate": candidate, "parent": parent,
             "runtime_tree": rt, "pins": pins, "size": size, "size_why": a.size_why, "regress_why": a.regress_why,
             "verify_why": a.verify_why, "inc": inc, "cum": cum, "wt": str(wt), "bootstrap": bool(a.bootstrap),
-            "func": func, "freeze_seq": (st.freeze or {}).get("seq")}
+            "func": func, "freeze_seq": (st.freeze or {}).get("seq"), "static": static}
     entry = t["doc"].get("entry")
     if entry:
         p = wt / entry
@@ -1455,6 +1494,9 @@ def cmd_prep(a):
     print(f"{a.id} prep ok · 候选 {who} {candidate[:10]} · 父 {prev_label(st)} {parent[:10]} · 改动 {size['lines']} 行/{size['files']} 文件")
     if perf_line(st, prep):
         print(f"  {perf_line(st, prep)}")
+    if static:
+        print(f"  静态核对：rc=0，{static['dur']:g}s{'（复用 ' + static['reused'] + ' 的结果）' if static.get('reused') else ''}，"
+              f"日志 {static['log']}")
     print(role_prompts(st, m))
     if st.freeze:
         cli.auto_phase(st, "integrate", f"收尾 {a.id}")

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from test_myflow import ROOT, Base, mf
 
-from myflow import cli, guard, ms, render
+from myflow import cli, golden, guard, ms, render
 from myflow.core import DEFAULTS, State, append_event, contract_hash, task_dir_of
 
 
@@ -387,28 +387,35 @@ class MilestoneTest(MilestoneBase):
         self.ok("lane", "new", "t1", "L0", "--from", "M1", "--direction", "explicit start")
         st = self.st()
         self.assertEqual((st.lanes["L2"]["start"], st.lanes["L0"]["start"]), (x, c1))
+        self.edit(tdir, "L0", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L0", "--idea", "1.6 on M1")
+        out = self.ok("ms", "prep", "t1", "M2", "--lane", "L0")
+        self.assertIn("三方交替", out)  # it runs M1's bench, not X's: X cannot stand for M1 against it
+        self.ok("ms", "drop", "t1", "M2", "prep it from X")
+        self.ok("ms", "plan", "t1", "M3", "--title", "speed 1.6", "--type", "perf", "--expect", "1.2", "--goal", "G1")
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
-        out = self.ok("ms", "prep", "t1", "M2", "--lane", "L2")
+        cand = self.st().attempts[-1]["commit"]
+        out = self.ok("ms", "prep", "t1", "M3", "--lane", "L2")
         self.assertIn(f"冻结基线 {x[:10]} 与 M1 的运行时代码相同（只差用例 / bench / 文档）", out)
         self.assertNotIn("三方交替", out)
         st = self.st()
-        prep = st.milestones["M2"]["prep"]
-        self.assertEqual(len([v for v in st.verifies if v.get("freeze_seq") == st.freeze["seq"]]), 1)
+        prep = st.milestones["M3"]["prep"]
+        self.assertEqual(len([v for v in st.verifies if v.get("commit") == cand]), 1)
         self.assertEqual((prep["inc"]["v"], prep["inc"]["against_ms"], prep["inc"]["note"]),
                          (prep["cum"]["v"], "M1", "冻结基线与上一里程碑运行时代码相同"))
         self.assertAlmostEqual(prep["inc"]["speedup"], 1.6 / 1.3, delta=0.06)
         self.assertIn("the frozen base runs M1's code: incremental vs M1 = cumulative", ms.perf_line(st, prep))
         self.assertEqual(prep["parent"], c1)
         self.assertIn("bench.py", prep["size"]["names"])  # what M2 publishes on top of M1
-        d = tdir / "milestones" / "M2"
-        (d / "card.md").write_text("### M2\n**What**: 1.6\n")
-        rc, out = mf("ms", "review", "t1", "M2", "--session", "rv2", "--card", d / "card.md")
+        d = tdir / "milestones" / "M3"
+        (d / "card.md").write_text("### M3\n**What**: 1.6\n")
+        rc, out = mf("ms", "review", "t1", "M3", "--session", "rv3", "--card", d / "card.md")
         self.assertEqual(rc, 3, out)  # the bench change since M1 is explained like any change of an existing test
         self.assertIn("bench.py", out)
-        self.ok("ms", "review", "t1", "M2", "--session", "rv2", "--card", d / "card.md", "--tests-why", "用户要求细扫")
-        self.ok("ms", "close", "t1", "M2", "--next", "done")
-        c2 = self.st().milestones["M2"]["close"]["commit"]
+        self.ok("ms", "review", "t1", "M3", "--session", "rv3", "--card", d / "card.md", "--tests-why", "用户要求细扫")
+        self.ok("ms", "close", "t1", "M3", "--next", "done")
+        c2 = self.st().milestones["M3"]["close"]["commit"]
         self.assertEqual(git("rev-parse", f"{c2}^", cwd=self.repo), c1)
         self.assertIn("finer sweep", git("show", f"{c2}:bench.py", cwd=self.repo))
         self.assertIn("对 M1（同冻结基线）", render.roadmap_text(self.st()))
@@ -1302,7 +1309,6 @@ class GoldenTest(MilestoneBase):
     metrics per row, mf compares them with the current golden and stops a grown error until someone says why."""
 
     def test_compare_rules(self):
-        from myflow import golden
         old = {k: {"key": k, "hash": "h", "err": {"m": 0.1, "z": 0.0}, "src": src}
                for k, src in (("same", "correctness"), ("chg", "correctness"), ("bad", "correctness"),
                               ("zero", "correctness"), ("nan", "correctness"), ("gone", "correctness"),
@@ -1396,6 +1402,13 @@ class GoldenTest(MilestoneBase):
         self.ok("report", "t1")
         self.assertIn("- M1：逐位不变 0 行；数值有变化 1 行（small/card0）；可疑已认可 1 行（近似算法，用户认可）；新增 2 行",
                       (tdir / "REPORT.md").read_text())
+        side = self.tmp / "side"  # re-frozen on a commit whose tests feed other inputs: the golden stays M1's, said so
+        git("worktree", "add", "-q", "--detach", str(side), st.milestones["M1"]["close"]["commit"], cwd=self.repo)
+        (side / "gold.py").write_text(GOLD_PY.replace("[1, 2, 3]", "[4, 5, 6]"))
+        git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qam", "other test inputs", cwd=side)
+        out = self.ok("freeze", "t1", "--base", git("rev-parse", "HEAD", cwd=side))
+        self.assertIn("冻结基线上的用例输出与当前金标（M1）有 2 行不同", out)
+        self.assertEqual(golden.current(self.st())["of"], "M1")
         (tdir / "golden" / "M1.jsonl").write_text("{}\n")
         rc, out = mf("try", "t1", "--lane", "L1", "--idea", "edited golden")
         self.assertEqual(rc, 2, out)

@@ -484,6 +484,24 @@ def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "
     return res
 
 
+def _refreeze_golden_note(st: State) -> None:
+    """用户 12-18: the current golden stays the latest closed milestone's after a re-freeze; say so when the freeze's
+    rows differ from it (e.g. the new commit changed test inputs), so changed rows in later attempts are expected."""
+    cur = golden.current(st)
+    if not cur or cur.get("of") == "base":
+        return
+    try:
+        c = golden.compare(golden.load(st.freeze["golden"]), golden.load(cur), golden.growth(st.task), {"correctness"})
+    except MfError as e:
+        print(f"[mf] ⚠ {e}", file=sys.stderr)
+        return
+    moved = c["changed"] + c["suspicious"]
+    if moved:
+        print(f"[mf] ⚠ 冻结基线上的用例输出与当前金标（{cur['of']}）有 {len(moved)} 行不同（{'、'.join(sorted(moved)[:3])}"
+              f"{' …' if len(moved) > 3 else ''}）：当前金标仍是 {cur['of']} 的，之后的尝试会把这些行算作有变化，误差变大时要用 "
+              "--golden-why 说明；下一个里程碑收尾后金标随之更新", file=sys.stderr)
+
+
 IDLE_POLL_S = 30  # 用户 12-18: how often mf freeze re-reads a busy machine
 
 
@@ -599,6 +617,7 @@ def cmd_freeze(a):
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
     if gold:
         print(f"  金标：{gold['rows']} 行 → {gold['path']}")
+        _refreeze_golden_note(st)
         if not gold["rows"]:
             print("[mf] ⚠ tests.golden 开着，但正确性用例没往 MF_GOLDEN_OUT 写任何行：按约定每个用例行写一行 JSONL "
                   '{"key", "hash", "err"}', file=sys.stderr)

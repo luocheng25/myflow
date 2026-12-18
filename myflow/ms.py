@@ -1385,9 +1385,9 @@ def cmd_prep(a):
         # 用户 12-18: re-frozen on a commit after the previous milestone that changed only tests, bench or documents
         # runs the previous milestone's code: it is the previous-milestone arm (the frozen-base and previous arms are
         # then the same code, so one measurement against it gives both numbers); parent, size and the test-change check
-        # stay relative to the previous milestone
+        # stay relative to the previous milestone. Only for a candidate built on it: each arm runs its own bench
         fb = st.freeze["base"]
-        prev = fb if fb != parent and same_code(st, parent, fb) else parent
+        prev = fb if fb != parent and is_ancestor(repo, fb, candidate) and same_code(st, parent, fb) else parent
         # a maintenance / analysis lane that changed only docs and tests (same runtime tree as the previous milestone)
         # runs the previous milestone's code: no timing at all (the increment is 1 by construction; it would wait for
         # exclusive GPUs to measure nothing), but its tests run on the candidate as for a reused verify below

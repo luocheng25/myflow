@@ -17,7 +17,7 @@ import time
 import unicodedata
 from pathlib import Path
 
-from myflow import guard
+from myflow import golden, guard
 from myflow.core import (MS_TERMINAL, PASS, PHASE_ZH, PHASES, MfError, State, all_task_dirs, atomic_write, home,
                          verify_valid)
 from myflow.gitops import github_web, is_ancestor
@@ -878,7 +878,6 @@ def text_attempt(st: State, n: int) -> str:
             gtxt = f" gate before/after={_gate_txt(g)}/{_gate_txt(r.get('gate_after'))}" if g else ""
             L.append(f"  {key}: rc={r.get('rc')} {r.get('dur')}s {gpu_txt(r.get('gpu'), r.get('gpus'))}{gtxt} log={_rel(st, r.get('log'))}")
     if a.get("golden"):  # 用户 12-18
-        from myflow import golden
         L.append(f"  {golden.line(a['golden'])}")
         if a["golden"].get("n_missing"):
             L.append(f"    金标里有、这次没输出：{'、'.join(a['golden']['missing'][:10])}")

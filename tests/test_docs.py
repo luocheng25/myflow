@@ -9,7 +9,7 @@ from test_milestones import MilestoneBase
 from test_myflow import mf
 
 from myflow import docgen, guard, ms, teachback
-from myflow.core import PKG_ROOT
+from myflow.core import PKG_ROOT, append_event
 
 LEGEND = ("图例：`→` 必要先后；`|` 穿插；「等 X」= 用之前等 X 到达；`b` = WG barrier；`b（不等 LDS 写）` = 会合前不等 LDS 写；\n"
           "`[条件]` = 条件成立才做：写在行首管这一行余下的步骤，写在行中只管紧跟的一步。\n")
@@ -279,6 +279,38 @@ class TeachbackTest(MilestoneBase):
         sig = {s["code"]: s for s in guard.direction(self.st())}["quality"]
         self.assertEqual(sig["level"], "warn", sig)
         self.assertIn("kernels.md：展开层把取值推给折叠", sig["msg"])
+
+    def test_teachback_is_taken_once_and_a_failed_one_gets_one_rewrite(self):
+        """用户 12-18: one teach-back; after a failed one the documents get one rewrite and no re-test, and documents
+        changed after a pass are information only, at the report too."""
+        tdir, wt, _ = self.milestone1()
+        self.ok("set", "t1", 'doc.paths=["docs/*.md"]')
+        (wt / "docs" / "kernels.md").write_text(kernels_doc())
+        fixed = tdir / "q.md"
+        fixed.write_text("# 题\n## 第 1 级：只读入口文档\n- T1 几步？\n- T2 怎么选？\n## 第 2 级：展开层\n- K1 grid？\n"
+                         "## 第 3 级：全文\n- Q1 为什么？\n- Q2 门槛？\n- Q3 协议？\n- Q4 确定性？\n- Q5 移植？\n")
+        self.ok("teachback", "prep", "t1", "--questions", fixed)
+        d = tdir / "teachback"
+        self.answers(d, "tb1", {1: ("只读入口文档", 2, 2, 0, 0), 2: ("展开层", 1, 1, 0, 0), 3: ("全文", 5, 3, 2, 0)})
+        rc, out = mf("teachback", "check", "t1")
+        self.assertEqual(rc, 1, out)
+        self.assertIn("补写一轮（按规则不重测）", out)
+
+        def sig():
+            return {s["code"]: s for s in guard.direction(self.st())}["teachback"]
+
+        self.assertEqual((sig()["level"], sig()["msg"]), ("warn", "听讲 tb1：2/0/0 · 1/0/0 · 3/2/0 → 未通过：补写一轮，不重测"))
+        (wt / "docs" / "kernels.md").write_text(kernels_doc("\n".join(f"- 补写第 {i} 条" for i in range(40))))
+        self.assertEqual((sig()["level"], sig()["msg"]), ("ok", "tb1 未通过，之后已补写（kernels.md 改了 40 行）：按规则不重测"))
+        self.assertNotIn("ms_teachback", {a["code"] for a in guard.alerts(self.st())})
+        self.ok("teachback", "prep", "t1", "--tag", "tb2")
+        self.answers(d, "tb2", {1: ("只读入口文档", 2, 2, 0, 0), 2: ("展开层", 1, 1, 0, 0), 3: ("全文", 5, 4, 1, 0)})
+        self.ok("teachback", "check", "t1", "--tag", "tb2")
+        (wt / "docs" / "kernels.md").write_text(kernels_doc("\n".join(f"- 又改第 {i} 条" for i in range(40))))
+        append_event(tdir, "phase", "报告", by="mf", phase="report", round=1)
+        self.assertEqual(self.st().phase, "report")
+        self.assertEqual(sig()["level"], "info", sig())  # no longer a warning at the report
+        self.assertIn("tb2 通过后设计文档又改了（kernels.md 改了 40 行）", sig()["msg"])
 
 
 if __name__ == "__main__":

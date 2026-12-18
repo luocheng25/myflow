@@ -24,7 +24,7 @@ from myflow.gitops import git, match, rev_parse, uncommitted_files
 TEMPLATE = PKG_ROOT / "templates" / "TEACHBACK.md"
 LEVELS = {1: "只读入口文档", 2: "入口文档 + 设计文档展开层", 3: "入口文档 + 设计文档全文"}
 FULL_PASS = 0.8  # level 3: share of answerable questions
-DRIFT_LINES, DRIFT_SHARE = 30, 0.10  # a design document changed this much after a pass needs a new teach-back
+DRIFT_LINES, DRIFT_SHARE = 30, 0.10  # a design document changed this much after a teach-back counts as rewritten
 # the dispatch rules of templates/TEACHBACK.md, verbatim (a self-test keeps them in step with the template)
 RULES = ("只读指定的文档文件；不读代码、其他文档，不搜索仓库。",
          "文档没写的写“文档没写”，不用常识补、不猜实现细节。",
@@ -236,8 +236,8 @@ def check(a) -> int:
                   f"{'✓' if r['ok'] else '✗'}（要求{need}）")
     for p in problems + warn:
         print(f"  ⚠ {p}")
-    if not passed:
-        print("  没通过：把各级列出的缺口逐条对代码核实，交写文档的人补（只改文档走维护型里程碑），再 prep 一次重测")
+    if not passed:  # 用户 12-18: one rewrite, no re-test
+        print("  没通过：把各级列出的缺口逐条对代码核实，交写文档的人补写一轮（按规则不重测）")
     cli._after(tdir)
     return 0 if passed else 1
 
@@ -260,7 +260,8 @@ def drift(st: State, rec: dict) -> list:
 
 
 def signal(st: State, sig) -> None:
-    """The 听讲 direction signal (guard.direction): a failed or missing teach-back, or one the documents outgrew."""
+    """The 听讲 direction signal (guard.direction). 用户 12-18: the teach-back is taken once; a failed one gets one
+    rewrite of the documents and no re-test, and documents changed after a pass are only information."""
     if not st.task["doc"].get("entry"):
         return
     checks = _checks(st)
@@ -269,13 +270,14 @@ def signal(st: State, sig) -> None:
             sig("teachback", "听讲", "warn", f"还没做听讲测试：报告前按模板测三级（mf teachback prep {st.id}）")
         return
     last = checks[-1]
-    if not last.get("ok"):
-        sig("teachback", "听讲", "warn", f"{last['title']}：补文档后重测（mf teachback prep {st.id}）")
-        return
     grown = drift(st, last)
-    if grown:
-        sig("teachback", "听讲", "warn" if st.phase == "report" else "info",
-            f"{last['tag']} 通过后设计文档又改了（{'、'.join(grown)}）：新写、大改或删减后重测（mf teachback prep {st.id}）")
+    if not last.get("ok"):
+        if grown:
+            sig("teachback", "听讲", "ok", f"{last['tag']} 未通过，之后已补写（{'、'.join(grown)}）：按规则不重测")
+        else:
+            sig("teachback", "听讲", "warn", f"{last['title']}：补写一轮，不重测")
+    elif grown:
+        sig("teachback", "听讲", "info", f"{last['tag']} 通过后设计文档又改了（{'、'.join(grown)}）：听讲只测一次，不重测")
     else:
         sig("teachback", "听讲", "ok", f"{last['tag']} 通过（{_counts(last.get('results') or {})}）")
 

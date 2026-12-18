@@ -72,7 +72,9 @@ DEFAULTS = {
         "spin_min": 120,  # agent alive but no recorded progress and no file changes for longer -> "spinning"
         "timeout_s": 1800,
     },
-    "freeze": {"repeats": 3},
+    # idle_machine: mf freeze first waits (up to gpu.wait_s) until every GPU of the machine is idle, not only the
+    # pool: jobs of other containers are visible only in rocm-smi (用户 12-18)
+    "freeze": {"repeats": 3, "idle_machine": True},
     # pairs_maint: ABBA rounds of prep's verify for a maint milestone without --pairs (用户 12-18: a maintenance
     # milestone only has to show it is not slower)
     "verify": {"pairs": 4, "pairs_maint": 2, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03,

@@ -60,7 +60,9 @@
     "timeout_s": 1800
   },
   "freeze": {
-    "repeats": 3
+    "_doc": "idle_machine: before measuring the baseline, mf freeze waits (re-reading every 30 s, up to gpu.wait_s) until every GPU of the machine is below gpu.max_use / gpu.max_vram, not only the pool: jobs of other containers are visible only in rocm-smi (用户 12-18). Without telemetry it warns and goes on.",
+    "repeats": 3,
+    "idle_machine": true
   },
   "verify": {
     "_doc": "pairs: ABBA rounds of the verify mf ms prep runs; pairs_maint: the same for a maint milestone (用户 12-18: it only has to show it is not slower). --pairs overrides both.",

@@ -184,6 +184,38 @@ class FlowTest(Base):
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.6")
         self.assertAlmostEqual(self.st().attempt(2)["speedup"], 1.6, delta=0.05)
 
+    def test_freeze_waits_until_the_whole_machine_is_idle(self):
+        """用户 12-18: the baseline is measured on an idle machine: every GPU rocm-smi shows, not only the pool (jobs of
+        other containers are visible only there); busy GPUs are listed and re-read up to gpu.wait_s, then refused;
+        without telemetry mf warns and goes on."""
+        from unittest import mock
+        self.ready()
+        self.assertIn("无法确认整机空闲", self.ok("freeze", "t1"))  # the tests' rocm-smi stub shows no GPU
+        freezes = len([e for e in self.st().events if e["kind"] == "freeze"])
+        card = {"GPU use (%)": "0", "GPU Memory Allocated (VRAM%)": "1"}
+        (self.tmp / "idle.json").write_text(json.dumps({"card0": card, "card5": card}))
+        (self.tmp / "busy.json").write_text(json.dumps({"card0": card, "card5": {"GPU use (%)": "97",
+                                                                                 "GPU Memory Allocated (VRAM%)": "60"}}))
+        calls = self.tmp / "smi-calls"
+        (self.tmp / "smi.sh").write_text(f'n=$(cat {calls} 2>/dev/null || echo 0); echo $((n + 1)) > {calls}\n'
+                                         f'if [ "$n" -lt 2 ]; then cat {self.tmp}/busy.json; else cat {self.tmp}/idle.json; fi\n')
+        os.environ["MYFLOW_SMI_CMD"] = f"bash {self.tmp / 'smi.sh'}"
+        self.ok("set", "t1", "gpu.wait_s=0")
+        rc, out = mf("freeze", "t1")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("冻结前要整机空闲，但 GPU5（use 97%，vram 60%）一直忙", out)
+        self.assertNotIn("GPU0", out)
+        self.assertEqual(len([e for e in self.st().events if e["kind"] == "freeze"]), freezes)
+        self.ok("set", "t1", "gpu.wait_s=30")
+        with mock.patch.object(cli, "IDLE_POLL_S", 0.05):
+            out = self.ok("freeze", "t1")  # busy at the first look, idle at the next
+        self.assertIn("现在忙：GPU5（use 97%，vram 60%）", out)
+        self.assertIn("整机已空闲", out)
+        self.assertEqual(calls.read_text().strip(), "3")
+        self.ok("set", "t1", "freeze.idle_machine=false")
+        self.ok("freeze", "t1")
+        self.assertEqual(calls.read_text().strip(), "3")  # not looked at
+
 
 class AntiCheatTest(Base):
     def test_oracle_and_scope_violations(self):

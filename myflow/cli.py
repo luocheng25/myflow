@@ -477,6 +477,39 @@ def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "
     return res
 
 
+IDLE_POLL_S = 30  # 用户 12-18: how often mf freeze re-reads a busy machine
+
+
+def _wait_machine_idle(st: State) -> None:
+    """用户 12-18: the baseline every later number is compared with is measured on an idle machine, every GPU and not
+    only the pool (jobs of other containers are visible only in rocm-smi): busy GPUs are listed and re-read every
+    IDLE_POLL_S seconds for up to gpu.wait_s, then the freeze is refused; without telemetry mf warns and goes on."""
+    cfg = st.task["gpu"]
+    mu, mv, wait_s = cfg.get("max_use", 5), cfg.get("max_vram", 20), float(cfg.get("wait_s", 3600))
+    end, told = time.time() + wait_s, False
+    while True:
+        known = {g: s for g, s in (smi_snapshot() or {}).items() if s.get("use") is not None}
+        if not known:
+            print("[mf] ⚠ 拿不到 GPU 遥测（rocm-smi）：无法确认整机空闲，照常冻结", file=sys.stderr)
+            return
+        busy = [(g, s) for g, s in sorted(known.items()) if s["use"] > mu or (s.get("vram") or 0) > mv]
+        if not busy:
+            if told:
+                print("[mf] 整机已空闲，开始冻结", flush=True)
+            return
+        txt = "、".join(f"GPU{g}（use {s['use']:g}%，vram {s.get('vram') or 0:g}%）" for g, s in busy)
+        left = end - time.time()
+        if left <= 0:
+            raise MfRefused(f"冻结前要整机空闲，但 {txt}一直忙（门槛 use ≤{mu}%、vram ≤{mv}%；别的容器的作业只能这样看到），"
+                            f"已等 {wait_s:g}s（gpu.wait_s）：等它们结束后再 {MF} freeze {st.id}；"
+                            f"确实不需要整机空闲时 {MF} set {st.id} freeze.idle_machine=false")
+        if not told:
+            print(f"[mf] 冻结前要整机空闲，现在忙：{txt}（别的容器的作业只能这样看到）；每 {IDLE_POLL_S:g}s 重查，"
+                  f"最多等 {wait_s:g}s（gpu.wait_s）…", file=sys.stderr, flush=True)
+            told = True
+        time.sleep(max(0.0, min(IDLE_POLL_S, left)))
+
+
 def cmd_freeze(a):
     tdir = task_dir_of(a.task)
     st = State(tdir)
@@ -507,12 +540,16 @@ def cmd_freeze(a):
     timeout = _timeout(st, a)
     ctx = _ctx(st, "_baseline", wt, run_dir)
     ctx["base"] = base
-    append_event(tdir, "run.start", "freeze baseline", by="mf", run=run_dir.name, timeout=timeout * (a.repeats + 2))
+    idle = bool(t["freeze"].get("idle_machine", True))
+    append_event(tdir, "run.start", "freeze baseline", by="mf", run=run_dir.name,
+                 timeout=timeout * (a.repeats + 2) + (int(float(t["gpu"].get("wait_s", 3600))) if idle else 0))
     try:
         if t["commands"].get("setup"):
             r = run_cmd(expand(t["commands"]["setup"], ctx), wt, build_env(t, ctx), run_dir / "setup" / "out.log", timeout)
             if r["rc"] != 0:
                 raise MfError(f"setup failed on baseline (rc={r['rc']}): {r['log']}\n{tail(r['log'])}")
+        if idle:
+            _wait_machine_idle(st)
         c = _correctness(st, ctx, wt, run_dir / "correctness", timeout)
         if c["rc"] != 0:
             raise MfError(f"correctness fails on the BASELINE (rc={c['rc']}); fix the command first: {c['log']}\n{tail(c['log'])}")

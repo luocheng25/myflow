@@ -1,8 +1,8 @@
 ---
 name: myflow-bench
 description: >-
-  编写或审查 myflow 冻结的正确性测试和 bench（MF_METRIC 输出、计时协议、防作弊检查、机器门禁）。
-  Use when setting up commands.correctness / commands.verify_extra / commands.bench for a myflow task, when benchmark numbers look
+  编写或审查 myflow 冻结的正确性测试和 bench（MF_METRIC 输出、计时协议与接近部署的冷缓存口径、金标、防作弊检查、机器门禁）。
+  Use when setting up commands.correctness / commands.verify_extra / commands.bench (or golden output hashes) for a myflow task, when benchmark numbers look
   suspicious (too good, unstable, not reproduced by the verify in mf ms prep), or when asked how to benchmark a GPU kernel
   reliably on AMD (HIP, FlyDSL, Triton, torch). Not for root-causing performance with profilers.
 ---
@@ -27,8 +27,10 @@ description: >-
 
 ## 计时协议（默认）
 - 计一次完整调用（含 prologue / epilogue / 尾部），不是稳态片段；JIT、准备、校验不计入。
-- warmup ≥2 次（JIT / autotune 在这里发生）；采样 ≥20 次取中位数；用 GPU event 计时并 synchronize。
-- 轮换 ≥4 组输入；需要冷缓存时每次调用前写一个大于 L2+MALL 的 flush buffer。
+- warmup ≥2 次（JIT / autotune 在这里发生）；采样 ≥20 次取中位数；用 GPU event 计时并 synchronize；轮换 ≥4 组输入。
+- 计时口径接近部署（用户 12-18）：部署时轮到某层，它的权重早被别的层挤出缓存，按冷的计——eager 每次调用前写一个大于 L2+MALL 的 flush buffer；
+  CUDA graph 一张图串多层（各层一组权重，层间放其他算子或替身），或每次重放前 flush；不要同一组权重背靠背重放（缓存热，访存型 kernel 偏快、比较会变：
+  mega-tp-w2h-v3 同层一图重放测得 4 例 graph 对基线 ×0.91–0.95，8 层冷权重口径都在 ×0.96 以上，为此开的 M7 取消）。
 - 输入用 `MF_SEED` 播种（复核会换种子）；case 集合与 `SPEC.md` 一致。
 - 打印全部 case，不在 bench 里挑结果（不丢长尾、不按频率筛样本）。
 
@@ -46,8 +48,17 @@ description: >-
 - `commands.bench` = **性能测试**：每个分档至少一个 case。性能数据是最重要的交付物（用户 11-23）：每个配置把主规模维度
   按 2 的幂细扫，覆盖使用范围两端（如 batch 1、2、4…32768），不只取分档代表点；每个 case 都打印 MF_REF 与 flops / bytes。
   `mf freeze` 对按 2 的幂不连续的档位报警（确实不需要时 `perf.sweep=false`）。
+- bench 在需求阶段一次定全（用户 12-18）：每档、eager 与 graph 都有，以后可能关注的点也放进去、`metric.weights` 设 0（照测照显示，不进总指标）；
+  冻结后再加例要重新冻结（见 kernel-opt 第 3 条）。
 - 对独立参考（高精度或原实现）逐元素比较；容差写死。校验的必须是被计时的那条路径与那个输出。
 - 能断言时，断言新路径确实被执行（例如检查 dispatch 选中的 kernel 名），防止静默回退。
+
+## 金标（`tests.golden=true`，用户 12-18；判定规则见 kernel-opt 第 17 条）
+- mf 跑基本 / 其他用例时给一个新的空目录 `MF_GOLDEN_OUT`：用例往里写 JSONL 文件（文件名、子目录自定，多进程各写各的；没设变量就不写），每个用例行一行：
+  `{"key": "<用例 + 形状 / 模式 + 卡号，跨版本不变、全局唯一>", "hash": "<被校验输出的原始字节哈希>", "err": {"<误差名>": <对参考的误差>}}`。
+- 用例不自己比金标（`MF_GOLDEN_IN` 只是当前金标的路径）：mf 按 key 比——逐位相同 / 数值有变化 / 可疑（某个误差涨超上一版的 `tests.golden_growth` 倍，或成了 inf / NaN）/ 新增 / 缺失；
+  误差按名逐项比，原来为 0 的变大只标注。当前金标 = 最近录下的一份（冻结时录，每次收尾更新，之后又重冻就以冻结的为准）；key 重复或格式不对，mf 直接报错。
+- 阈值、各卡逐位一致、同一输入两次调用逐位一致仍由用例自己断言，不满足就失败；多卡时每卡一行（key 带卡号），或断言各卡相同后只写一行。
 
 ## 常见“假提速”与防法
 | 手法 | 防法 |
@@ -57,6 +68,7 @@ description: >-
 | 针对 bench 的 shape 特判 | `commands.verify_extra` 跑额外 shape |
 | 异步未同步、计时漏 kernel | 计时只在冻结的 bench 里做 |
 | 新 kernel 没被调用（回退旧路径） | 正确性里断言 dispatch；或 `mf run` 抓 kernel trace |
+| 同一组权重背靠背重放（缓存热） | 计时口径接近部署：多层冷权重或每次 flush |
 | 本地未提交产物、旧 .pyc | verify 用干净 worktree；mf 运行前清 `__pycache__` |
 | 换卡 / 换时段比较 | verify 同卡交错 ABBA 对照冻结基线 |
 | profiling 干扰他人计时 | `mf run --machine-exclusive` |

@@ -84,7 +84,8 @@ DEFAULTS = {
                "max_regime": 0.02, "regime_retries": 8, "regime_wait_s": 300},
     "gates": {"spec": "ask", "plan": "ask", "integrate": "notify", "report": "notify"},
     "survey": {"repos": []},
-    # milestones (docs/DESIGN-v2-milestones.md): url is pinned by the user's first push approval
+    # milestones (docs/DESIGN.md): the push target (url + branch) is approved with the requirements (spec gate), else
+    # at the first push; push=ask asks at every push
     "git": {"url": "", "branch": "", "push": "first-ask", "lang": "en", "sign": False},
     # max_count: milestones per task, dropped / revoked ones not counted; more only with the user's words in
     # mf ms plan --over-limit; 0 = no limit (用户 12-18)
@@ -453,7 +454,7 @@ class State:
         self.lanes, self.hyps, self.steers, self.gates, self.runs_open = {}, {}, {}, {}, {}
         self.attempts, self.verifies, self.decisions, self.briefs, self.notes, self.changes = [], [], [], [], [], []
         self.freeze = self.ceiling = self.stop = None
-        self.milestones, self.pushgates = {}, {}
+        self.milestones = {}
         self.revoked = []  # closed milestones taken back (mf ms revoke); their ids can be planned again
         self.oracle_accepts = []
         self.bootstrap = None
@@ -462,7 +463,6 @@ class State:
         self.teachbacks = []  # mf teachback prep / check records, in order
         self.progress_ts, self.last_report_t = [], None
         self.created_t = self.events[0]["t"] if self.events else time.time()
-        self.last_t = self.events[-1]["t"] if self.events else self.created_t
         worker = [e["t"] for e in self.events if e.get("by") != "user"]  # user messages are not agent liveness
         self.last_agent_t = worker[-1] if worker else self.created_t
         self.corrupt = 0
@@ -484,8 +484,8 @@ class State:
                     "text": ev.get("title", ""), "lane": lane, "ask": d.get("ask", False), "by": ev["by"], "seq": ev["seq"]}
             self.briefs.append(item)
             if item["ask"] and not lane:
-                # a question the orchestrator writes is asked when written; one opened by mf itself (push, oracle)
-                # still has to be relayed to the user by the orchestrator (mf brief --gate)
+                # a question the orchestrator writes is asked when written; one opened by mf itself (push,
+                # push-replace) still has to be relayed to the user by the orchestrator (mf brief --gate)
                 self.gates[gate_key(item["phase"], item["round"])] = {
                     "state": "pending", "brief": item["text"], "t": ev["t"], "phase": item["phase"],
                     "asked_t": ev["t"] if ev["by"] != "mf" else None}
@@ -581,9 +581,6 @@ class State:
         if k == "ms.bootstrap":
             self.bootstrap = dict(d, t=ev["t"])
             return
-        if k == "ms.pushgate":
-            self.pushgates[d["key"]] = dict(d, t=ev["t"])
-            return
         if k == "oracle.accept":
             self.oracle_accepts.append(dict(d, t=ev["t"], by=ev["by"], why=ev.get("title", "")))
             return
@@ -605,7 +602,7 @@ class State:
             return
         if m is None or (k == "ms.plan" and m["status"] == "revoked"):  # a revoked id starts over, same place
             m = self.milestones[mid] = {"id": mid, "title": "", "type": "perf", "status": "planned", "goals": [],
-                                        "commitment": "committed", "plans": [], "roles": {}, "role_log": [],
+                                        "commitment": "committed", "plans": [], "roles": {},
                                         "t_plan": ev["t"], "pushed": False}
         if k == "ms.plan":
             m["title"] = ev.get("title") or m["title"]
@@ -619,7 +616,6 @@ class State:
         elif k == "ms.role":
             rec = dict(d, t=ev["t"], by=ev["by"], summary=ev.get("title", ""))
             m["roles"][d.get("role")] = rec
-            m["role_log"].append(rec)
             if d.get("tree"):
                 m["checkpoint"] = d["tree"]  # latest recorded state of the integration worktree
         elif k == "ms.close":
@@ -655,7 +651,6 @@ class State:
         full = [a for a in self.attempts if a.get("kind", "full") == "full" and a.get("lane") not in probes]
         passing = [a for a in full if a.get("status") == PASS and a.get("speedup")]
         self.best_self = max(passing, key=lambda a: a["speedup"]) if passing else None
-        self.no_improve = streak(full)
         self.best_verified = max(valid, key=lambda v: v["speedup"]) if valid else None
         max_ni = int(t["budget"].get("max_no_improve") or 0)
         for ln in self.lanes.values():
@@ -682,7 +677,6 @@ class State:
         self.closed_ms = sorted((m for m in self.milestones.values() if m["status"] == "done"),
                                 key=lambda m: m["close"]["t"])
         self.last_ms = self.closed_ms[-1] if self.closed_ms else None
-        self.ms_commits = {m["close"]["commit"]: m["id"] for m in self.closed_ms}
         self.open_ms = next((m for m in self.milestones.values() if m["status"] == "closing"), None)
 
     # -- milestone helpers
@@ -764,8 +758,3 @@ class State:
 
 def gate_key(phase: str, rnd: int) -> str:
     return f"{phase}@R{rnd}" if phase in LOOP_PHASES else phase
-
-
-def load_state(task_ref) -> State:
-    tdir = task_ref if isinstance(task_ref, Path) else task_dir_of(str(task_ref))
-    return State(tdir)

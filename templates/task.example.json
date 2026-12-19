@@ -66,7 +66,7 @@
     "idle_machine": true
   },
   "verify": {
-    "_doc": "pairs: ABBA rounds of the verify mf ms prep runs; pairs_maint: the same for a maint milestone (用户 12-18: it only has to show it is not slower). --pairs overrides both.",
+    "_doc": "pairs: rounds of the acceptance measurement mf ms prep runs (ABBA pairs, or rounds of one three-arm run: frozen base / previous milestone / candidate); pairs_maint: the same for a maint milestone (用户 12-18: it only has to show it is not slower). --pairs overrides both.",
     "pairs": 4,
     "pairs_maint": 2,
     "clean": "fd",
@@ -85,7 +85,7 @@
       "/opt/lc/pyhip"
     ]
   },
-  "_milestones": "docs/DESIGN-v2-milestones.md: git.url is pinned by the user's first push approval; doc/tests paths are what the closing roles may change.",
+  "_milestones": "docs/DESIGN.md: the push target (git.url + git.branch) is approved together with the requirements (spec gate); doc.paths and tests.paths are what the closing review may change (the entry document and kernels.md only at the milestone planned with --final).",
   "git": {
     "url": "",
     "branch": "",

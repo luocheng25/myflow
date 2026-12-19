@@ -181,12 +181,9 @@ def _same(pattern: str, line: str) -> bool:
     return line.startswith(pattern[:-1]) if pattern.endswith("…") else line == pattern
 
 
-def apply_pack(chart: list, hunks: list, rules: list, letter: str) -> list:
-    return [ln for ln, _ in _apply([(ln, "") for ln in chart], hunks, rules, letter)]
-
-
 def _apply(chart: list, hunks: list, rules: list, letter: str) -> list:
-    """apply_pack on [(line, letters of the packs that changed it)]: + lines get the letter, so do lines a ~ rule hits."""
+    """One change pack applied to [(line, letters of the packs that changed it)]: + lines get the letter, so do lines a
+    ~ rule hits."""
     for hunk in hunks:
         keys = [t for op, t in hunk if op != "+"]
         if not keys:
@@ -242,10 +239,6 @@ def _title_entry(summary: str, row_label: str) -> tuple:
         else:
             raise GenError(f"「{row_label}」的折叠标题「{s[:30]}」：{MAIN}后面写「 + Ⓑ 名字」")
     return s[len(TITLE) + 3:k].strip() or row_label, sorted(set(letters), key=LETTERS.index)
-
-
-def full_flow(main: list, packs: dict, letters: list, label: str = "") -> list:
-    return [ln for ln, _ in traced_flow(main, packs, letters, label)]
 
 
 def traced_flow(main: list, packs: dict, letters: list, label: str = "") -> list:

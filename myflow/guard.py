@@ -129,7 +129,7 @@ def alerts(st, now=None) -> list:
             add("crit" if wait > 1800 else "warn", "gate_unasked",
                 f"【{pg['key']}】需要确认：用户授权期内由编排者按默认值决定（仅编排者处理）：mf decide {st.id} --gate {pg['key']} "
                 "--default \"<选了哪个默认值、为什么>\"")
-        elif not pg.get("asked_t"):  # opened by mf (push / protected tests): nobody has actually asked the user yet
+        elif not pg.get("asked_t"):  # opened by mf (push / push-replace): nobody has actually asked the user yet
             add("crit" if wait > 1800 else "warn", "gate_unasked",
                 f"【{pg['key']}】需要用户确认，但编排者 {_age(wait)} 还没问用户（仅编排者处理）：现在就在对话里问用户，"
                 f"不要攒到后面；问完运行 mf brief {st.id} --gate {pg['key']} \"<问了什么>\"")
@@ -300,7 +300,7 @@ def alerts(st, now=None) -> list:
 
 
 def direction(st, now=None) -> list:
-    """Milestone-level direction signals (docs/DESIGN-v2-milestones.md §8.4); [] when there are no milestones.
+    """Milestone-level direction signals (docs/DESIGN.md); [] when there are no milestones.
 
     Each item: {code, name, level: ok|info|warn|ask, msg}. Computed only from events, never from agent prose."""
     if not st.milestones:

@@ -36,10 +36,10 @@ EXTRA = {1: "最后用 ≤5 行评价入口文档设计一节的组织：读者�
 COUNTS = re.compile(r"(\d+)\s*(?:题|问)\D{0,4}能答\s*(\d+)\D{0,4}部分\s*(\d+)\D{0,4}答不了\s*(\d+)")
 QUESTION = re.compile(r"^\s*[-*]\s*([A-Z]{1,3}\d{1,2})(?![\w])")
 LEVEL_HEAD = re.compile(r"^##\s.*?第\s*([123])\s*级")
-SKELETON = """# 听讲测试题目（固定：前后两次测试用同一套）
+SKELETON = """# 听讲测试题目（固定题目）
 
 按 /opt/myflow/templates/TEACHBACK.md 出题：每级一节（标题含「第 k 级」），每题一个以编号开头的列表项（T1、K1、Q1 …）。
-填好全部 «…» 再 mf teachback prep；之后不再改题，否则前后结果不可比。
+填好全部 «…» 再 mf teachback prep；题目固定，出好后不再改（听讲只测一次）。
 
 ## 第 1 级：只读入口文档
 - T1 一次调用分哪几步、按什么分档、各档怎么做。
@@ -148,7 +148,7 @@ def prep(a) -> int:
     if not qfile.is_file():
         root.mkdir(parents=True, exist_ok=True)
         atomic_write(qfile, SKELETON)
-        raise MfRefused(f"先出题：已写好骨架 {qfile}，按 {TEMPLATE} 填好 «…»（固定下来，前后两次用同一套），再 mf teachback prep")
+        raise MfRefused(f"先出题：已写好骨架 {qfile}，按 {TEMPLATE} 填好 «…»（题目固定，出好后不再改），再 mf teachback prep")
     questions = load_questions(qfile)
     docs, src = _docs(st, a.rev)
     tag = a.tag or f"tb{1 + sum(1 for p in root.iterdir() if p.is_dir())}"

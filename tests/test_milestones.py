@@ -761,12 +761,12 @@ class MilestoneTest(MilestoneBase):
         d = tdir / "milestones" / "M0"
         for k in ("**Deviation from plan**", "**Coverage**", "**Known issues**"):
             self.assertIn(k, (d / "card.md").read_text())
-        rc, out = mf("ms", "role", "b1", "M0", "--role", "review", "--result", "done", "--session", "rv", "--card", d / "card.md")
+        rc, out = mf("ms", "role", "b1", "M0", "--session", "rv", "--card", d / "card.md")  # the old name still works
         self.assertEqual(rc, 3, out)
         self.assertIn("占位符", out)
         (d / "card.md").write_text("### M0\n**What**: newop\n**Coverage**: tests/test_newop.py\n")
         (wt / "kernel.py").write_text((wt / "kernel.py").read_text() + "# tweak\n")
-        rc, out = mf("ms", "role", "b1", "M0", "--role", "review", "--result", "done", "--session", "rv", "--card", d / "card.md")
+        rc, out = mf("ms", "review", "b1", "M0", "--session", "rv", "--card", d / "card.md")
         self.assertEqual(rc, 3, out)  # the review fixes docs and tests, never runtime code
         self.assertIn("kernel.py", out)
         git("checkout", "HEAD", "--", "kernel.py", cwd=wt)
@@ -774,7 +774,7 @@ class MilestoneTest(MilestoneBase):
         (wt / "tests" / "test_newop.py").write_text("from newop import newop\nassert newop(2) == 2\n")
         entry = wt / "docs" / "ENTRY.md"
         entry.write_text(entry.read_text() + "\n| newop(2) | tests/test_newop.py | 功能 | ✓ |\n")
-        out = self.ok("ms", "role", "b1", "M0", "--role", "review", "--result", "done", "--session", "rv", "--card",
+        out = self.ok("ms", "review", "b1", "M0", "--session", "rv", "--card",
                       d / "card.md", "-m", "doc + 1 test")
         self.assertIn("可以收尾", out)
         self.assertEqual([g for g in self.st("b1").pending_gates() if g["key"].startswith("oracle@")], [])
@@ -788,7 +788,7 @@ class MilestoneTest(MilestoneBase):
         rc, out = mf("ms", "close", "b1", "M0", "--next", "await-user")
         self.assertEqual(rc, 3, out)
         self.assertIn("复核记录之后 worktree 又有改动", out)
-        self.ok("ms", "role", "b1", "M0", "--role", "review", "--result", "done", "--session", "rv", "--card", d / "card.md")
+        self.ok("ms", "review", "b1", "M0", "--session", "rv", "--card", d / "card.md")
         self.ok("ms", "close", "b1", "M0", "--next", "await-user")
         c = self.st("b1").milestones["M0"]["close"]["commit"]
         self.assertIn("Review: rv", git("log", "-1", "--format=%B", c, cwd=self.repo))
@@ -802,10 +802,10 @@ class MilestoneTest(MilestoneBase):
         tk = wt / "test_kernel.py"
         tk.write_text(tk.read_text() + "assert True\n")
         (d / "card.md").write_text("### M1\n**What**: v2\n")
-        rc, out = mf("ms", "role", "b1", "M1", "--role", "review", "--result", "done", "--session", "rv1", "--card", d / "card.md")
+        rc, out = mf("ms", "review", "b1", "M1", "--session", "rv1", "--card", d / "card.md")
         self.assertEqual(rc, 3, out)
         self.assertIn("--tests-why", out)
-        self.ok("ms", "role", "b1", "M1", "--role", "review", "--result", "done", "--session", "rv1", "--card", d / "card.md",
+        self.ok("ms", "review", "b1", "M1", "--session", "rv1", "--card", d / "card.md",
                 "--tests-why", "只加一条断言，覆盖新行为")
         self.assertEqual(self.st("b1").pending_gates(), [])
         self.ok("ms", "close", "b1", "M1", "--next", "await-user")

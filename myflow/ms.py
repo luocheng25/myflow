@@ -1,21 +1,21 @@
-"""Milestones (v2 phase 1): plan card -> prep (candidate, incremental ABBA, integration worktree) -> three
-independent roles (tests / writer / cold-read verifier) -> close (final commit, correctness on it, tag, push).
+"""Milestones: plan card -> prep (candidate; the acceptance measurement, ABBA or one three-arm run, for what is
+missing; functional tests with the golden; static check; integration worktree) -> one independent review, recorded
+once (mf ms review) -> close (final commit, correctness on it, tag, push).
 
-Design: docs/DESIGN-v2-milestones.md. Invariants enforced here:
+Design: docs/DESIGN.md. Invariants enforced here:
 - the pushed commit is the accepted one: its runtime tree (everything except doc and protected-test files, as
   defined by the globs pinned at prep; a protected test file that also holds the bench keeps its bench part) equals
-  the candidate's, whose incremental ABBA vs the previous milestone was
-  measured at prep under the current freeze (on the candidate or on a commit with the same runtime tree);
-  correctness re-runs on that exact commit before any ref moves;
-- each role may change only its own files, every role record leaves a checkpoint tree (who changed what is
-  provable), three roles = three sessions; changes to protected tests need the user's approval;
+  the candidate's, whose speedup vs the previous milestone was measured at prep under the current freeze (on the
+  candidate or on a commit with the same runtime tree); correctness re-runs on that exact commit before any ref moves;
+- the review changes documents and protected tests only, never code (the entry document and kernels.md only at the
+  milestone planned with --final); its record leaves a checkpoint tree, so any later change is visible; changed or
+  deleted existing tests need a stated reason (--tests-why, published in the commit message), not an approval;
 - pushes go only to the URL + branch the user approved (the gate key hashes them): fast-forward only, atomic, and
   only the recorded milestone commit is published.
 """
 
 from __future__ import annotations
 
-import argparse
 import ast
 import html as _html
 import json
@@ -37,7 +37,6 @@ from myflow.gitops import (DEFAULT_IGNORE, commit_tree, delete_tag, ensure_workt
 MS_RE = re.compile(r"M\d{1,3}[a-z]?$")
 TYPES = ("feature", "perf", "analysis", "maint")
 TYPE_ZH = {"feature": "功能", "perf": "性能", "analysis": "分析", "maint": "维护"}
-ROLE_ZH = {"review": "复核", "tests": "测试负责人", "writer": "文档作者", "verifier": "冷读验证者"}  # the last three: history only
 # the entry document is a design document a tech lead reads in 10 minutes (user request 11-22): its budget without
 # mf's generated blocks, one thing per line (link targets not counted), and no process traces in it
 DOC_MAX_LINES = 150
@@ -79,7 +78,7 @@ def tests_paths(st: State) -> list:
 
 
 def pins_now(st: State) -> dict:
-    """What decides the runtime tree and the review's files. Pinned at prep; role and close use the pinned copy."""
+    """What decides the runtime tree and the review's files. Pinned at prep; review and close use the pinned copy."""
     t = st.task
     return {"doc": doc_paths(st), "tests": tests_paths(st), "protect": list(t["scope"]["protect"] or []),
             "bench": " ".join(t["commands"].get(k) or "" for k in ("bench", "bench_quick"))}
@@ -489,8 +488,9 @@ def is_doc(path: str, pins: dict) -> bool:
 
 
 def is_test(path: str, pins: dict) -> bool:
-    """Protected tests only (lanes cannot touch them; the tests role needs the user's approval); never the bench, except
-    a test file that also holds it (`bench_split`, pinned at prep): its tests are tests, its bench part is runtime."""
+    """Protected tests only (lanes cannot touch them unless created with --tests; the closing review may, stating why
+    with --tests-why); never the bench, except a test file that also holds it (`bench_split`, pinned at prep): its
+    tests are tests, its bench part is runtime."""
     return (match(path, pins["tests"]) and match(path, pins["protect"])
             and (not _bench_ref(path, pins) or path in (pins.get("bench_split") or ())))
 
@@ -726,6 +726,8 @@ def plan_line(m: dict) -> str:
         s += f"（依据：{m['basis']}）"
     if m.get("accept"):
         s += f" · 验收：{m['accept']}"
+    if m.get("scope"):
+        s += f" · 范围：{m['scope']}"
     if m.get("est_h"):
         s += f" · 约 {m['est_h']:g}h"
     if m.get("commitment") == "tentative":
@@ -894,7 +896,7 @@ def _oracle_change(st: State, m: dict, tree: str):
     """Protected files (tests, bench) that existed before this milestone and were changed or deleted in it,
     the key binding their content, and a one-line summary.
 
-    User rule 11-22: such changes need no approval; the closing role states why they keep the test principle
+    User rule 11-22: such changes need no approval; the closing review states why they keep the test principle
     (--tests-why, published in the commit message) and only a violation goes to the user. New files need nothing."""
     repo, pins, parent = _repo(st), m["prep"]["pins"], m["prep"]["parent"]
     files = [f for f in tree_diff_names(repo, parent, tree) if match(f, pins["protect"])]
@@ -911,7 +913,7 @@ def _oracle_change(st: State, m: dict, tree: str):
 
 
 def _tests_attested(m: dict, key) -> dict:
-    """The latest role record that explained exactly this content of the changed pre-existing tests."""
+    """The latest review record that explained exactly this content of the changed pre-existing tests."""
     recs = [r for r in (m.get("roles") or {}).values() if r and r.get("tests_key") == key]
     return max(recs, key=lambda r: r["t"]) if key and recs else {}
 
@@ -1312,7 +1314,7 @@ def cmd_bootstrap(a):
                  branch=branch)
     print(f"bootstrap worktree: {wt} (branch {branch}, from {start[:10]})")
     print(f"next: 在这里做出功能正确版 + 用例 + bench + 文档骨架 → {cli.MF} ms plan {st.id} M0 --type feature --title ... "
-          f"→ {cli.MF} ms prep {st.id} M0 --bootstrap → 三个角色 → {cli.MF} ms close {st.id} M0 --next ... → {cli.MF} freeze {st.id}")
+          f"→ {cli.MF} ms prep {st.id} M0 --bootstrap → 复核（{cli.MF} ms review）→ {cli.MF} ms close {st.id} M0 --next ... → {cli.MF} freeze {st.id}")
     cli._after(tdir)
 
 
@@ -1510,7 +1512,7 @@ def cmd_prep(a):
         loose = [p for p in under if not match(p, pins["protect"])]
         if loose or not under:
             print(f"[mf] ⚠ tests.paths 下{'有不受 scope.protect 保护的文件：' + ', '.join(loose[:5]) if loose else '目前没有文件'}。"
-                  "测试负责人只能改受保护的用例，新增的用例文件也必须匹配 scope.protect"
+                  "复核只能改受保护的用例，新增的用例文件也必须匹配 scope.protect"
                   "（建议 protect 用目录通配，例如 tests/ops/<op>/**），否则收尾会拒绝", file=sys.stderr)
     rt = runtime_hash(repo, candidate, pins)
     size = _size(st, parent, candidate, pins)
@@ -1573,7 +1575,7 @@ def cmd_prep(a):
     cli._after(tdir)
 
 
-# ---------------------------------------------------------------- roles
+# ---------------------------------------------------------------- review
 
 
 def _gate_missing(st: State, key: str) -> bool:
@@ -1600,8 +1602,9 @@ def _clear_gates(st: State, prefix: str, keep=None, why: str = "") -> None:
 
 
 def cmd_review(a):
-    """The closing review (user rule 11-21): one independent sub-agent writes / checks the entry document section,
-    the coverage table, missing tests and the card, and records once. It may change docs and tests, never code."""
+    """The closing review (user rule 11-21): one independent sub-agent adds the missing tests and writes the card;
+    at the milestone planned with --final it also writes the entry document (coverage table included) and kernels.md
+    (用户 12-18). It records once and may change documents and protected tests, never code."""
     tdir = task_dir_of(a.task)
     st = State(tdir)
     m = _get(st, a.id)
@@ -2017,7 +2020,7 @@ def cmd_revoke(a):
             p.rename(arch / p.name)
     pushed = m.get("pushed")
     print(f"↩ {a.id} 已撤销：集成分支回到 {close['parent'][:10]}，本地 tag {tag} 已删除"
-          + (f"，bootstrap worktree 已重置" if bwt else "") + f"；旧卡片等归档在 {d.name}/revoked-*")
+          + ("，bootstrap worktree 已重置" if bwt else "") + f"；旧卡片等归档在 {d.name}/revoked-*")
     print(f"  重新计划同一编号：{cli.MF} ms plan {st.id} {a.id} --type {m.get('type')} --title ...")
     if pushed:
         print(f"  远端仍是旧的 {a.id}（{close['commit'][:10]}）：新的 {a.id} 收尾后推送会要求你批准覆盖（仅当远端仍是这个提交和 tag）")

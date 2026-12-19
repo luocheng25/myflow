@@ -1,6 +1,8 @@
 """`mf` command line. Every repeated step of the flow is one command, so all lanes do it the same way.
 
-Exit codes: 0 ok · 2 error · 3 refused by a guard (budget / gate / stop) · guard: 1 warn, 2 crit.
+Exit codes (as in README): 0 ok · 1 a check did not pass (the audit of mf report; also kb check, teachback check,
+doc gen --check, and the command of mf run) · 2 error · 3 refused by a guard (budget, unanswered question, stopped,
+stalled, close conditions not met).
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from pathlib import Path
 from myflow import __version__, golden, guard, kb, render
 from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, MfError, MfRefused, State,
                          append_event, atomic_write, audit_chain, contract_hash, file_hash, gate_key, get_key,
-                         goalposts, home, lang_rule, refreezes, register, registry, save_task, set_key, task_dir_of,
+                         goalposts, lang_rule, refreezes, register, registry, save_task, set_key, task_dir_of,
                          CONFIG_KEYS, config_path, load_config, setting, tasks_root)
 from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_worktree, git, is_ancestor, is_repo, merge,
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
@@ -280,7 +282,7 @@ def cmd_brief(a):
         text = text[:600] + "…"
     if (a.ask or a.gate) and a.lane:
         raise MfError("--ask / --gate are task-level (questions belong to the orchestrator), drop --lane")
-    phase = a.phase or ("plan" if a.ask and st.freeze and st.phase in ("freeze", "survey") else st.phase)
+    phase = "plan" if a.ask and st.freeze and st.phase in ("freeze", "survey") else st.phase
     if a.ask and phase == "plan" and st.freeze:
         from myflow import ms
         if ms.ensure_plan_gate(st, st.round):  # user rule 11-22: a plan that follows the pushed promise is only shown
@@ -710,8 +712,7 @@ def cmd_lane_new(a):
         more = f"；之后还要合并：{', '.join(rest)}" if rest else ""
         raise MfError(f"lane {a.lane} 已建立（{wt}），但合并 {item}（{commit[:10]}）冲突：在该 worktree 里解决冲突并提交{more}，"
                       f"然后照常 mf try 或 mf ms prep --lane {a.lane}。\n{e}")
-    if st.freeze:
-        auto_phase(State(tdir), "implement", f"lane {a.lane}")
+    auto_phase(State(tdir), "implement", f"lane {a.lane}")
     print(f"lane {a.lane}: worktree {wt} (branch {branch}, from {start[:10]})")
     if a.start is None and refrozen and start == base:
         print(f"[mf] 起点是冻结基线 {base[:10]}：它是在 {st.last_ms['id']} 之后重新冻结的（含改过的用例 / bench），新 lane 默认从这里出发")
@@ -1155,7 +1156,7 @@ def verify_commit(st: State, lane: str, at: dict, against=None, against_ms=None,
                   timeout=None) -> None:
     """Verify a candidate for `mf ms prep` (an attempt, or an integration lane's head that never ran `mf try`)."""
     ln = _lane(st, lane)
-    a = argparse.Namespace(task=st.id, lane=lane, attempt=at.get("n"), pairs=pairs, gpu=gpu, timeout=timeout)
+    a = argparse.Namespace(lane=lane, pairs=pairs, gpu=gpu, timeout=timeout)
     with _lane_lock(st, f"_verify-{lane}"):
         if both:
             return _verify3_locked(a, st, ln, at, at["commit"], st.freeze["base"], against, against_ms)
@@ -1586,15 +1587,11 @@ def _doc_line(p: Path) -> str:
     return ""
 
 
-def _tool_index(st: State = None) -> str:
-    rows = []
-    dirs = ([st.dir / "tools"] if st else []) + [PKG_ROOT / "tools"]
-    for d in dirs:
-        if d.is_dir():
-            for p in sorted(d.rglob("*")):
-                if p.is_file() and p.suffix in (".py", ".sh"):
-                    rows.append(f"- `{p}` — {_doc_line(p) or '（缺 docstring：第一行写用途+用法）'}")
-    return "\n".join(rows)
+def _tool_index(st: State) -> str:
+    """The task's own scripts (<task>/tools/), listed in the lane brief."""
+    d = st.dir / "tools"
+    return "\n".join(f"- `{p}` — {_doc_line(p) or '（缺 docstring：第一行写用途+用法）'}" for p in sorted(d.rglob("*"))
+                     if p.is_file() and p.suffix in (".py", ".sh")) if d.is_dir() else ""
 
 
 def cmd_config(a):
@@ -1743,7 +1740,6 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--ask", action="store_true")
     s.add_argument("--gate", action="append", metavar="KEY", help="a pending question opened by mf that you just asked the user")
     s.add_argument("--lane")
-    s.add_argument("--phase", help=argparse.SUPPRESS)
 
     s = cmd("decide", cmd_decide, "record the user's answer (--gate KEY|auto), a default under delegation, or a delegation")
     s.add_argument("task")
@@ -1755,26 +1751,32 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--delegate", type=float, metavar="HOURS",
                    help="the user lets you decide by the defaults for HOURS (text = the user's words); 0 ends it")
 
-    s = cmd("freeze", cmd_freeze, "freeze the baseline: base commit, protected-file hashes, baseline metrics + noise")
+    s = cmd("freeze", cmd_freeze, "freeze the baseline: waits until the whole machine is idle, then base commit, "
+                                  "protected-file hashes, the first golden (tests.golden), baseline metrics + noise")
     s.add_argument("task")
     s.add_argument("--repeats", type=int, default=None)
     s.add_argument("--base")
     s.add_argument("--gpu", type=int)
     s.add_argument("--timeout", type=int)
 
+    from myflow.ms import TYPES as MS_TYPES
     ms = cmd("ms", _ms_dispatch, "milestones: plan → prep → review → close (commit + tag + push); bootstrap · push · drop · revoke")
     msub = ms.add_subparsers(dest="ms_cmd", required=True)
-    s = msub.add_parser("plan", help="plan card (≤10 lines); --ask asks the user (only needed off the pushed promise)")
+
+    def ms_cmd(name, help_):
+        return msub.add_parser(name, help=help_, description=help_)
+
+    s = ms_cmd("plan", "plan card (≤10 lines); --ask asks the user (only needed off the pushed promise)")
     s.add_argument("task")
     s.add_argument("id", help="M1, M2, M5a ...")
     s.add_argument("--title")
-    s.add_argument("--type", choices=["feature", "perf", "analysis", "maint"])
+    s.add_argument("--type", choices=MS_TYPES)
     s.add_argument("--goal", action="append", help="SPEC goal it serves (repeatable)")
     s.add_argument("--accept", help="acceptance criteria")
     s.add_argument("--expect", type=float, help="expected speedup vs the previous milestone, e.g. 1.10")
     s.add_argument("--basis", help="why we expect it: ceiling / ATT / Amdahl ...")
     s.add_argument("--ceiling", type=float, help="upper-bound speedup estimate vs the frozen base (with --basis)")
-    s.add_argument("--scope", help="modules / files it will touch")
+    s.add_argument("--scope", help="modules / files it will touch (shown on the plan card)")
     s.add_argument("--hours", type=float, help="estimated effort")
     s.add_argument("--tentative", action="store_true")
     s.add_argument("--why", help="why this differs from what the last push promised")
@@ -1783,10 +1785,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--over-limit", metavar="QUOTE",
                    help="the user's words allowing a milestone beyond milestone.max_count (recorded)")
     s.add_argument("--ask", action="store_true")
-    s = msub.add_parser("bootstrap", help="new operator: a worktree to build the functional milestones before the freeze")
+    s = ms_cmd("bootstrap", "new operator: a worktree to build the functional milestones before the freeze")
     s.add_argument("task")
     s.add_argument("--from", dest="start")
-    s = msub.add_parser("prep", help="pick the candidate, measure what is missing, integration worktree, review prompt")
+    s = ms_cmd("prep", "pick the candidate, measure what is missing, integration worktree, review prompt")
     s.add_argument("task")
     s.add_argument("id")
     s.add_argument("--lane")
@@ -1797,10 +1799,12 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--verify-why", help="user-approved reason to use the latest of disagreeing repeated measurements")
     s.add_argument("--golden-why", help="why golden rows whose error grew beyond tests.golden_growth are acceptable "
                                         "(goes on the card)")
-    s.add_argument("--pairs", type=int, help="ABBA rounds (default verify.pairs; maint milestones: verify.pairs_maint)")
+    s.add_argument("--pairs", type=int, help="rounds of the acceptance measurement (ABBA pairs or three-arm rounds; "
+                                             "default verify.pairs, maint milestones verify.pairs_maint)")
     s.add_argument("--gpu", type=int)
     s.add_argument("--timeout", type=int)
-    s = msub.add_parser("review", help="record the closing review (docs, coverage table, missing tests, card); never code")
+    s = ms_cmd("review", "record the closing review: missing tests and the card; at the --final milestone also the entry "
+                         "document (coverage table) and kernels.md; never code")
     s.add_argument("task")
     s.add_argument("id")
     s.add_argument("--session", required=True, help="the review sub-agent's session / name")
@@ -1808,21 +1812,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tests-why", help="why changing or deleting existing tests/bench keeps the test principle "
                                        "(required then; goes into the commit message)")
     s.add_argument("-m", "--summary", default="", help="one-line conclusion of the review")
-    s.add_argument("--role", default="review", choices=["review"], help=argparse.SUPPRESS)
-    s.add_argument("--result", default="done", choices=["done"], help=argparse.SUPPRESS)
-    s = msub.add_parser("close", help="final commit (code = accepted candidate), correctness on it, tag, push")
+    s = ms_cmd("close", "final commit (code = accepted candidate), correctness on it, tag, push")
     s.add_argument("task")
     s.add_argument("id")
     s.add_argument("--next", action="append", required=True,
                    help="planned milestone id(s), first = committed; or done|report|stop|await-user")
     s.add_argument("--why", help="why the plan changed vs the last promise")
-    s = msub.add_parser("push", help="push closed milestones again (after a question was answered or a failure)")
+    s = ms_cmd("push", "push closed milestones again (after a question was answered or a failure)")
     s.add_argument("task")
-    s = msub.add_parser("drop", help="abandon a planned or closing milestone")
+    s = ms_cmd("drop", "abandon a planned or closing milestone")
     s.add_argument("task")
     s.add_argument("id")
     s.add_argument("reason", nargs="+")
-    s = msub.add_parser("revoke", help="take back the latest closed milestone; the same id can be planned again")
+    s = ms_cmd("revoke", "take back the latest closed milestone; the same id can be planned again")
     s.add_argument("task")
     s.add_argument("id")
     s.add_argument("--why", required=True, help="why it is taken back (shown on the dashboard)")
@@ -1847,8 +1849,13 @@ def build_parser() -> argparse.ArgumentParser:
     # -- implementers (lanes, bootstrap)
     lane = cmd("lane", lambda a: a.lane_func(a), "lanes: parallel implementation lines, one git worktree each")
     lsub = lane.add_subparsers(dest="lane_cmd", required=True)
-    s = lsub.add_parser("new", help="worktree + branch + brief for a new lane (default start: the latest milestone)")
-    s.set_defaults(lane_func=cmd_lane_new)
+
+    def lane_cmd(name, help_, fn):
+        sp = lsub.add_parser(name, help=help_, description=help_)
+        sp.set_defaults(lane_func=fn)
+        return sp
+
+    s = lane_cmd("new", "worktree + branch + brief for a new lane (default start: the latest milestone)", cmd_lane_new)
     s.add_argument("task")
     s.add_argument("lane")
     s.add_argument("--direction", required=True)
@@ -1860,8 +1867,7 @@ def build_parser() -> argparse.ArgumentParser:
                                                        "optimization): exempt from stall detection and the best self-test")
     s.add_argument("--over-limit", metavar="REASON",
                    help="why one more lane may be active beyond lanes.max_active (recorded)")
-    s = lsub.add_parser("set", help="set lane status (at the end: done / abandoned / blocked with the reason)")
-    s.set_defaults(lane_func=cmd_lane_set)
+    s = lane_cmd("set", "set lane status (at the end: done / abandoned / blocked with the reason)", cmd_lane_set)
     s.add_argument("task")
     s.add_argument("lane")
     s.add_argument("--status", required=True, choices=["active", "paused", "done", "abandoned", "blocked"])

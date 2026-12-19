@@ -26,7 +26,7 @@ from myflow.runner import combine_perf, parse_perf
 ICON = {"crit": "✖", "warn": "⚠", "ask": "?", "info": "·", "ok": "●"}
 LANE_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2",
                "#7f7f7f", "#bcbd22"]
-STATUS_ZH = {"pass": "通过", "fail_correctness": "正确性失败", "fail_setup": "构建失败", "timeout": "超时",
+STATUS_ZH = {"pass": "通过", "fail_correctness": "正确性失败", "timeout": "超时",
              "scope_violation": "越界改动", "oracle_modified": "改了oracle", "gate_failed": "门禁失败",
              "bench_error": "bench出错", "incomplete": "case缺失", "improved": "有提升", "no_gain": "无显著变化",
              "regression": "变慢", "error": "出错", "noisy": "噪声过大（无效）",
@@ -374,20 +374,20 @@ def _ms_cells(st: State, m: dict, current=None) -> dict:
     roles = m.get("roles") or {}
     if not (roles.get("verifier") or roles.get("tests") or roles.get("writer")):  # the review (or nothing yet)
         rv = roles.get("review")
-        cold, pending = ("✓" if rv else "—"), not rv
+        review, pending = ("✓" if rv else "—"), not rv
         # close re-runs the frozen correctness on the final commit and keeps the commit only if it passes
         tests = "✓" if m.get("close") or (current and current.get("id") == m["id"] and rv) else "—"
     else:  # milestones closed with the earlier three roles
         v, tr = roles.get("verifier"), roles.get("tests")
-        cold = "—" if not v else ("冷读✓" if v.get("result") == "pass" else "冷读✗") + \
+        review = "—" if not v else ("冷读✓" if v.get("result") == "pass" else "冷读✗") + \
             (f" {v['minutes']:g}分" if v.get("minutes") else "")
         tests, pending = ("—" if not tr else ("✓" if tr.get("result") == "pass" else "✗")), not v
     if current and current.get("id") == m["id"] and pending:
-        cold = tests = "本提交核对"  # rendered at prep, before the roles ran; the commit message carries the results
+        review = tests = "本提交核对"  # rendered at prep, before the review ran; the commit message carries the results
     tag = (m.get("close") or {}).get("tag", "")
     commit = (m.get("close") or {}).get("commit", "")
     return {"id": m["id"], "status": ms_status(st, m, current), "type": TYPE_ZH.get(m.get("type"), m.get("type", "")),
-            "title": m.get("title", ""), "inc": inc_txt, "cum": fx(cum["speedup"]) if cum else "—", "cold": cold,
+            "title": m.get("title", ""), "inc": inc_txt, "cum": fx(cum["speedup"]) if cum else "—", "review": review,
             "tests": tests, "tag": tag, "commit": commit,
             "lines": (prep.get("size") or {}).get("lines")}
 
@@ -403,7 +403,7 @@ def roadmap_md(st: State, current=None, nxt=None) -> str:
         if web and c["tag"] and m.get("pushed"):
             ref = f"[{c['tag']}]({web}/commit/{c['commit']})"
         rows.append(f"| {c['id']} | {c['status']} | {c['type']} | {_md_cell(c['title'])} | {c['inc']} | {c['cum']} | "
-                    f"{c['tests']} | {c['cold']} | {ref} |")
+                    f"{c['tests']} | {c['review']} | {ref} |")
     if nxt:  # rendered at close: what this commit promises
         rows += ["", f"下一步（本提交的承诺）：{next_plan(st, nxt)}"]
     else:
@@ -449,7 +449,7 @@ def roadmap_text(st: State) -> str:
     for m in st.milestones.values():
         c = _ms_cells(st, m)
         L.append(f"  {pad(c['id'], 5)} {pad(c['status'], 10)} {pad(c['type'], 4)} {pad(c['title'], 40)} "
-                 f"增量 {pad(c['inc'], 28)} 累计 {pad(c['cum'], 8)} 复核 {pad(c['cold'], 9)} {c['tag']}")
+                 f"增量 {pad(c['inc'], 28)} 累计 {pad(c['cum'], 8)} 复核 {pad(c['review'], 9)} {c['tag']}")
     nxt = next_label(st)
     if nxt:
         L.append(f"  下一步：{nxt}")
@@ -466,7 +466,7 @@ def ms_text(st: State, m: dict) -> str:
     L = [f"{m['id']} · {m.get('title', '')} · {TYPE_ZH.get(m.get('type'), m.get('type'))} · {ms_status(st, m)}"
          + (" · 最后一个里程碑" if m.get("final") else ""),
          f"  计划：验收 {m.get('accept') or '—'} · 预期 {m.get('expect') or '—'}× · 依据 {m.get('basis') or '—'} · "
-         f"目标 {', '.join(m.get('goals') or []) or '—'} · 约 {m.get('est_h') or '—'}h"]
+         f"目标 {', '.join(m.get('goals') or []) or '—'} · 范围 {m.get('scope') or '—'} · 约 {m.get('est_h') or '—'}h"]
     if prep:
         who = (f"A{prep['attempt']} [{prep.get('lane')}]" if prep.get("attempt") else f"[{prep['lane']}] 头部" if prep.get("lane")
                    else "bootstrap" if prep.get("bootstrap") else "仅文档/用例")
@@ -1287,7 +1287,8 @@ def _html_roadmap(st: State, served: bool) -> str:
                         f"{esc(rec.get('summary', ''))}</li>" for r, rec in (m.get("roles") or {}).items())
         card = (d / "card.md").read_text(encoding="utf-8") if (d / "card.md").is_file() else ""
         plan = (f"验收：{esc(m.get('accept') or '—')} · 预期：{esc(m.get('expect') or '—')}× · 依据：{esc(m.get('basis') or '—')} · "
-                f"目标：{esc(', '.join(m.get('goals') or []) or '—')} · 约 {esc(m.get('est_h') or '—')}h")
+                f"目标：{esc(', '.join(m.get('goals') or []) or '—')} · 范围：{esc(m.get('scope') or '—')} · "
+                f"约 {esc(m.get('est_h') or '—')}h")
         if m.get("why"):
             plan += f" · 计划变更原因：{esc(m['why'])}"
         cand = ""
@@ -1300,7 +1301,7 @@ def _html_roadmap(st: State, served: bool) -> str:
                     f"{(' · 接受回退：' + esc(prep['regress_why'])) if prep.get('regress_why') else ''}"
                     f"{(' · 接受不一致的复核：' + esc(prep['verify_why'])) if prep.get('verify_why') else ''}</div>")
         rows += (f"<tr id='{esc(m['id'])}'><td><details><summary><b>{esc(m['id'])}</b> {esc(c['status'])} · {esc(c['type'])} · "
-                 f"{esc(c['title'])} · 增量 <b>{esc(c['inc'])}</b> · 累计 {esc(c['cum'])} · 用例 {esc(c['tests'])} · 复核 {esc(c['cold'])}"
+                 f"{esc(c['title'])} · 增量 <b>{esc(c['inc'])}</b> · 累计 {esc(c['cum'])} · 用例 {esc(c['tests'])} · 复核 {esc(c['review'])}"
                  f"{(' · ' + esc(c['tag'])) if c['tag'] else ''}</summary><div>{plan}</div>{cand}"
                  f"{('<ul>' + roles + '</ul>') if roles else ''}"
                  f"{md_html(card) if card else ''}<div>{' · '.join(links)}</div></details></td></tr>")

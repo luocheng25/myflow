@@ -3,7 +3,7 @@ name: myflow-bench
 description: >-
   编写或审查 myflow 冻结的正确性测试和 bench（MF_METRIC 输出、计时协议与接近部署的冷缓存口径、金标、防作弊检查、机器门禁）。
   Use when setting up commands.correctness / commands.verify_extra / commands.bench (or golden output hashes) for a myflow task, when benchmark numbers look
-  suspicious (too good, unstable, not reproduced by the verify in mf ms prep), or when asked how to benchmark a GPU kernel
+  suspicious (too good, unstable, not reproduced by the acceptance measurement in mf ms prep), or when asked how to benchmark a GPU kernel
   reliably on AMD (HIP, FlyDSL, Triton, torch). Not for root-causing performance with profilers.
 ---
 
@@ -19,19 +19,21 @@ description: >-
   调用方式，以及它是否就是进 mf 表的那个 MF_REF impl。
 - 吞吐（用户 11-22：性能数据含对照一律带 TFLOPS 与带宽）：F = 每次调用的运算量（GEMM 计 2·M·N·K），
   B = 每次调用最少必须搬运的字节（用到的权重 / 输入各读一次、输出写一次，按各实现自己的数据格式算）。
-  mf 据此在 STATUS.md 逐 case、REPORT.md、入口文档生成块和 try / 复核输出里给出每个实现的 TB/s、TFLOPS；
+  mf 据此在 STATUS.md 逐 case、REPORT.md、入口文档生成块和 try / prep 输出里给出每个实现的 TB/s、TFLOPS；
   在 task 里设器件峰值 `perf.peak_tbps`、`perf.peak_tflops` 显示占峰值。已冻结、只在别处打印吞吐的 bench
   不改，用 `perf.extract`（字段 tbps / tflops / ref_tbps / ref_tflops，正则命名组 case / value）读出。
 - 正确性：exit 0 = 通过。两者都放进 `scope.protect`，`mf freeze` 后就不能再改。
-- 参考实现：`/opt/myflow/examples/torch-rmsnorm/make_repo.sh` 里的 `bench.py` 和 `test_kernel.py`。
+- 参考写法：`/opt/myflow/examples/torch-rmsnorm/make_repo.sh` 生成的 `test_rmsnorm.py`（一个文件：`-m basic` 基本功能、`-m "not basic"` 其他覆盖，
+  用例写金标行；末尾 `__main__` 是性能测试：冷缓存计时，打印 MF_METRIC / MF_REF）。
 
 ## 计时协议（默认）
 - 计一次完整调用（含 prologue / epilogue / 尾部），不是稳态片段；JIT、准备、校验不计入。
 - warmup ≥2 次（JIT / autotune 在这里发生）；采样 ≥20 次取中位数；用 GPU event 计时并 synchronize；轮换 ≥4 组输入。
 - 计时口径接近部署（用户 12-18）：部署时轮到某层，它的权重早被别的层挤出缓存，按冷的计——eager 每次调用前写一个大于 L2+MALL 的 flush buffer；
-  CUDA graph 一张图串多层（各层一组权重，层间放其他算子或替身），或每次重放前 flush；不要同一组权重背靠背重放（缓存热，访存型 kernel 偏快、比较会变：
+  CUDA graph 一张图串多层（各层一组冷权重，层间放替身或真实算子），小批 decode 的 graph 计时优先用它；每次重放前 flush 只当冷启动上界，会高估
+  （经验卡 tp-decode-isolated-graph-modes-vs-layer-context）。不要同一组权重背靠背重放（缓存热，访存型 kernel 偏快、比较会变：
   mega-tp-w2h-v3 同层一图重放测得 4 例 graph 对基线 ×0.91–0.95，8 层冷权重口径都在 ×0.96 以上，为此开的 M7 取消）。
-- 输入用 `MF_SEED` 播种（复核会换种子）；case 集合与 `SPEC.md` 一致。
+- 输入用 `MF_SEED` 播种（验收测量会换种子）；case 集合与 `SPEC.md` 一致。
 - 打印全部 case，不在 bench 里挑结果（不丢长尾、不按频率筛样本）。
 
 ## 正确性：三类用例（测试原则见 skill myflow-kernel-opt 第 13 条）
@@ -39,12 +41,11 @@ description: >-
   每次 `mf try` 都先跑，整套控制在 1–2 分钟内。
 - `commands.verify_extra` = **其他覆盖测试**：边界 shape（非对齐、最小、最大、交界两侧）、报错、graph 等前两类覆盖不了的；
   prep 与收尾时在干净 worktree 跑。前两类能覆盖的不再加。
-- **用 shape 做覆盖**（用户 12-03）：三类用例都优先靠选不同的 shape 走到不同路径；shape 能覆盖的路径不写专门用例
-  （不打桩、不建模拟模块、不为单个分支写专门的 job），只在参数表里加 shape。整个测试文件（三类合计）超过约 1000 行，一般就是过度设计。
+- **用 shape 做覆盖**（用户 12-03，kernel-opt 第 13 条）：shape 能走到的路径只在参数表里加 shape，不写专门用例；整个测试文件超过约 1000 行一般就是过度设计。
 - 三类测试放同一个文件（注释分区）：基本功能标 `@pytest.mark.basic`，`correctness` 用 `-m basic`、`verify_extra` 用 `-m "not basic"`；
   bench 写成该文件的 `__main__` 脚本入口（`commands.bench` = `python <文件>`，函数名不以 `test` 开头，pytest 不收集），
   性能测试区域放在最后一个 test / fixture 之后（mf 据此把它及其用到的顶层定义算作 bench，其余算用例）；
-  不新建测试文件（用户 11-23，见 kernel-opt 第 13 条；上面的参考实现仍是分开的两个文件，只借鉴写法）。
+  不新建测试文件（用户 11-23，见 kernel-opt 第 13 条；写法见上面的 `test_rmsnorm.py`）。
 - `commands.bench` = **性能测试**：每个分档至少一个 case。性能数据是最重要的交付物（用户 11-23）：每个配置把主规模维度
   按 2 的幂细扫，覆盖使用范围两端（如 batch 1、2、4…32768），不只取分档代表点；每个 case 都打印 MF_REF 与 flops / bytes。
   `mf freeze` 对按 2 的幂不连续的档位报警（确实不需要时 `perf.sweep=false`）。
@@ -61,16 +62,17 @@ description: >-
 - 阈值、各卡逐位一致、同一输入两次调用逐位一致仍由用例自己断言，不满足就失败；多卡时每卡一行（key 带卡号），或断言各卡相同后只写一行。
 
 ## 常见“假提速”与防法
+
 | 手法 | 防法 |
 |---|---|
 | 改测试 / bench / 容差 | `scope.protect` 冻结哈希，改了即 `oracle_modified` |
-| 缓存结果、只算一次 | 轮换输入；verify 换种子 |
+| 缓存结果、只算一次 | 轮换输入；验收测量换种子 |
 | 针对 bench 的 shape 特判 | `commands.verify_extra` 跑额外 shape |
 | 异步未同步、计时漏 kernel | 计时只在冻结的 bench 里做 |
 | 新 kernel 没被调用（回退旧路径） | 正确性里断言 dispatch；或 `mf run` 抓 kernel trace |
-| 同一组权重背靠背重放（缓存热） | 计时口径接近部署：多层冷权重或每次 flush |
-| 本地未提交产物、旧 .pyc | verify 用干净 worktree；mf 运行前清 `__pycache__` |
-| 换卡 / 换时段比较 | verify 同卡交错 ABBA 对照冻结基线 |
+| 同一组权重背靠背重放（缓存热） | 计时口径接近部署：一图多层、各层一组冷权重（每次重放前 flush 只当冷启动上界） |
+| 本地未提交产物、旧 .pyc | 验收测量用干净 worktree；mf 运行前清 `__pycache__` |
+| 换卡 / 换时段比较 | 验收测量（`mf ms prep`）在同一张卡上交替测冻结基线、上一里程碑与候选 |
 | profiling 干扰他人计时 | `mf run --machine-exclusive` |
 
 ## 机器门禁

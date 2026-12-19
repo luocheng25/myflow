@@ -1,7 +1,7 @@
 # compute bound kernel 的优化方法（用户 11-29；第 11 条 11-30 补充）
 
 适用于大 M 的 Gate/Up / Down 等 compute bound kernel。编排者在调研、计划与报告时**逐个 compute bound kernel**核对下面 11 条是否都验证过（已做 / 试过无效 / 不适用 / 未验证，各附证据，遮盖效果以 ATT 为准），结果写进报告；未验证的写进计划。
-派实现者改这类 kernel 时把这 11 条原样写进 prompt，要求实现报告逐条写明（skill `myflow-lane` 的“必须遵守”里也有原文）。
+派实现者改这类 kernel 时，prompt 用 mf 打印的那句，后面附上 kernel-opt 第 13 条原文与这 11 条，要求实现报告逐条写明（skill `myflow-lane` 的「compute bound kernel」一节有逐字副本，自测比对）。
 
 1. 8 wave，4 wave 为一组：一组 compute，另一组 memory；
 2. memory stage 里面不要包含任何 VALU，尽量使用 SALU；

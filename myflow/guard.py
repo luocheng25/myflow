@@ -187,7 +187,8 @@ def alerts(st, now=None) -> list:
             add("warn", "time", f"时间已用 {st.hours:.1f}h/{mh:g}h")
     mni = int(b.get("max_no_improve") or 0)
     if mni and st.all_stalled:
-        add("crit", "stall", f"所有活跃 lane 都已连续 ≥{mni} 次完整尝试没有 ≥{t['metric']['min_improve']:.0%} 的提升："
+        from myflow.render import pctg
+        add("crit", "stall", f"所有活跃 lane 都已连续 ≥{mni} 次完整尝试没有 ≥{pctg(t['metric']['min_improve'])} 的提升："
                              "停止、彻底换方向或延长预算（需你决定）")
     for ln in st.lanes.values():
         if ln["status"] != "active":
@@ -286,7 +287,7 @@ def alerts(st, now=None) -> list:
     # -- reachability
     if st.ceiling and st.ceiling.get("value") and st.ceiling["value"] < st.target:
         add("ask", "ceiling", f"目标 {st.target:g}× 高于上限估计 {st.ceiling['value']:g}×（{st.ceiling['basis'][:80]}）：要调整目标或接受部分达成吗？")
-    if st.best_verified and st.best_verified["speedup"] >= st.target and st.phase in ("implement", "verify"):
+    if st.best_verified and st.best_verified["speedup"] >= st.target and st.phase in ("implement", "integrate"):
         add("info", "target_met", f"已复核达到目标 {st.best_verified['speedup']:.3f}× ≥ {st.target:g}×：可进入集成/报告")
     if st.corrupt:
         add("crit", "corrupt", f"events.jsonl 有 {st.corrupt} 行无法解析")
@@ -358,11 +359,14 @@ def direction(st, now=None) -> list:
         sig("size", "规模", "ok")
 
     # quality = the entry document stays readable (user request 11-22: easy to understand, not long), and the design
-    # documents next to it keep the template's rules (user request 12-06)
+    # documents next to it keep the template's rules (user request 12-06); 用户 12-18: they are written by the review of
+    # the --final milestone, so nothing asks for them before (the entry document is prep's skeleton until then)
+    from myflow import ms
     entry = t["doc"].get("entry")
     doc = st.dir / "wt" / "_ms" / entry if entry else None
-    if doc and doc.is_file():
-        from myflow import ms
+    if doc and doc.is_file() and not ms.docs_due(st):
+        sig("quality", "质量", "ok", "设计文档在最后一个里程碑（ms plan --final）写，之前不查")
+    elif doc and doc.is_file():
         text = doc.read_text(encoding="utf-8", errors="replace")
         ep = ms.doc_problems(st, text)
         probs = ["入口文档：" + "；".join(ep)] if ep else []

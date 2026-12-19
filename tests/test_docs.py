@@ -205,18 +205,28 @@ class DocGenTest(unittest.TestCase):
 
 class TeachbackTest(MilestoneBase):
     def test_review_lists_design_problems_of_changed_docs(self):
+        """用户 12-18: the design documents are written and checked at the --final milestone; before it the review only
+        hears how GitHub would render the documents it changed."""
         tdir = self.ready()
         self.configure()
         self.ok("set", "t1", 'doc.paths=["docs/*.md"]')
         self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
         self.verify("L1")
-        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
-        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
-        wt, d = tdir / "wt" / "_ms", tdir / "milestones" / "M1"
-        (wt / "docs" / "kernels.md").write_text(kernels_doc().replace(LEGEND, ""))
-        (d / "card.md").write_text("### M1\n**What**: raise SPEED\n**Why**: toy\n")
-        out = self.ok("ms", "review", "t1", "M1", "--session", "r1", "--card", d / "card.md", "-m", "doc")
+        bad = kernels_doc().replace(LEGEND, "") + "\n<div>\n## 不渲染\n"
+        for mid, final in (("M1", ()), ("M2", ("--final",))):
+            self.ok("ms", "plan", "t1", mid, "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1",
+                    *final)
+            self.ok("ms", "prep", "t1", mid, "--lane", "L1")
+            wt, d = tdir / "wt" / "_ms", tdir / "milestones" / mid
+            (wt / "docs" / "kernels.md").write_text(bad)
+            (d / "card.md").write_text(f"### {mid}\n**What**: raise SPEED\n**Why**: toy\n")
+            out = self.ok("ms", "review", "t1", mid, "--session", "r1", "--card", d / "card.md", "-m", "doc")
+            self.assertIn("⚠ docs/kernels.md 渲染：第", out)
+            if not final:
+                self.assertNotIn("流程图没有图例", out)
+                self.assertNotIn("⚠ 入口文档", out)  # prep's skeleton is not the design document yet
+                self.ok("ms", "drop", "t1", mid, "the last one after all")
         self.assertIn("⚠ docs/kernels.md：1 张流程图没有图例", out)
         self.assertIn("改完重新 mf ms review", out)
 
@@ -276,6 +286,7 @@ class TeachbackTest(MilestoneBase):
         self.answers(d, "tb2", {1: ("只读入口文档", 2, 2, 0, 0), 2: ("展开层", 1, 1, 0, 0), 3: ("全文", 5, 4, 1, 0)})
         self.ok("teachback", "check", "t1", "--tag", "tb2")
         (wt / "docs" / "kernels.md").write_text(kernels_doc().replace("grid = 64 × 每列块 32 个 X", "取值见折叠的表"))
+        append_event(tdir, "phase", "报告", by="mf", phase="report", round=1)  # due at the report (and the --final one)
         sig = {s["code"]: s for s in guard.direction(self.st())}["quality"]
         self.assertEqual(sig["level"], "warn", sig)
         self.assertIn("kernels.md：展开层把取值推给折叠", sig["msg"])

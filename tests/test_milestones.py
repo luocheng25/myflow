@@ -224,9 +224,16 @@ class MilestoneTest(MilestoneBase):
         self.assertIsNone(prep["attempt"])
         self.assertAlmostEqual(prep["inc"]["speedup"], 1.6 / 1.3, delta=0.06)
         self.assertAlmostEqual(prep["cum"]["speedup"], 1.6, delta=0.08)
+        self.assertEqual((prep["inc"]["arms"], prep["cum"]["arms"]), (3, 3))
+        self.assertIn("三方交替 2 轮", render.ms_text(self.st(), self.st().milestones["M2"]))  # not "ABBA 2 对"
         self.roles("t1", "M2", tdir, wt)
         out = self.ok("ms", "close", "t1", "M2", "--next", "done")
         self.assertIn("复用", out)  # only documents changed since the verify: correctness is not run again
+        msg = git("log", "-1", "--format=%B", self.st().milestones["M2"]["close"]["commit"], cwd=self.repo)
+        self.assertIn("three-arm, 2 rounds", msg)
+        self.assertNotIn("ABBA", msg)
+        self.ok("report", "t1")
+        self.assertIn("三方交替 2 轮", (tdir / "REPORT.md").read_text())
 
     def test_docs_only_commit_reuses_the_verify_of_its_runtime_tree(self):
         """User request 12-09: a new commit that changed only documents (e.g. the previous milestone's closing documents
@@ -283,6 +290,45 @@ class MilestoneTest(MilestoneBase):
         git("checkout", "HEAD~1", "--", "test_kernel.py", cwd=iwt)
         git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "keep the test", cwd=iwt)
         self.assertIn("复用复核", self.ok("ms", "prep", "t1", "M2", "--lane", "int"))
+
+    def test_closing_conflict_is_resolved_in_an_integration_lane(self):
+        """The lane started from the closing candidate and the review wrote the same document: prep cannot bring the
+        close commit in. Merging it by hand in that lane would bring the review's test change into a lane whose tests are
+        checked against the candidate before it (oracle_modified); an integration lane from the closed milestone has it
+        in its start, and the hint says so."""
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", 'scope.allow=["kernel.py","docs/**"]', "--why", "lanes keep the design documents current")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.6", "--type", "perf", "--expect", "1.2", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "in M1")
+        self.ok("lane", "new", "t1", "L2", "--direction", "more speed")  # from M1's candidate while M1 is reviewed
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        (tdir / "wt" / "L2" / "docs").mkdir()
+        (tdir / "wt" / "L2" / "docs" / "ENTRY.md").write_text("# L2 的说明\n")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        n = self.st().attempts[-1]["n"]
+        wt, d = tdir / "wt" / "_ms", tdir / "milestones" / "M1"
+        (wt / "test_kernel.py").write_text((wt / "test_kernel.py").read_text() + "assert kernel.run([1]) == [2]\n")
+        (d / "card.md").write_text("### M1\n**What**: raise SPEED\n")
+        self.ok("ms", "review", "t1", "M1", "--session", "rv", "--card", d / "card.md", "--tests-why", "加 run([1])")
+        self.ok("ms", "close", "t1", "M1", "--next", "M2")
+        rc, out = mf("ms", "prep", "t1", "M2", "--lane", "L2")
+        self.assertEqual(rc, 3, out)
+        self.assertIn(f"lane new t1 <名字> --from M1 --merge L2@{n} --direction", out)
+        rc, out = mf("lane", "new", "t1", "int", "--from", "M1", "--merge", f"L2@{n}", "--direction", "M2 on M1")
+        self.assertEqual(rc, 2, out)  # recorded with the conflict to resolve
+        iwt = tdir / "wt" / "int"
+        git("checkout", "--theirs", "kernel.py", cwd=iwt)  # the candidate's code (M1's is in it)
+        git("checkout", "--ours", "docs/ENTRY.md", cwd=iwt)  # M1's document
+        git("add", "kernel.py", "docs/ENTRY.md", cwd=iwt)
+        git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "merge L2 onto M1", cwd=iwt)
+        out = self.ok("ms", "prep", "t1", "M2", "--lane", "int")  # the review's test is in the trusted start
+        self.assertIn("复用", out)  # the candidate's runtime tree: measured by the refused prep already
+        self.assertEqual(self.st().milestones["M2"]["prep"]["inc"]["verdict"], "improved")
 
     def test_verify_counts_only_for_the_same_runtime_tree(self):
         """_pick_verify matches the runtime tree, not the commit: other code is measured again (even a comment), a
@@ -468,6 +514,11 @@ class MilestoneTest(MilestoneBase):
         self.assertIn(f"读 prep 的三份结果并写进卡片 {tdir / 'milestones' / 'M1' / 'card.md'}：功能（日志 "
                       f"{v['correctness']['log']}）、性能（vs frozen base", out)
         self.assertIn("、静态核对（未设置 commands.static_check）。", out)
+        self.assertIn("the full table is written at the last milestone»", (tdir / "milestones" / "M1" / "card.md").read_text())
+        entry = tdir / "wt" / "_ms" / "docs" / "ENTRY.md"
+        self.assertFalse(ms.entry_written(st, tdir / "wt" / "_ms"))  # prep's skeleton: the commit message does not link it
+        entry.write_text(entry.read_text() + "\n已有的设计\n")
+        self.assertTrue(ms.entry_written(st, tdir / "wt" / "_ms"))
         self.assertIn("本里程碑不是最后一个：只写卡片和用例，不改入口文档与 kernels.md（它们在最后一个里程碑统一写；"
                       "prep 自动填的 mf 生成块照旧）", out)
         self.assertNotIn("更新入口文档", out)
@@ -477,6 +528,7 @@ class MilestoneTest(MilestoneBase):
                 "--final")
         out = self.ok("ms", "prep", "t1", "M2", "--lane", "L1")
         self.assertIn("本里程碑是任务的最后一个：更新入口文档", out)
+        self.assertIn("the full table is in the entry doc»", (tdir / "milestones" / "M2" / "card.md").read_text())
         self.assertIn("按现在的设计写入口文档与 kernels.md；复核记录之后、ms close 之前由编排者做一次听讲（mf teachback prep / "
                       "check）；没过按修订单补写一轮、重新 ms review，不重测。", out)
         self.assertIn("、静态核对（未设置 commands.static_check）。", out)
@@ -1076,6 +1128,7 @@ class RelayAndProgressTest(MilestoneBase):
         """User request 11-22: no manual phase steps; the plan is shown, and asked only when it leaves the promise."""
         tdir, wt, c1 = self.milestone1()  # M1 closed and pushed with the promise "next: M2"
         self.assertEqual(self.st().phase, "integrate")  # prep moved it
+        self.assertNotIn("verify", render.shown_phases(self.st()))  # no action enters it: not drawn as a skipped step
         self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.6", "--hours", "2")  # an update in the same direction
         self.assertEqual((self.st().phase, self.st().round), ("plan", 2))  # a new round starts
         self.ok("lane", "new", "t1", "L2", "--direction", "more speed")
@@ -1528,18 +1581,26 @@ class CliAndDirectionTest(Base):
 
     def test_quality_signal_is_the_entry_document_budget(self):
         """User request 11-22: the entry document is a design document a tech lead reads in 10 minutes: within its line
-        budget, one thing per line, no process traces. mf's blocks and the template's comment hints are not read."""
+        budget, one thing per line, no process traces. mf's blocks and the template's comment hints are not read.
+        用户 12-18: it is written by the review of the --final milestone; nothing asks for it before."""
         tdir = self.ready()
         self.ok("set", "t1", "doc.entry=docs/ENTRY.md", "doc.max_lines=5")
         append_event(tdir, "ms.plan", "title M1", id="M1", type="perf", expect=1.1, commitment="committed")
         doc = tdir / "wt" / "_ms" / "docs" / "ENTRY.md"
         doc.parent.mkdir(parents=True)
-        doc.write_text("# x\n<!-- mf:perf -->\n" + "generated\n" * 50 + "<!-- /mf:perf -->\n"
-                       "<!-- a hint\n  for the writer -->\n[link](" + "y" * 200 + ") prose\n")
+        doc.write_text("# x\n" + "<一句话：这是什么。>\n" * 9)  # prep's skeleton: not written yet
 
         def quality():
             return next(d for d in guard.direction(self.st()) if d["code"] == "quality")
 
+        self.assertEqual((quality()["level"], quality()["msg"]), ("ok", "设计文档在最后一个里程碑（ms plan --final）写，之前不查"))
+        self.assertNotIn("ms_quality", {a["code"] for a in guard.alerts(self.st())})
+        append_event(tdir, "ms.plan", "", id="M1", final=True)
+        append_event(tdir, "ms.prep", "", by="mf", id="M1", size={"lines": 10}, tree="x", parent="p", candidate="c",
+                     runtime_tree="r", wt=str(tdir / "wt" / "_ms"))  # the last milestone is being closed
+        self.assertEqual(quality()["level"], "warn")
+        doc.write_text("# x\n<!-- mf:perf -->\n" + "generated\n" * 50 + "<!-- /mf:perf -->\n"
+                       "<!-- a hint\n  for the writer -->\n[link](" + "y" * 200 + ") prose\n")
         self.assertEqual(quality()["level"], "ok", quality())  # 2 lines a reader sees; a link target is not read
         doc.write_text(doc.read_text() + "\n\n" * 5 + "more\n" * 2 + "| " + "y" * 200 + " |\n" + "x" * 130
                        + "\nsee runs/abc/out.log and V3\n")  # a long table row is not prose

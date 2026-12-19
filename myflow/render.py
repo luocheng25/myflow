@@ -238,6 +238,11 @@ def pct(x) -> str:
     return f"±{x:.2f}%" if x < 1 else f"±{x:.1f}%"
 
 
+def pctg(x) -> str:
+    """A configured fraction as a percentage, as precise as it was set: 0.02 -> 2%, 0.005 -> 0.5%."""
+    return f"{float(x or 0) * 100:g}%"
+
+
 def gpu_txt(g, gpus=None) -> str:
     if gpus and len(gpus) > 1:  # a multi-GPU lease (gpu.count > 1)
         return "GPU" + ",".join(map(str, gpus))
@@ -280,9 +285,11 @@ def lane_color(st: State, lane) -> str:
 
 
 def shown_phases(st: State) -> list:
-    """Phases to draw: the bootstrap step only exists for new operators."""
-    used = st.bootstrap or st.phase == "bootstrap" or any(h["phase"] == "bootstrap" for h in st.phase_hist)
-    return [p for p in PHASES if p != "bootstrap" or used]
+    """Phases to draw: the bootstrap step only exists for new operators, the verify step only for tasks that entered
+    it (the old `mf verify`; since 11-22 mf ms prep measures and no action enters it)."""
+    seen = {h["phase"] for h in st.phase_hist} | {st.phase}
+    used = {"bootstrap": bool(st.bootstrap) or "bootstrap" in seen, "verify": "verify" in seen}
+    return [p for p in PHASES if used.get(p, True)]
 
 
 def phase_label(st: State) -> str:
@@ -342,6 +349,17 @@ def _verify_n(st: State, n):
         if v.get("n") == n:
             return v
     return None
+
+
+def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
+    """How an acceptance measurement ran: one three-arm run (frozen base / previous milestone / candidate) or ABBA.
+    x: a verify, or prep's summary of one (st given: a summary recorded before it carried arms reads its verify)."""
+    arms = x.get("arms")
+    if arms is None and st is not None and x.get("v") is not None:
+        arms = (_verify_n(st, x["v"]) or {}).get("arms")
+    if zh:
+        return f"三方交替 {x.get('pairs')} 轮" if arms == 3 else f"ABBA {x.get('pairs')} 对"
+    return f"three-arm, {x.get('pairs')} rounds" if arms == 3 else f"ABBA {x.get('pairs')} pairs"
 
 
 def ms_status(st: State, m: dict, current=None) -> str:
@@ -478,7 +496,8 @@ def ms_text(st: State, m: dict) -> str:
         for k, label in (("inc", "增量"), ("cum", "累计")):
             x = prep.get(k)
             if x:
-                L.append(f"  {label} {fx(x['speedup'])} {x['verdict']} V{x['v']} ABBA {x['pairs']} 对 {gpu_txt(x.get('gpu'), x.get('gpus'))}")
+                L.append(f"  {label} {fx(x['speedup'])} {x['verdict']} V{x['v']} {how_measured(x, st)} "
+                         f"{gpu_txt(x.get('gpu'), x.get('gpus'))}")
     for r in ("tests", "writer", "verifier", "review"):
         rec = (m.get("roles") or {}).get(r)
         if rec:
@@ -536,7 +555,7 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
         heads, extra, legend = perf_cols(st, [c for c, _ in cases], pa, pb, ("基线", "当前"))
         # the per-case numbers stay verifiable but folded: the design document states the conclusion per tier
         perf = [f"最近的性能里程碑 {latest['id']}：相对冻结基线 {fx(cum.get('speedup'))}{vs}（mf 复核 V{cum.get('n')}："
-                f"同卡 ABBA {cum.get('pairs')} 对，{gpu_txt(cum.get('gpu'), cum.get('gpus'))}，噪声 {pct(cum.get('noise'))}）。", "",
+                f"{how_measured(cum)}，{gpu_txt(cum.get('gpu'), cum.get('gpus'))}，噪声 {pct(cum.get('noise'))}）。", "",
                 f"<details><summary>逐 case（{len(cases)} 个，mf 生成）</summary>", "",
                 "| case | 基线 | 当前 | 累计加速 | 增量加速 |" + "".join(f" {h} |" for h in heads),
                 "|---" * (5 + len(heads)) + "|"]
@@ -893,7 +912,7 @@ def text_attempt(st: State, n: int) -> str:
     for v in [v for v in st.verifies if v.get("attempt") == n]:
         what = f"增量 V{v.get('n')}（对 {v.get('against_ms') or str(v.get('against'))[:9]}）" if v.get("against") else f"复核 V{v.get('n')}"
         L.append(f"  {what}: {STATUS_ZH.get(v.get('verdict'), v.get('verdict'))} {fx(v.get('speedup'))} "
-                 f"噪声{pct(v.get('noise'))} ABBA {v.get('pairs')} 对 {gpu_txt(v.get('gpu'), v.get('gpus'))} {v.get('reason', '')}")
+                 f"噪声{pct(v.get('noise'))} {how_measured(v)} {gpu_txt(v.get('gpu'), v.get('gpus'))} {v.get('reason', '')}")
     if a.get("note"):
         L.append(f"  备注: {a['note']}")
     L.append(f"  运行目录: {_rel(st, a.get('run'))}")
@@ -1104,12 +1123,16 @@ def _attempt_details(st: State, a: dict) -> str:
     parts = [f"<div>想法：{esc(a.get('idea', ''))} {('· 假设 ' + esc(a['hyp'])) if a.get('hyp') else ''}</div>",
              f"<div>提交 <code>{esc(str(a.get('commit', ''))[:12])}</code> · +{d.get('ins', 0)}/-{d.get('del', 0)} · "
              f"{esc(', '.join(d.get('names', [])[:8]))}</div>"]
-    for key in ("correctness", "bench"):
+    for key in ("correctness", "verify_extra", "bench"):
         r = a.get(key)
         if r:
             g = r.get("gate_before")
             parts.append(f"<div>{key}: rc={r.get('rc')} · {r.get('dur')}s · {gpu_txt(r.get('gpu'), r.get('gpus'))}"
                          f"{(' · 门禁 ' + _gate_txt(g) + '/' + _gate_txt(r.get('gate_after'))) if g else ''} · {_link(st, r.get('log'), 'log')}</div>")
+    if a.get("golden"):  # 用户 12-18
+        parts.append(f"<div>{esc(golden.line(a['golden']))}</div>")
+        if a["golden"].get("n_missing"):
+            parts.append(f"<div class='muted'>金标里有、这次没输出：{esc('、'.join(a['golden']['missing'][:10]))}</div>")
     if a.get("problems"):
         parts.append("<div class='crit'>问题：" + esc("; ".join(a["problems"][:10])) + "</div>")
     if a.get("note"):
@@ -1156,7 +1179,7 @@ def html_task(st: State, served: bool = False) -> str:
     b = t["budget"]
     kp = [("基线", f"{len(fz.get('baseline', {}))} cases" if fz else "未冻结",
            f"噪声 {pct(fz.get('noise'))} · {gpu_txt(fz.get('gpu'), fz.get('gpus'))}" if fz else ""),
-          ("最佳·已复核", fx(bv and bv["speedup"]), f"A{bv.get('attempt')} {bv.get('lane')} · ABBA {bv.get('pairs')}对" if bv else "尚无复核"),
+          ("最佳·已复核", fx(bv and bv["speedup"]), f"A{bv.get('attempt')} {bv.get('lane')} · {how_measured(bv)}" if bv else "尚无复核"),
           ("最佳·自测", fx(bs and bs["speedup"]), f"A{bs.get('n')} {bs.get('lane')} · 未配对" if bs else ""),
           ("目标", f"{st.target:g}×", _pbar(s["progress"])),
           ("上限估计", f"{st.ceiling['value']:g}×" if st.ceiling else "—", esc(st.ceiling["basis"][:40]) if st.ceiling else "plan 阶段给出"),
@@ -1212,9 +1235,10 @@ def html_task(st: State, served: bool = False) -> str:
                        f"{(' <b>增量</b> 对 ' + esc(v.get('against_ms') or str(v.get('against'))[:9])) if v.get('against') else ''}</td>"
                        f"<td><span class='tag {esc(v.get('verdict'))}'>{esc(STATUS_ZH.get(v.get('verdict'), v.get('verdict')))}</span></td>"
                        f"<td class='num'><b>{fx(v.get('speedup'))}</b></td><td class='num'>{'' if v.get('against') else fx(v.get('claim'))}</td>"
-                       f"<td class='num'>{pct(v.get('noise'))}</td><td>{v.get('pairs')}对 {gpu_txt(v.get('gpu'), v.get('gpus'))}</td>"
+                       f"<td class='num'>{pct(v.get('noise'))}</td><td>{how_measured(v)} {gpu_txt(v.get('gpu'), v.get('gpus'))}</td>"
                        f"<td>{esc(v.get('reason', ''))} {_link(st, v.get('run'), 'run')}</td></tr>" for v in st.verifies[::-1])
-        body.append("<div class='card'><h2>独立复核（干净 worktree + 同卡 ABBA；默认对照冻结基线，“增量”对照上一里程碑）</h2><table><tr><th>#</th><th>时间</th>"
+        body.append("<div class='card'><h2>独立复核（干净 worktree，同卡交替测量：ABBA 或三方交替；默认对照冻结基线，“增量”对照上一里程碑）</h2>"
+                    "<table><tr><th>#</th><th>时间</th>"
                     "<th>对象</th><th>结论</th><th class='num'>复核</th><th class='num'>自测</th><th class='num'>噪声</th><th>方式</th>"
                     f"<th>说明</th></tr>{rows}</table></div>")
     if st.hyps:
@@ -1337,7 +1361,8 @@ def html_index(states: list, served: bool = False) -> str:
     table = ("<div class='card'><h2>全部任务（L0）</h2><table><tr><th></th><th>任务</th><th>阶段</th><th class='num'>最佳·复核</th>"
              "<th class='num'>自测</th><th class='num'>目标</th><th>进度</th><th class='num'>尝试</th><th class='num'>lanes</th>"
              f"<th>里程碑 · 下一步</th><th>最后活动</th><th>需要你</th><th>首要预警</th></tr>{rows}</table></div>")
-    legend = ("<div class='muted'>● 绿=正常 黄=预警 红=必须处理 · 最佳·复核 = 干净 worktree 里 ABBA 同卡对照冻结基线的结果；"
+    legend = ("<div class='muted'>● 绿=正常 黄=预警 红=必须处理 · 最佳·复核 = 干净 worktree 里同卡交替测量（ABBA 或三方交替）"
+              "对冻结基线的结果；"
               "自测 = lane 自己的未配对测量（仅供参考）</div>")
     return _page("myflow · 全部任务", table + legend)
 
@@ -1367,7 +1392,7 @@ def overview_md(states: list) -> str:
         needs += [f"- **{st.id}** {ICON[a['level']]} {a['msg']}" for a in s["needs"]]
     if needs:
         L += ["", "## 需要你处理", *needs]
-    L += ["", "健康：🟢 正常 ⚠ 预警 ✖ 必须处理 · 最佳·复核 = 干净 worktree + 同卡 ABBA；自测 = lane 未配对测量。"
+    L += ["", "健康：🟢 正常 ⚠ 预警 ✖ 必须处理 · 最佳·复核 = 干净 worktree + 同卡交替测量（ABBA 或三方交替）；自测 = lane 未配对测量。"
                "详情：各任务 STATUS.md / dashboard.html，或 `mf serve`。"]
     return "\n".join(L) + "\n"
 

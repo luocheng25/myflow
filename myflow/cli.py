@@ -455,7 +455,8 @@ def _bench_steady(st: State, ctx: dict, lease: Lease, out_dir: Path, timeout: in
         shutil.rmtree(kept, ignore_errors=True)
         out_dir.rename(kept)
         redone.append({"run": out_dir.name, "regime": round(g, 4), "log": str(kept / "out.log")})
-        print(f"[mf] {out_dir.name}：对照实现是冻结时的 {g:.3f}×（超出 ±{lim:.0%}）：机器状态不同，{wait}s 后重跑这一轮", flush=True)
+        print(f"[mf] {out_dir.name}：对照实现是冻结时的 {g:.3f}×（超出 ±{render.pctg(lim)}）：机器状态不同，{wait}s 后重跑这一轮",
+              flush=True)
         time.sleep(wait)
     return r
 
@@ -463,7 +464,7 @@ def _bench_steady(st: State, ctx: dict, lease: Lease, out_dir: Path, timeout: in
 def _regime_reason(r: dict, label: str, st: State) -> str:
     v = st.task["verify"]
     return (f"{label} 重跑 {v.get('regime_retries', 8)} 次后对照实现仍是冻结时的 {r.get('regime', 0):.3f}×"
-            f"（超出 ±{float(v.get('max_regime', 0.02)):.0%}）：机器状态没有恢复，结果无效；稍后重跑")
+            f"（超出 ±{render.pctg(v.get('max_regime', 0.02))}）：机器状态没有恢复，结果无效；稍后重跑")
 
 
 def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "correctness",
@@ -1035,14 +1036,14 @@ def _judge(res: dict, t: dict, data: dict, against) -> tuple:
         verdict, reason = "error", f"missing cases: {', '.join(res['missing'][:8])}"
     elif noise > max_noise:  # a disturbed window: its 2×noise band would call almost anything "no gain"
         data["regressed"] = []
-        return "noisy", (f"噪声 ±{noise:.1%} 超过上限 ±{max_noise:.0%}（verify.max_noise）：测量窗口受其他作业干扰，"
+        return "noisy", (f"噪声 ±{noise:.1%} 超过上限 ±{render.pctg(max_noise)}（verify.max_noise）：测量窗口受其他作业干扰，"
                          f"结果无效（不计入挑结果）；机器安静后重跑")
     elif sp >= 1 + max(mi, 2 * noise):
         verdict = "improved"
     elif sp <= 1 - max(0.01, 2 * noise):
         verdict = "regression"
     else:
-        verdict, reason = "no_gain", f"|Δ| < max(min_improve {mi:.0%}, 2×noise {2 * noise:.1%})"
+        verdict, reason = "no_gain", f"|Δ| < max(min_improve {render.pctg(mi)}, 2×noise {2 * noise:.1%})"
     mcr = float(t["verify"].get("max_case_regress", 0.02))
     data["regressed"] = [c for c, d in res["per_case"].items() if d["speedup"] < 1 - max(mcr, 2 * d["noise"])]
     if data.get("claim") and sp and not against:  # the claim is vs the frozen base, not vs a milestone
@@ -1055,7 +1056,7 @@ def _record_verify(st: State, lane, at: dict, data: dict, verdict, reason, again
     ev = append_event(st.dir, "verify", f"A{at.get('n')}{vs} {verdict}", lane=lane, by="mf", counter="verify",
                       verdict=verdict, reason=reason, **data)
     what = f"增量（对 {against_ms or against[:9]}）" if against else "复核"
-    how = f"三方交替 {data.get('pairs')} 轮" if data.get("arms") == 3 else f"ABBA {data.get('pairs')} 对"
+    how = render.how_measured(data)
     print(f"V{ev['data']['n']} A{at.get('n')} [{lane}] {render.STATUS_ZH.get(verdict, verdict)}  "
           f"{what} {render.fx(data.get('speedup'))}（{how}，{render.gpu_txt(data.get('gpu'), data.get('gpus'))}，"
           f"噪声 {render.pct(data.get('noise'))}）"
@@ -1466,7 +1467,7 @@ def cmd_report(a):
         who = (f"最后收尾的里程碑 {shipped[0]['id']}（推送的代码），" if shipped else "") + \
             (f"A{final.get('attempt')} " if final.get("attempt") is not None else "") + f"[{final.get('lane')}]"
         L += [f"**{render.fx(final['speedup'])}**（{who}，提交 `{final['commit'][:12]}`，V{final.get('n')}，"
-              f"ABBA {final.get('pairs')} 对，{render.gpu_txt(final.get('gpu'), final.get('gpus'))}，噪声 {render.pct(final.get('noise'))}，结论 {final.get('verdict')}）", ""]
+              f"{render.how_measured(final)}，{render.gpu_txt(final.get('gpu'), final.get('gpus'))}，噪声 {render.pct(final.get('noise'))}，结论 {final.get('verdict')}）", ""]
         if best and best is not final:
             L += [f"最佳复核：{render.fx(best['speedup'])}（V{best.get('n')}，[{best.get('lane')}]，提交 `{best['commit'][:12]}`）"
                   "——不是推送的代码，只作参考。", ""]
@@ -1700,11 +1701,13 @@ def build_parser() -> argparse.ArgumentParser:
         return sp
 
     # -- you
-    s = cmd("status", cmd_status, "overview of all tasks; with a task: roadmap, alerts, lanes; M3 / A7: one milestone / attempt")
+    s = cmd("status", cmd_status, "overview of all tasks; with a task: roadmap, alerts, lanes; M3 / A7: one milestone / "
+                                  "attempt. Also rewrites the task's STATUS.md and dashboard.html and the overview in the "
+                                  "myflow home (index.html, STATUS.md); --json only reads")
     s.add_argument("task", nargs="?")
     s.add_argument("item", nargs="?", help="M3 (milestone) or A7 (attempt)")
     s.add_argument("--lane")
-    s.add_argument("--json", action="store_true")
+    s.add_argument("--json", action="store_true", help="print JSON; writes nothing")
 
     s = cmd("serve", cmd_serve, "local web dashboard: renders Markdown, approve questions, leave messages")
     s.add_argument("--host", default="127.0.0.1")

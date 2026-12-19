@@ -435,6 +435,29 @@ def design_problems(text: str) -> list:
     return out + docgen.problems(text)
 
 
+def docs_due(st: State) -> bool:
+    """用户 12-18: the entry document and kernels.md are written once, by the review of the milestone planned with
+    --final; before that the entry document is prep's skeleton and nothing checks them. Due from the moment that
+    milestone is being closed, and at the report."""
+    return st.phase in ("report", "done") or any(m.get("final") and m["status"] in ("closing", "done")
+                                                  for m in st.milestones.values())
+
+
+def entry_written(st: State, wt) -> bool:
+    """Is the entry document in worktree `wt` more than the skeleton prep writes from templates/ENTRY.md (mf's
+    generated blocks and the template's comment hints aside)?"""
+    entry = st.task["doc"].get("entry")
+    p = Path(wt) / entry if entry else None
+    if not (p and p.is_file()):
+        return False
+    tpl = (PKG_ROOT / "templates" / "ENTRY.md").read_text(encoding="utf-8")
+
+    def lines(text):
+        return [ln.rstrip() for ln in _reader_text(text).splitlines() if ln.strip()]
+
+    return lines(p.read_text(encoding="utf-8")) != lines(tpl.replace("{{title}}", st.task.get("title") or st.id))
+
+
 def design_docs(st: State, wt: Path) -> list:
     """The task's documents that sit next to its entry document (README + kernels.md ...): [(path, text)]."""
     entry = st.task["doc"].get("entry")
@@ -649,13 +672,14 @@ def _pipeline_base(st: State, candidate: str, parent: str, what: str):
                     f"`mf lane new {st.id} <名字> --from {st.last_ms['id'] if st.last_ms else 'base'} --merge <lane>`")
 
 
-def _merge_close(st: State, candidate: str, parent: str, last: dict, mid: str) -> str:
+def _merge_close(st: State, candidate: str, parent: str, last: dict, mid: str, src=None) -> str:
     """Bring the previous milestone's closing changes (documents and tests only) into a candidate that grew from that
     milestone's prep candidate, and check that the code is unchanged, so measurements of the candidate stay valid.
 
     A close commit is a squash onto the milestone before it, so a plain merge would use an older merge base and see
     the code change twice. The closing changes are therefore merged as a delta on top of the prep candidate, and the
-    result is recorded with the close commit as second parent."""
+    result is recorded with the close commit as second parent. src: what to merge into an integration lane when this
+    conflicts (lane@attempt), None for the bootstrap worktree."""
     repo = _repo(st)
     pc = last["prep"]["candidate"]
     wt = st.dir / "wt" / "_merge"
@@ -670,8 +694,18 @@ def _merge_close(st: State, candidate: str, parent: str, last: dict, mid: str) -
             git(["merge", "--abort"], wt)
         except MfError:
             pass
-        raise MfRefused(f"自动合并 {last['id']} 的收尾提交时冲突（下一个里程碑和复核改了同一个文档 / 用例文件）：在实现者的 worktree 里 "
-                        f"合并 {parent[:12]} 的文档 / 用例改动并提交，再 prep。\n{str(e)[:600]}")
+        if src is None:  # the bootstrap worktree: nothing is frozen yet
+            how = f"在 bootstrap worktree 里合并 {parent[:12]}（{last['id']} 的收尾提交）、解决冲突并提交，再 prep"
+        else:  # a lane's tests stay checked against its start (the prep candidate): merging the review's tests there
+            # is oracle_modified; a lane from the closed milestone has them in its start. The close commit is a squash
+            # onto the milestone before, so that merge also meets the code twice: the candidate's version is right
+            how = (f"从 {last['id']} 新建一条集成 lane 并入候选：{cli.MF} lane new {st.id} <名字> --from {last['id']} "
+                   f"--merge {src} --direction \"{mid}：并入 {last['id']} 的收尾\"；在它的 worktree 里解决冲突：代码文件取候选的"
+                   f"（git checkout --theirs <文件>：它已含 {last['id']} 的代码），文档 / 用例以 {last['id']} 的为准、补上候选的改动；"
+                   f"提交后 {cli.MF} ms prep {st.id} {mid} --lane <名字>（运行时代码与候选相同，复用已有的测量）。不要在原 lane 里合并："
+                   f"它的用例以 {last['id']} 收尾前的候选为准，并入复核改过的用例后 mf try 会判 oracle_modified")
+        raise MfRefused(f"自动合并 {last['id']} 的收尾提交时冲突（下一个里程碑和复核改了同一个文档 / 用例文件）：{how}。\n"
+                        f"{str(e)[:600]}")
     merged = commit_tree(wt, git(["rev-parse", "HEAD^{tree}"], wt), candidate,
                          f"mf {st.id}: 合并 {last['id']} 的收尾提交（文档 / 用例）到 {mid} 的候选", also=[parent])
     pins = pins_now(st)
@@ -813,7 +847,8 @@ def _vsum(v) -> dict:
     if not v:
         return None
     return {"v": v.get("n"), "speedup": v.get("speedup"), "verdict": v.get("verdict"), "noise": v.get("noise"),
-            "pairs": v.get("pairs"), "gpu": v.get("gpu"), **({"gpus": v["gpus"]} if v.get("gpus") else {}),
+            "pairs": v.get("pairs"), **({"arms": v["arms"]} if v.get("arms") else {}), "gpu": v.get("gpu"),
+            **({"gpus": v["gpus"]} if v.get("gpus") else {}),
             "regressed": v.get("regressed") or [], "against_ms": v.get("against_ms")}
 
 
@@ -984,13 +1019,16 @@ def _card_skeleton(st: State, m: dict, prep: dict) -> str:
     P = ({"what": "«≤3 行：改了什么，用评审能核对的说法»",
           "why": "«≤3 行：需求或瓶颈 → 改法 → 为何正确 / 为何更快；数值是否逐位不变，否则给误差界»",
           "dev": "«无 | 计划是什么 → 实际怎么做 → 原因（含与上游 / 参照实现的差异）»",
-          "cov": "«本里程碑新增 / 改动的逻辑由哪些用例覆盖（基本功能 / 性能 / 其他）；全表见入口文档的测试覆盖一节»",
+          "cov": "«本里程碑新增 / 改动的逻辑由哪些用例覆盖（基本功能 / 性能 / 其他）；"
+                 + ("全表见入口文档的测试覆盖一节»" if m.get("final") else "全表在最后一个里程碑写»"),
           "known": "«无 | 一行一条»",
           "next": "（收尾时由 mf 按计划卡生成，这里写的会被替换）"} if zh else
          {"what": "«≤3 lines: what changed, in terms a reviewer can check»",
           "why": "«≤3 lines: need or bottleneck → change → why correct/faster; numerics bit-exact or the error bound»",
           "dev": "«none | planned → done instead → why (including differences from upstream/reference)»",
-          "cov": "«which tests cover the logic added/changed here (basic / performance / other); the full table is in the entry doc»",
+          "cov": "«which tests cover the logic added/changed here (basic / performance / other); "
+                 + ("the full table is in the entry doc»" if m.get("final") else
+                    "the full table is written at the last milestone»"),
           "known": "«none | one per line»",
           "next": "(generated by mf at close from the plan cards; anything written here is replaced)"})
     perf = perf_line(st, prep) or ("无性能主张" if zh else "no performance claim")
@@ -1055,8 +1093,8 @@ def perf_line(st: State, prep: dict) -> str:
         v = (VERDICT_ZH.get(x["verdict"], x["verdict"]) if zh else x["verdict"]) if verdict else ""
         gpu = render.gpu_txt(x.get("gpu"), x.get("gpus"))
         if zh:
-            return f"{v + '，' if v else ''}V{x['v']}，同卡 ABBA {x['pairs']} 对，{gpu}"
-        return f"{v + ', ' if v else ''}V{x['v']}, ABBA {x['pairs']} pairs, {gpu}"
+            return f"{v + '，' if v else ''}V{x['v']}，{render.how_measured(x, st)}，{gpu}"
+        return f"{v + ', ' if v else ''}V{x['v']}, {render.how_measured(x, st, zh=False)}, {gpu}"
 
     if inc and cum and inc.get("v") == cum.get("v") and inc.get("note"):  # 用户 12-18: re-frozen after the previous one
         if zh:
@@ -1103,10 +1141,9 @@ def commit_message(st: State, m: dict, nxt: list) -> str:
     size = prep.get("size") or {}
     lines = [f"[{m['id']}] {m.get('title', '')}"[:100], "", card, ""]
     url = entry_url(st, m["id"])
-    if url:
-        lines += [f"入口文档（渲染版的设计说明：总体设计、关键决策、性能与精度、测试覆盖）：{url}" if zh else
-                  f"Entry document (rendered design document: design, key decisions, performance and accuracy, "
-                  f"test coverage): {url}", ""]
+    if url and (m.get("final") or entry_written(st, prep["wt"])):  # not prep's skeleton (用户 12-18: written at the end)
+        lines += [f"入口文档（渲染版：总体设计、关键决策、性能与精度、测试覆盖）：{url}" if zh else
+                  f"Entry document (rendered: design, key decisions, performance and accuracy, test coverage): {url}", ""]
     tests = max((r for r in m["roles"].values() if r and r.get("tests_files")), key=lambda r: r["t"], default=None)
     if tests:
         lines.append(f"改动已有用例：{', '.join(tests['tests_files'][:6])}；说明（复核）：{tests['tests_why']}" if zh else
@@ -1384,6 +1421,7 @@ def cmd_prep(a):
         if at.get("status") != PASS:
             raise MfRefused(f"A{at.get('n')} did not pass ({at.get('status')})")
         candidate, attempt = at["commit"], at.get("n")
+        merge_src = f"{lane}@{attempt}" if attempt else "<它合并的 lane>@<尝试>"  # an integration lane's head
         last_pipe = _pipeline_base(st, candidate, parent, f"A{attempt}" if attempt else f"lane {lane} 的头部")
         # 用户 12-18: re-frozen on a commit after the previous milestone that changed only tests, bench or documents
         # runs the previous milestone's code: it is the previous-milestone arm (the frozen-base and previous arms are
@@ -1406,7 +1444,7 @@ def cmd_prep(a):
                     raise MfRefused(f"lane {lane} 的头部改了受保护 / 范围外的文件：{'; '.join((oracle + scope)[:5])}。"
                                     "撤销后再 prep")
             if last_pipe:
-                candidate = _merge_close(st, candidate, parent, last_pipe, a.id)
+                candidate = _merge_close(st, candidate, parent, last_pipe, a.id, merge_src)
             res = _correctness_at(st, candidate, "prep")
             if res["rc"] != 0:
                 raise MfRefused(f"功能用例在候选 {candidate[:10]} 上未通过（rc={res['rc']}）：{res['log']}\n"
@@ -1454,7 +1492,7 @@ def cmd_prep(a):
             reused = [(what, v) for what, v in (("累计", cumv), ("增量", incv if need_inc else None))
                       if v and v.get("commit") != candidate]
             if last_pipe:  # measured on the lane commit; the merged commit has the same runtime tree
-                candidate = _merge_close(st, candidate, parent, last_pipe, a.id)
+                candidate = _merge_close(st, candidate, parent, last_pipe, a.id, merge_src)
             if inc and not inc.get("against_ms"):
                 inc["against_ms"] = st.last_ms["id"] if st.last_ms else "base"
             if inc and prev != parent:
@@ -1658,14 +1696,15 @@ def cmd_review(a):
     n = len(text.strip().splitlines())
     if n > CARD_MAX_LINES:
         print(f"[mf] ⚠ 卡片 {n} 行 > {CARD_MAX_LINES}：卡片要一屏读完，细节放入口文档或深度参考", file=sys.stderr)
-    for p in (doc_problems(st, entry_text) if entry_text else []):
+    final = bool(m.get("final"))  # 用户 12-18: the design documents are written and checked at the last milestone only
+    for p in (doc_problems(st, entry_text) if entry_text and final else []):
         print(f"[mf] ⚠ 入口文档：{p}。按设计文档标准精简（skill myflow-review）", file=sys.stderr)
-    for f in changed:
+    for f in changed:  # before it: only how GitHub renders the documents changed since the last record
         if f.lower().endswith(".md") and is_doc(f, pins) and (wt / f).is_file():
             body = (wt / f).read_text(encoding="utf-8", errors="replace")
-            for p in ([] if f == entry else render_problems(body)):
+            for p in ([] if f == entry and final else render_problems(body)):
                 print(f"[mf] ⚠ {f} 渲染：{p}", file=sys.stderr)
-            for p in design_problems(body):
+            for p in (design_problems(body) if final else []):
                 print(f"[mf] ⚠ {f}：{p}。改完重新 mf ms review", file=sys.stderr)
     data.update(card=str(d / "card.md"), card_hash=file_hash(d / "card.md"))
     append_event(tdir, "ms.role", (a.summary or "")[:300], by="agent", **data)

@@ -8,7 +8,7 @@
 ## 用 mf 做（用户 12-06）
 1. `mf teachback prep <任务> [--questions <题目文件>]`：题目固定存在任务目录 `teachback/questions.md`（第一次没有时 mf 写一份
    骨架，填好 «…» 再 prep）。题目文件每级一节，标题含「第 1 级」「第 2 级」「第 3 级」；每题一个以编号开头的列表项（T1、K1、Q1 …）。
-2. mf 从集成工作区 `wt/_ms`（或 `--rev <提交>`）复制入口文档与它旁边的设计文档到 `teachback/<tb N>/full/`，设计文档每个
+2. mf 从集成工作区 `wt/_ms`（或 `--rev <提交>`）复制入口文档与同目录的 kernels.md 等文档到 `teachback/<tb N>/full/`，kernels.md 等每个
    `<details>` 只留标题行（▸ …，GitHub 上不点开时看到的）的副本放 `visible/`，每级写一个 prompt（`prompt-L1.md` … `prompt-L3.md`，含下面的规则原文与该读哪几个文件）。
 3. 编排者派三个没看过代码的子 agent（可并行），prompt 一句话：「先完整读 <prompt 文件>，照它做听讲测试」。
 4. 都写完后 `mf teachback check <任务>`：查三份结果文件在不在、首行统计对不对得上题数，按下面的标准判定并留档；
@@ -48,6 +48,6 @@ WG tile、wave 排布 a×b 与各管什么、每 CU 同时几个）、每个流�
 - T2 核心手段（例如跨卡归约）在哪里做、有几种做法、按什么选、为什么不用朴素做法。
 - T3 给 2–3 个具体形状 / 模式 / M：各走哪条路径、依次调哪些 kernel。
 - T4 各个变体（模型、模式）怎么并进这套流程、为什么。
-另请它用 ≤5 行评价第 2 节的组织：读者先看到什么、后看到什么，哪里要来回跳。
+另请它（原样写进 prompt）：最后用 ≤5 行评价入口文档设计一节的组织：读者先看到什么、后看到什么，哪里要来回跳。
 
-示例：mega-tp-a8w4-slim 的 12 题与 4 问见该任务 notes/kernels-v2-teachback.md、kernels-v3-teachback.md。
+示例：mega-tp-a8w4-slim 的 12 题与 4 问在该任务的内部笔记 notes/kernels-v2-teachback.md、kernels-v3-teachback.md（任务目录里，不在本仓库）。

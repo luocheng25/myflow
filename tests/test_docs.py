@@ -90,7 +90,7 @@ class DesignDocTest(unittest.TestCase):
 
     def test_teachback_rules_are_the_templates(self):
         tpl = (PKG_ROOT / "templates" / "TEACHBACK.md").read_text(encoding="utf-8")
-        for rule in teachback.RULES + (teachback.EXTRA[3],):
+        for rule in teachback.RULES + (teachback.EXTRA[1], teachback.EXTRA[3]):
             self.assertIn(rule, tpl)
 
 
@@ -314,6 +314,18 @@ class TeachbackTest(MilestoneBase):
         self.assertEqual(self.st().phase, "report")
         self.assertEqual(sig()["level"], "info", sig())  # no longer a warning at the report
         self.assertIn("tb2 通过后设计文档又改了（kernels.md 改了 40 行）", sig()["msg"])
+
+
+class SkillCopyTest(unittest.TestCase):
+    def test_lane_skill_quotes_every_compute_bound_rule(self):
+        """The implementer reads the compute bound rules (user 11-29 / 11-30) in skill myflow-lane: word for word."""
+        src = (PKG_ROOT / "skills" / "myflow-kernel-opt" / "compute-bound.md").read_text(encoding="utf-8")
+        lane = (PKG_ROOT / "skills" / "myflow-lane" / "SKILL.md").read_text(encoding="utf-8")
+        rules = re.findall(r"^\d+\. .*(?:\n[ \t]+\S.*)*", src, re.M)  # a numbered rule with its indented continuation
+        self.assertTrue(rules)
+        lines = "\n" + "\n".join(ln.strip() for ln in lane.splitlines()) + "\n"
+        for rule in rules:
+            self.assertIn("\n" + "\n".join(ln.strip() for ln in rule.splitlines()) + "\n", lines, rule[:40])
 
 
 if __name__ == "__main__":

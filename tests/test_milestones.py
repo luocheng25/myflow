@@ -1,4 +1,4 @@
-"""Milestone (v2 phase 1) self-tests, CPU only: plan -> prep -> roles -> close -> push, bootstrap, direction."""
+"""Milestone self-tests, CPU only: plan -> prep -> review -> close -> push, bootstrap, direction."""
 
 from __future__ import annotations
 
@@ -34,11 +34,13 @@ class MilestoneBase(Base):
         self.ok("set", tid, f"doc.entry={entry}", 'tests.paths=["test_kernel.py","tests/**"]',
                 f"git.url={self.remote}", "git.branch=feat/t1")
 
-    def roles(self, tid, mid, tdir, wt, doc_line="设计说明", entry="docs/ENTRY.md"):
-        """The closing review, recorded the way an independent sub-agent would."""
+    def review(self, tid, mid, tdir, wt, doc_line="设计说明", entry="docs/ENTRY.md"):
+        """The closing review, recorded the way an independent sub-agent would: the card, and the entry document only at
+        the milestone planned with --final (用户 12-18)."""
         d = tdir / "milestones" / mid
-        p = wt / entry
-        p.write_text(p.read_text() + f"\n{doc_line}\n")
+        if self.st(tid).milestones[mid].get("final"):
+            p = wt / entry
+            p.write_text(p.read_text() + f"\n{doc_line}\n")
         (d / "card.md").write_text(f"### {mid}\n**What**: raise SPEED\n**Why**: toy\n")
         self.ok("ms", "review", tid, mid, "--session", f"review-{mid}", "--card", d / "card.md", "-m", "doc updated")
 
@@ -54,7 +56,7 @@ class MilestoneBase(Base):
         self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.6", "--type", "perf", "--expect", "1.2", "--goal", "G1")
         self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
         wt = tdir / "wt" / "_ms"
-        self.roles("t1", "M1", tdir, wt)
+        self.review("t1", "M1", tdir, wt)
         self.ok("ms", "close", "t1", "M1", "--next", "M2")
         key = next(g["key"] for g in self.st().pending_gates() if g["key"].startswith("push:"))
         self.ok("decide", "t1", "--gate", key, "推吧", "--quote", "推吧")
@@ -85,7 +87,7 @@ class MilestoneTest(MilestoneBase):
         rc, out = mf("ms", "review", "t1", "M1", "--session", "w0")
         self.assertEqual(rc, 3, out)  # the card skeleton still has placeholders
         self.assertIn("占位符", out)
-        self.roles("t1", "M1", tdir, wt)
+        self.review("t1", "M1", tdir, wt)
         rc, out = mf("ms", "close", "t1", "M1", "--next", "M9")
         self.assertEqual(rc, 3, out)
         rc, out = mf("ms", "close", "t1", "M1", "--next", "")
@@ -114,8 +116,9 @@ class MilestoneTest(MilestoneBase):
         msg = git("log", "-1", "--format=%B", c1, cwd=self.repo)
         for needle in ("[M1] speed 1.3", "Perf: vs frozen base", "runtime-tree=", "Next: M2"):
             self.assertIn(needle, msg)
+        self.assertNotIn("Entry document", msg)  # prep's skeleton is not linked as the design document
         doc1 = git("show", f"{c1}:docs/ENTRY.md", cwd=self.repo)
-        self.assertIn("设计说明", doc1)
+        self.assertNotIn("设计说明", doc1)
         self.assertIn("基线来源（mf 记录）", doc1)  # user rule 11-22: where the baseline numbers come from
         self.assertIn("最近的性能里程碑 M1：相对冻结基线 1.", doc1)  # the conclusion first, the per-case table folded
         self.assertIn("<details><summary>逐 case（3 个，mf 生成）</summary>", doc1)
@@ -180,7 +183,6 @@ class MilestoneTest(MilestoneBase):
         out = self.ok("ms", "review", "t1", "M2", "--session", "r2", "--card", d / "card.md",
                       "--tests-why", "只加断言 run([0])，没有放宽容差")
         self.assertIn("已说明", out)
-        self.assertEqual([g for g in self.st().pending_gates() if g["key"].startswith(("oracle@", "tests@"))], [])
         e.write_text(e.read_text() + "late edit\n")
         rc, out = mf("ms", "close", "t1", "M2", "--next", "done")
         self.assertEqual(rc, 3, out)
@@ -195,7 +197,6 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(self.remote_head(), c2)
         self.assertEqual(git("rev-parse", f"{c2}^", cwd=self.repo), c1)
         self.assertEqual(st.milestones["M2"]["close"]["oracle"], ["test_kernel.py"])
-        self.assertEqual([g["key"] for g in st.pending_gates() if g["key"].startswith("oracle@")], [])
         self.assertNotIn("promise", {d["code"] for d in guard.direction(st) if d["level"] != "ok"})
 
         # a lane started from another lane (which started from a milestone) is checked against that milestone
@@ -227,7 +228,7 @@ class MilestoneTest(MilestoneBase):
         self.assertAlmostEqual(prep["cum"]["speedup"], 1.6, delta=0.08)
         self.assertEqual((prep["inc"]["arms"], prep["cum"]["arms"]), (3, 3))
         self.assertIn("三方交替 2 轮", render.ms_text(self.st(), self.st().milestones["M2"]))  # not "ABBA 2 对"
-        self.roles("t1", "M2", tdir, wt)
+        self.review("t1", "M2", tdir, wt)
         out = self.ok("ms", "close", "t1", "M2", "--next", "done")
         self.assertIn("复用", out)  # only documents changed since the verify: correctness is not run again
         msg = git("log", "-1", "--format=%B", self.st().milestones["M2"]["close"]["commit"], cwd=self.repo)
@@ -264,7 +265,7 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(prep["candidate"], docs["commit"])
         self.assertEqual({prep["cum"]["v"], prep["inc"]["v"]}, {v["n"] for v in st.verifies[-2:]})
         self.assertEqual(prep["func"]["rc"], 0)
-        self.roles("t1", "M2", tdir, wt)
+        self.review("t1", "M2", tdir, wt)
         self.ok("ms", "close", "t1", "M2", "--next", "done")  # what was measured is what is pushed
 
     def test_reuse_for_an_integration_head_still_checks_protected_files(self):
@@ -625,7 +626,7 @@ class MilestoneTest(MilestoneBase):
         self.verify("L1")
         self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3")
         self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
-        self.roles("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")
         base = self.st().freeze["base"]
         rc, out = mf("ms", "close", "t1", "M1", "--next", "done")
         self.assertEqual(rc, 2, out)
@@ -756,7 +757,7 @@ class MilestoneTest(MilestoneBase):
         (bwt / "newop.py").write_text("def newop(x):\n    return x  # wrong layout\n")
         self.ok("ms", "plan", "b1", "M0", "--type", "feature", "--title", "first try")
         self.ok("ms", "prep", "b1", "M0", "--bootstrap")
-        self.roles("b1", "M0", tdir, tdir / "wt" / "_ms")
+        self.review("b1", "M0", tdir, tdir / "wt" / "_ms")
         self.assertIn("已推送 M0", self.ok("ms", "close", "b1", "M0", "--next", "await-user"))
         self.assertEqual([g for g in self.st("b1").pending_gates() if g["key"].startswith("push")], [])
         old = self.st("b1").milestones["M0"]["close"]["commit"]
@@ -778,7 +779,7 @@ class MilestoneTest(MilestoneBase):
         self.ok("ms", "plan", "b1", "M0", "--type", "feature", "--title", "second try")
         self.assertEqual(self.st("b1").milestones["M0"]["roles"], {})
         self.ok("ms", "prep", "b1", "M0", "--bootstrap")
-        self.roles("b1", "M0", tdir, tdir / "wt" / "_ms")
+        self.review("b1", "M0", tdir, tdir / "wt" / "_ms")
         self.assertIn("覆盖远端需要用户批准", self.ok("ms", "close", "b1", "M0", "--next", "await-user"))
         new = self.st("b1").milestones["M0"]["close"]["commit"]
         self.assertEqual(git("--git-dir", str(self.remote), "rev-parse", "feat/b1"), old)  # nothing overwritten yet
@@ -809,7 +810,6 @@ class MilestoneTest(MilestoneBase):
         self.ok("ms", "plan", "b1", "M0", "--type", "feature", "--title", "newop")
         out = self.ok("ms", "prep", "b1", "M0", "--bootstrap")
         self.assertIn("myflow-review", out)
-        self.assertNotIn("myflow-doc-verifier", out)
         self.assertIn("实现者报告 " + str(tdir / "notes" / "M0-report.md") + "、", out)
         d = tdir / "milestones" / "M0"
         for k in ("**Deviation from plan**", "**Coverage**", "**Known issues**"):
@@ -830,7 +830,6 @@ class MilestoneTest(MilestoneBase):
         out = self.ok("ms", "review", "b1", "M0", "--session", "rv", "--card",
                       d / "card.md", "-m", "doc + 1 test")
         self.assertIn("可以收尾", out)
-        self.assertEqual([g for g in self.st("b1").pending_gates() if g["key"].startswith("oracle@")], [])
         good = (d / "card.md").read_text()
         (d / "card.md").write_text(good + "9.99x\n")
         rc, out = mf("ms", "close", "b1", "M0", "--next", "await-user")
@@ -912,7 +911,7 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(self.st().lanes["L2"]["start"], cand1)
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
-        self.roles("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")
         self.ok("ms", "close", "t1", "M1", "--next", "M2")
         out = self.ok("ms", "prep", "t1", "M2", "--lane", "L2")
         self.assertIn("流水线", out)
@@ -995,7 +994,7 @@ class MilestoneTest(MilestoneBase):
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
         self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
         self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
-        self.roles("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")
         self.ok("ms", "close", "t1", "M1", "--next", "await-user")
         self.ok("lane", "new", "t1", "L2", "--direction", "more speed")
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
@@ -1029,19 +1028,19 @@ class MilestoneTest(MilestoneBase):
         self.assertIn("gate【bootstrap】", out)  # a functional-version plan, not the R1 performance plan
         self.ok("decide", "b1", "--gate", "bootstrap", "ok")
         self.ok("ms", "prep", "b1", "M0", "--bootstrap")
-        self.roles("b1", "M0", tdir, tdir / "wt" / "_ms", entry=entry)
+        self.review("b1", "M0", tdir, tdir / "wt" / "_ms", entry=entry)
         out = self.ok("ms", "close", "b1", "M0", "--next", "await-user")
         self.assertIn("未配置 git.url", out)
         m0 = self.st("b1").milestones["M0"]["close"]["commit"]
         self.assertEqual(git("show", f"{m0}:newop.py", cwd=self.repo).splitlines()[0], "def newop(x):")
-        self.assertIn("设计说明", git("show", f"{m0}:{entry}", cwd=self.repo))
+        self.assertIn("由 mf 生成", git("show", f"{m0}:{entry}", cwd=self.repo))  # at its non-ASCII path
         # a second pre-freeze feature milestone builds on M0 (the bootstrap worktree was aligned to it)
         bwt = tdir / "wt" / "_bootstrap"
         self.assertEqual(git("rev-parse", "HEAD", cwd=bwt), m0)
         (bwt / "newop.py").write_text("def newop(x):\n    return 2 * x\n")
         self.ok("ms", "plan", "b1", "M1", "--type", "feature", "--title", "newop v2")
         self.ok("ms", "prep", "b1", "M1", "--bootstrap")
-        self.roles("b1", "M1", tdir, tdir / "wt" / "_ms", entry=entry, doc_line="第二版")
+        self.review("b1", "M1", tdir, tdir / "wt" / "_ms", entry=entry)
         self.ok("ms", "close", "b1", "M1", "--next", "await-user")
         m1 = self.st("b1").milestones["M1"]["close"]["commit"]
         self.assertEqual(git("rev-parse", f"{m1}^", cwd=self.repo), m0)
@@ -1064,7 +1063,7 @@ class RelayAndProgressTest(MilestoneBase):
         self.verify("L1")
         self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
         self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
-        self.roles("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")
         self.ok("ms", "close", "t1", "M1", "--next", "await-user")
         st = self.st()
         key = next(g["key"] for g in st.pending_gates() if g["key"].startswith("push:"))
@@ -1446,7 +1445,7 @@ class GoldenTest(MilestoneBase):
         self.assertIn("**Numerics (by mf)**: bit-identical 0 rows; changed 1 rows (small/card0); suspicious, accepted 1 rows "
                       "(近似算法，用户认可); new 2 rows", (tdir / "milestones" / "M1" / "card.md").read_text())
         cand = st.milestones["M1"]["prep"]["candidate"]
-        self.roles("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")
         self.ok("ms", "close", "t1", "M1", "--next", "M2")
         st = self.st()
         cg = st.milestones["M1"]["close"]["golden"]

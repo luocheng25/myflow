@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from test_myflow import Base, ROOT  # noqa: F401  (ROOT puts myflow on sys.path)
+from test_myflow import Base  # importing it puts myflow on sys.path
 
 from myflow import revive as rv  # noqa: E402
 

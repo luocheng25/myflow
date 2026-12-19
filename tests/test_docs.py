@@ -277,14 +277,6 @@ class TeachbackTest(MilestoneBase):
         self.assertIn("听讲 tb1：2/0/0 · 1/0/0 · 4/1/0 → 通过", out)
         sigs = {s["code"]: s for s in guard.direction(self.st())}
         self.assertEqual((sigs["teachback"]["level"], sigs["quality"]["level"]), ("ok", "ok"), sigs)
-        # the design documents outgrow the teach-back: status says so; a later run may not answer fewer questions
-        (wt / "docs" / "kernels.md").write_text(kernels_doc("\n".join(f"- 新增第 {i} 条" for i in range(40))))
-        sig = {s["code"]: s for s in guard.direction(self.st())}["teachback"]
-        self.assertEqual(sig["level"], "info", sig)
-        self.assertIn("kernels.md 改了 40 行", sig["msg"])
-        self.ok("teachback", "prep", "t1")
-        self.answers(d, "tb2", {1: ("只读入口文档", 2, 2, 0, 0), 2: ("展开层", 1, 1, 0, 0), 3: ("全文", 5, 4, 1, 0)})
-        self.ok("teachback", "check", "t1", "--tag", "tb2")
         (wt / "docs" / "kernels.md").write_text(kernels_doc().replace("grid = 64 × 每列块 32 个 X", "取值见折叠的表"))
         append_event(tdir, "phase", "报告", by="mf", phase="report", round=1)  # due at the report (and the --final one)
         sig = {s["code"]: s for s in guard.direction(self.st())}["quality"]

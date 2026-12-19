@@ -4,7 +4,7 @@ kind: measurement
 summary: 同进程逐次交替计时多个实现时，ours 受紧挨在前那一臂影响：前一臂刚跑过同一串 kernel，tp2_m32 的 ours 慢约 5%，隔 512 MiB flush + 空转仍在；对照臂随被测树变化就会造出假回退，用三种排列排查
 applies: MI308X gfx942 多卡；aiter TP bench 的逐次交替协议（每次计时前 flush + 空转 + 跨卡对齐，ours → M7 → 树内单卡 op 依次）；MoE TP A8W4 流式档（tp2 M32，Qwen H2560）；任何对照臂调用被测树内算子的交替 bench
 confidence: medium
-evidence: task mega-tp-a8w4-roofline notes/int1-report.md 第 12 条；runs 20261130-170823-int1-run-efeb（对照臂换 M7）、20261130-184928-int1-run-cb41（第二个同权重实例）、20261130-185440-int1-run-bf2c（ours 连发）；M1 prep runs/20261130-190156-int1-verify-96c9（两树对照臂的 path）；events decide #253；task mega-tp-v41-tp4 notes/P28-report.md 第 3 节（hp 的 K 0.990）与 notes/L65-report.md（同树复测 K 1.015：P28 各轮比值按轮次奇偶两峰）
+evidence: task mega-tp-a8w4-roofline notes/int1-report.md 第 12 条；三种排列的 runs 20261130-170823-int1-run-efeb（对照臂换 M7）、20261130-184928-int1-run-cb41（第二个同权重实例）、20261130-185440-int1-run-bf2c（ours 连发）；task mega-tp-v41-tp4 notes/P28-report.md 第 3 节（hp 的 K 0.990）与 notes/L65-report.md（同树复测 K 1.015：P28 各轮比值按轮次奇偶两峰）
 source: mega-tp-a8w4-roofline，2026-11-30
 ---
 **场景**：冻结的 bench 在一个进程里按 ours → M7 → 对照臂（树内单卡 op + all-reduce）逐次交替计时，

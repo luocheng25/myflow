@@ -4,7 +4,7 @@ kind: measurement
 summary: MI308X PTL(VECTOR,F8) 下持续高 MFMA 负载会降频：BF16 按指令条数限流，FP8 在约 80% 峰值处触发，利用率目标需按持续上限设定
 applies: MI308X gfx942, PTL Enabled VECTOR,F8, MFMA 密集 kernel（attention/GEMM），以及小 M 的 BF16 MFMA（MoE decode）
 confidence: high
-evidence: /opt/lc/work/qsa-opt/GOAL.md §4（A1 实测）；COORD_NOTES.md §4.7；moe-ptpc-a8w4 notes/L2-report.md、L2-throttle-finding.md；gemm-a8w4 M7 验收 V12（大 M 持久化 FP8 GEMM 平台 452–464 TF）、notes/L4b-report.md
+evidence: /opt/lc/work/qsa-opt/GOAL.md §4（A1 实测）；moe-ptpc-a8w4 notes/L2-throttle-finding.md；gemm-a8w4 M7 验收 V12（大 M 持久化 FP8 GEMM 平台 452–464 TF）、notes/L4b-report.md
 source: qsa-opt (2026-11)
 notes: absolute-ok
 ---

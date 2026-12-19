@@ -4,7 +4,7 @@ kind: measurement
 summary: 多租户宿主机上 GPU 会整段落进限频档（满载 sclk 约为正常的 78%，持续数十分钟，占用率看不出），整套 bench 慢 15–22%、大 M 计算例最重；ABBA 按 2×噪声判定会把这种窗口判成“无显著变化”放过回退：设噪声上限判无效，长测量前先用基线树探针确认状态
 applies: AMD Instinct MI308X（gfx942）多租户宿主机；mf 的验收测量与任何长时间（≥30 min）同卡 ABBA 计时
 confidence: medium
-evidence: mega-tp-a8w4-trim M11a V26/V27 有效（噪声 ±0.35%，12 轮对照读数 0.998–1.003）；M11 V18/V19（噪声 ±9.5%/±8.8%，同一臂各轮几何 0.87–1.16）、M11a V20/V21（±8.0%，基线代码三轮比冻结慢 22.5%）、M11a V22 门禁失败（他人占 GPU2 86%）；探针读数 1.15 时满载 sclk 1416 MHz / 397 W，正常 1815–1825 MHz / 458–474 W；task 目录 tools/regime_probe.sh、tools/wait_prep.py、tmp/regime/smi.log
+evidence: mega-tp-a8w4-trim M11 V18/V19（噪声 ±9.5%/±8.8%，同一臂各轮几何 0.87–1.16）、M11a V20/V21（±8.0%，基线代码三轮比冻结慢 22.5%），对照 M11a V26/V27 有效（噪声 ±0.35%，12 轮对照读数 0.998–1.003）；探针读数 1.15 时满载 sclk 1416 MHz / 397 W，正常 1815–1825 MHz / 458–474 W；task 目录 tools/regime_probe.sh、tools/wait_prep.py、tmp/regime/smi.log
 source: mega-tp-a8w4-trim（2026-12）
 notes: absolute-ok
 ---

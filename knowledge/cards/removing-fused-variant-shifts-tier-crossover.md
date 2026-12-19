@@ -4,7 +4,7 @@ kind: pitfall
 summary: 删掉一个融合 / 特化 kernel 变体时，它可能顺带抬高过分档边界（只对该变体成立的上限）；删后边界悄悄退回，bench 网格之外的一段 M 换了档、变慢 4–5%；删前列出它参与的所有阈值，删后用表外 M 做同窗 A/B
 applies: 按 M 分档（decode / stream / prefill 等）的 MoE / GEMM 层；删变体、换默认 kernel 的维护改动；FlyDSL gfx942
 confidence: high
-evidence: task mega-tp-a8w4-trim M4→M4a：删 stream Gate/Up 收尾量化版后 Qwen TP4 流式上限 R56→R44，M2053–2611 改走 prefill；bench 100 例全不慢（对 M2 0.999×），复核读交叉点表才发现；表外同窗 A/B tp4_m2112 1.049×、m2304 1.036×（耗时比）；普通版在 R45–56 仍不慢于 prefill，TP4 单独保持 R56 后对 M2 0.983–1.002
+evidence: task mega-tp-a8w4-trim M4→M4a：删 stream Gate/Up 收尾量化版后 Qwen TP4 流式上限 R56→R44，M2053–2611 改走 prefill，bench 100 例全不慢（对 M2 0.999×），复核读交叉点表才发现；表外同窗 A/B tp4_m2112 1.049×、m2304 1.036×（耗时比）；普通版在 R45–56 仍不慢于 prefill，TP4 单独保持 R56 后对 M2 0.983–1.002
 source: mega-tp-a8w4-trim，2026-12-05
 ---
 **场景**：删一个“边际”变体（如收尾量化版 Gate/Up），bench 上受影响的例反而更快，验收全过。

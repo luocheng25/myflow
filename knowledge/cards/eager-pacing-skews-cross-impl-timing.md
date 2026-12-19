@@ -4,7 +4,7 @@ kind: measurement
 summary: eager run_perftest 的差会被 host 下发节奏放大（同 ISA 同路径也能差 2–18%），逐 case 验收用 CUDA graph 重放（冷权重）；decode 小 M 例还会按进程落在快 / 慢两档（约 6%），先分档再比两臂
 applies: MI308X gfx942，PTL Enabled VECTOR,F8；aiter run_perftest（eager / testGraph）；kernel 时延约 10–500 µs 的 MoE / GEMM（decode、流式小 M 最明显）；移植 / 换封装后与原实现逐 case 对比
 confidence: high
-evidence: task moe-a8w4：notes/L1-report.md（eager 4 例 >1.02，用户定以 graph 验收）；tools/cmp_m17.py 文档串；M3 graph 全量 run 20261125-114852-_task-run-a3a6（85 例 geomean 0.998、84/85 ≤1.02）对 eager run 20261125-123234-_task-run-2c71（geomean 1.017、17 例 >1.02、最大 1.18×），L3 报告 ISA 逐行相同；task moe-a8w4-roofline M29：prep run 20261130-115430-LINT29-verify3-4af9 标出 8 个 decode 小 M 例“变慢”，scratch_m29_ab3 8 轮 ABBA tp4_m1 两档 9.73–9.87 / 10.37–10.52 µs，同档两臂相同，慢档 A 8/16、B 11/16
+evidence: task moe-a8w4：notes/L1-report.md（eager 4 例 >1.02，用户定以 graph 验收）；M3 graph 全量 run 20261125-114852-_task-run-a3a6（85 例 geomean 0.998、84/85 ≤1.02）对 eager run 20261125-123234-_task-run-2c71（geomean 1.017、17 例 >1.02、最大 1.18×），L3 报告 ISA 逐行相同；task moe-a8w4-roofline M29：prep run 20261130-115430-LINT29-verify3-4af9 标出 8 个 decode 小 M 例“变慢”，scratch_m29_ab3 8 轮 ABBA tp4_m1 两档 9.73–9.87 / 10.37–10.52 µs，同档两臂相同，慢档 A 8/16、B 11/16
 source: moe-a8w4（pyhip M17 → aiter 移植），2026-11-25；moe-a8w4-roofline，2026-11-30
 notes: absolute-ok
 ---

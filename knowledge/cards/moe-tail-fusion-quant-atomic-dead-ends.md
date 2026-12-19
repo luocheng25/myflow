@@ -5,7 +5,7 @@ summary: MoE 链尾融合看 cache 与搬运字节：H<5120、输出<384 MiB 时
 applies: gfx942 MI308X, FlyDSL, MoE A8W4（MXFP4 权重、FP8 激活）的流式 / prefill Gate/Up 与 prefill Down（gemm2，BF16 输出；TP 的 Down_tp 按 N 切 4–5 个列块）；同类“GEMM 尾部融合一个全局规约 / 量化”
 confidence: high
 notes: absolute-ok
-evidence: task moe-a8w4-roofline 11-28（LD1 A39/A40、LD2 A42/A43；notes/M9-report.md、M9-D2-report.md）；task moe-a8w4-glue：M30 = L1 A11（V2 1.070×）；L2 A9 / L4 A13 / I31 A14（f32 读，V6 对 M30 1.008× no_gain）；L3 A12（64 通道组）；L5 c82f52dc6（16 通道组）、L6 A15 / M32 = I32 A19（bf16，V7/V8 1.023×/1.024×）；A/B 直接对比 runs/20261202-050209-_task-run-87da；notes/L1–L6-report.md；task mega-tp-a8w4-glue M3（notes/M3-draft-report.md、L4-report.md；S2 / S2b 侧分支 t3-s2-qa / t3-s2b，逐 WG 时间戳 tools/m3_wgtrace.py）
+evidence: task moe-a8w4-roofline 11-28（LD1 A39/A40、LD2 A42/A43，notes/M9-report.md、M9-D2-report.md）；task moe-a8w4-glue notes/L1–L6-report.md（M30 = L1 A11，V2 1.070×；f32 读 I31 A14，V6 对 M30 1.008× no_gain；bf16 M32 = I32 A19，V7/V8 1.023×/1.024×）；task mega-tp-a8w4-glue M3（notes/M3-draft-report.md、L4-report.md）
 source: moe-a8w4-roofline 2026-11-28；moe-a8w4-glue 2026-12-01 / 12-02
 ---
 **场景**：把链上的独立小 kernel（中间结果行量化、按 token 求和）并进前后 GEMM 的头尾，省一次发射与一次全局读写。

@@ -4,7 +4,7 @@ kind: pitfall
 summary: 同一份 LLVM IR 两次编译可能得到不同 ISA（实测有可交换指令操作数顺序翻转），性能差异未必来自源码改动；ISA 全等守卫要放过“IR 逐字节相同 + 参照树自己也复现”的差异
 applies: FlyDSL/Triton/HIP 经 LLVM AMDGPU 后端编译的 kernel, gfx942；“集成后单卡 kernel ISA 不变”这类 ISA 全等守卫
 confidence: high
-evidence: /opt/lc/work/qsa-opt/COORD_NOTES.md §4.9（2 个 BF16 变体，J2/VERIFY_R4_B4）；task mega-tp-a8w4-roofline notes/L2-report.md 第 6 条、notes/L1-report.md 第 7 条、events decide #406；runs 20261130-202739-_task-run-842e 与 20261130-211840-L2-run-2655（参照树两次：tmp/pre_L2_isa_k1b/A 与 tmp/L2_isa_A5/A 的 16_llvm_ir.ll 相同、17_final_isa.s 两处 v_add3_u32 不同）；int2 守卫 155/155（tmp/single_guard_isa_20261130-225716）
+evidence: /opt/lc/work/qsa-opt/COORD_NOTES.md §4.9（2 个 BF16 变体，J2/VERIFY_R4_B4）；task mega-tp-a8w4-roofline notes/L2-report.md 第 6 条、events decide #406；runs 20261130-202739-_task-run-842e 与 20261130-211840-L2-run-2655（参照树两次：tmp/pre_L2_isa_k1b/A 与 tmp/L2_isa_A5/A 的 16_llvm_ir.ll 相同、17_final_isa.s 两处 v_add3_u32 不同）
 source: qsa-opt (2026-11)；mega-tp-a8w4-roofline (2026-11-30)
 ---
 **症状**：源码只改了无关处，或根本没改，性能却变了；或验收值与自测不一致。

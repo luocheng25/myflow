@@ -166,10 +166,10 @@ class FlowTest(Base):
         row = next(x for x in report.splitlines() if x.startswith("| small |"))
         self.assertRegex(row, r"\| 0\.30 \(\d\d\.\d%\) \|")  # 2e6 bytes in ~6.67 us against a 1 TB/s peak
         self.assertIn("| 0.17 (16.7%) |", row)  # the reference: 2e6 bytes in 12 us
-        self.assertIn("逐 case（最佳复核", (tdir / "STATUS.md").read_text())
+        self.assertIn("逐 case（最佳验收值", (tdir / "STATUS.md").read_text())
         self.assertTrue((tdir / "final.patch").read_text().strip())
         html = (tdir / "dashboard.html").read_text()
-        for needle in ("性能轨迹", "Lanes", "独立复核", "A1"):
+        for needle in ("性能轨迹", "Lanes", "验收测量（干净 worktree", "A1"):
             self.assertIn(needle, html)
         self.assertIn("## 性能", (tdir / "STATUS.md").read_text())
         # more work after done (a plan for another milestone) reopens the task: mf await watches it again

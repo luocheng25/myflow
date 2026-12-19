@@ -17,6 +17,11 @@ PHASE_HOURS = {"spec": 4, "survey": 4, "plan": 3}
 ORCHESTRATOR_ONLY = ("gate_unasked", "no_report")  # only the orchestrator talks to the user
 
 
+def _measured(v: dict) -> str:
+    """What a verify measured: the attempt, or an integration lane's head (it needs no mf try)."""
+    return f"A{v['attempt']}" if v.get("attempt") is not None else f"[{v.get('lane')}] 头部"
+
+
 def _age(sec: float) -> str:
     if sec < 90:
         return f"{int(sec)}s"
@@ -262,33 +267,35 @@ def alerts(st, now=None) -> list:
         if verify_valid(v, st.task) and v.get("claim"):
             tol = max(noise_floor, 3 * (v.get("noise") or 0))
             if v["claim"] > v["speedup"] * (1 + tol):
-                add("warn", "overclaim", f"A{v.get('attempt')} [{v.get('lane')}] 自测 {v['claim']:.3f}× 未复现：复核 {v['speedup']:.3f}×")
+                add("warn", "overclaim", f"A{v.get('attempt')} [{v.get('lane')}] 自测 {v['claim']:.3f}× 未复现：验收值 {v['speedup']:.3f}×")
         if v.get("regressed"):
-            add("warn", "case_regress", f"A{v.get('attempt')} 复核：{len(v['regressed'])} 个 case 变慢超阈值（{', '.join(v['regressed'][:3])}…）")
+            add("warn", "case_regress", f"{_measured(v)} 验收测量：{len(v['regressed'])} 个 case 变慢超阈值"
+                                        f"（{', '.join(v['regressed'][:3])}…）")
     counts = {}
     for v in st.verifies:  # per (code, what it was compared against): re-running until one passes is shopping
         if not verify_valid(v, st.task):  # a refused machine gate or a disturbed window gave no result to pick
             continue
         key = (v.get("commit") or v.get("attempt"), v.get("against_ms") or v.get("against"))
-        counts.setdefault(key, []).append((v.get("attempt"), v.get("verdict")))
+        counts.setdefault(key, []).append((_measured(v), v.get("verdict")))
     for (_, vs), runs in counts.items():
         if len(runs) >= 3:
             what = f"（对 {vs}）" if vs else ""
-            ns = "/".join(sorted({f"A{n}" for n, _ in runs}))
-            add("warn", "verify_shopping", f"{ns}{what} 同一份代码被复核 {len(runs)} 次（{'/'.join(str(x) for _, x in runs)}）：警惕挑结果")
+            ns = "/".join(sorted({n for n, _ in runs}))
+            add("warn", "verify_shopping", f"{ns}{what} 同一份代码做了 {len(runs)} 次验收测量（{'/'.join(str(x) for _, x in runs)}）："
+                                           "警惕挑结果")
     bs = st.best_self
     if bs:
         verified = {v.get("attempt") for v in cum_v}
         later = sum(1 for a in st.attempts if a["seq"] > bs["seq"])
         bv = st.best_verified["speedup"] if st.best_verified else 1.0
         if bs.get("n") not in verified and bs["speedup"] > bv * 1.03 and later >= 3:
-            add("info", "unverified", f"最佳自测 A{bs.get('n')} ({bs['speedup']:.3f}×) 尚未复核（之后已有 {later} 次尝试）")
+            add("info", "unverified", f"最佳自测 A{bs.get('n')} ({bs['speedup']:.3f}×) 还没有验收测量（之后已有 {later} 次尝试）")
 
     # -- reachability
     if st.ceiling and st.ceiling.get("value") and st.ceiling["value"] < st.target:
         add("ask", "ceiling", f"目标 {st.target:g}× 高于上限估计 {st.ceiling['value']:g}×（{st.ceiling['basis'][:80]}）：要调整目标或接受部分达成吗？")
     if st.best_verified and st.best_verified["speedup"] >= st.target and st.phase in ("implement", "integrate"):
-        add("info", "target_met", f"已复核达到目标 {st.best_verified['speedup']:.3f}× ≥ {st.target:g}×：可进入集成/报告")
+        add("info", "target_met", f"验收值已达到目标 {st.best_verified['speedup']:.3f}× ≥ {st.target:g}×：可进入集成/报告")
     if st.corrupt:
         add("crit", "corrupt", f"events.jsonl 有 {st.corrupt} 行无法解析")
 

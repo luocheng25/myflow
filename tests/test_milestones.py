@@ -290,7 +290,7 @@ class MilestoneTest(MilestoneBase):
         self.assertIn("test_kernel.py: modified", out)
         git("checkout", "HEAD~1", "--", "test_kernel.py", cwd=iwt)
         git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "keep the test", cwd=iwt)
-        self.assertIn("复用复核", self.ok("ms", "prep", "t1", "M2", "--lane", "int"))
+        self.assertIn("复用验收测量", self.ok("ms", "prep", "t1", "M2", "--lane", "int"))
 
     def test_closing_conflict_is_resolved_in_an_integration_lane(self):
         """The lane started from the closing candidate and the review wrote the same document: prep cannot bring the
@@ -358,12 +358,12 @@ class MilestoneTest(MilestoneBase):
         self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
         out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", code["n"])
         self.assertIn("候选对冻结基线做同卡 ABBA", out)  # measured again
-        self.assertNotIn("复用复核", out)
+        self.assertNotIn("复用验收测量", out)
         self.assertEqual(self.st().verifies[-1]["commit"], code["commit"])
         append_event(tdir, "verify", "", lane="L1", by="mf", counter="verify", attempt=docs["n"], commit=docs["commit"],
                      verdict="no_gain", speedup=1.01, noise=0.004, freeze_seq=seq)
         _, problem = ms._pick_verify(self.st(), docs["n"])  # the same code measured twice, two verdicts
-        self.assertIn("及运行时代码相同的 1 个提交的 2 次复核结论不一致", problem or "")
+        self.assertIn("及运行时代码相同的 1 个提交的 2 次验收测量结论不一致", problem or "")
 
     def test_refreeze_invalidates_old_verifies_and_contract_breaks_milestones(self):
         tdir, wt, c1 = self.milestone1()
@@ -407,7 +407,7 @@ class MilestoneTest(MilestoneBase):
         self.assertIn(f"重新冻结于 `{x[:10]}`", git("show", f"{c3}:docs/ENTRY.md", cwd=self.repo))
         self.assertIn("累计 —", git("show", f"{c3}:docs/ENTRY.md", cwd=self.repo))  # M1's 1.3x was another base
         self.ok("report", "t1")
-        self.assertIn(f"本冻结轮次（`{x[:10]}`）还没有复核过的候选", (tdir / "REPORT.md").read_text())
+        self.assertIn(f"本冻结轮次（`{x[:10]}`）还没有做过验收测量的候选", (tdir / "REPORT.md").read_text())
         self.assertEqual(render.sweep_gaps(["tp2_m1", "tp2_m16", "tp4_m1", "tp4_m2", "tp4_m4", "x"]),
                          ["tp2_m* 缺 2, 4, 8"])
         self.assertEqual(render.sweep_gaps([f"tp2_m{1 << k}" for k in range(16)]), [])
@@ -1003,10 +1003,10 @@ class MilestoneTest(MilestoneBase):
         self.verify("L2")  # faster, but never shipped
         self.ok("report", "t1")
         report = (tdir / "REPORT.md").read_text()
-        final = report.split("## 最终结果（独立复核）", 1)[1].split("\n\n", 2)
+        final = report.split("## 最终结果（验收测量）", 1)[1].split("\n\n", 2)
         self.assertIn("最后收尾的里程碑 M1（推送的代码）", final[0] + final[1])
         self.assertRegex(final[0] + final[1], r"\*\*1\.[23]\d*×\*\*")
-        self.assertIn("最佳复核：1.", report)
+        self.assertIn("最佳验收值：1.", report)
         self.assertIn("不是推送的代码", report)
         c1 = self.st().milestones["M1"]["close"]["commit"]
         self.assertIn("累计 1.", git("show", f"{c1}:docs/ENTRY.md", cwd=self.repo))

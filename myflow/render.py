@@ -483,7 +483,7 @@ def ms_text(st: State, m: dict) -> str:
                    else "bootstrap" if prep.get("bootstrap") else "仅文档/用例")
         L.append(f"  候选 {who} {prep['candidate'][:10]} · 父 {prep['parent'][:10]} · 运行时树 {prep['runtime_tree']} · "
                  f"改动 {(prep.get('size') or {}).get('lines', 0)} 行" + (f"（超预算：{prep['size_why']}）" if prep.get("size_why") else ""))
-        for k, label in (("regress_why", "接受回退"), ("verify_why", "接受不一致的复核")):
+        for k, label in (("regress_why", "接受回退"), ("verify_why", "接受不一致的验收测量")):
             if prep.get(k):
                 L.append(f"  {label}：{prep[k]}")
         for k, label in (("inc", "增量"), ("cum", "累计")):
@@ -515,7 +515,7 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
                    f"已完成 {n_done} 个里程碑" + (f"（含本提交 {current['id']}）" if current else "")
                    + f" · 累计 {fx(now_cum)}" + (f"（最佳 {fx(best)}）" if best is not None and best != now_cum else "")
                    + (f" · 下一步：{label}" if label else ""))
-    perf = ["（尚无复核数据）"]
+    perf = ["（尚无验收测量数据）"]
     latest = next((m for m in reversed(done) if (m.get("prep") or {}).get("cum")), None)
     fz = st.freeze or {}
     lc = ((latest or {}).get("close") or {}).get("commit")
@@ -526,7 +526,7 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
         cases = case_order(fz.get("baseline") or {})
         heads, extra, legend = perf_cols(st, cases, {}, freeze_perf(st), ("基线", "当前"))
         perf = [f"最近的性能里程碑 {latest['id']}：相对当时的冻结基线 {fx(latest['prep']['cum'].get('speedup'))}"
-                f"（mf 复核 V{latest['prep']['cum'].get('v')}，旧 bench）。之后 bench 改了（重新冻结于 `{fz['base'][:10]}`，"
+                f"（mf 验收测量 V{latest['prep']['cum'].get('v')}，旧 bench）。之后 bench 改了（重新冻结于 `{fz['base'][:10]}`，"
                 f"含 {latest['id']} 的代码）：下表是当前代码在新 bench 上的逐 case 数据。", "",
                 f"<details><summary>逐 case（{len(cases)} 个，mf 冻结 {fz.get('repeats') or '—'} 次中位，当前代码）</summary>", "",
                 "| case | 当前 µs |" + "".join(f" {h} |" for h in heads), "|---" * (2 + len(heads)) + "|"]
@@ -545,7 +545,7 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
         pa, pb = verify_perf(st, cum)
         heads, extra, legend = perf_cols(st, [c for c, _ in cases], pa, pb, ("基线", "当前"))
         # the per-case numbers stay verifiable but folded: the design document states the conclusion per tier
-        perf = [f"最近的性能里程碑 {latest['id']}：相对冻结基线 {fx(cum.get('speedup'))}{vs}（mf 复核 V{cum.get('n')}："
+        perf = [f"最近的性能里程碑 {latest['id']}：相对冻结基线 {fx(cum.get('speedup'))}{vs}（mf 验收测量 V{cum.get('n')}："
                 f"{how_measured(cum)}，{gpu_txt(cum.get('gpu'), cum.get('gpus'))}，噪声 {pct(cum.get('noise'))}）。", "",
                 f"<details><summary>逐 case（{len(cases)} 个，mf 生成）</summary>", "",
                 "| case | 基线 | 当前 | 累计加速 | 增量加速 |" + "".join(f" {h} |" for h in heads),
@@ -806,7 +806,7 @@ def status_md(st: State) -> str:
     bs_who = f"A{bs.get('n')} {bs.get('lane')}" if bs else ""
     ceil = f"{st.ceiling['value']:g}×" if st.ceiling else "—"
     prog = f"{int(s['progress'] * 100)}%" if s["progress"] is not None else "—"
-    L += ["## 性能（数字均由 mf 脚本产生）", "| 基线 | 最佳·已复核 | 最佳·自测(未配对) | 目标 | 上限估计 | 进度 |",
+    L += ["## 性能（数字均由 mf 脚本产生）", "| 基线 | 最佳·验收值 | 最佳·自测(未配对) | 目标 | 上限估计 | 进度 |",
           "|---|---|---|---|---|---|",
           f"| {base} | **{fx(bv and bv['speedup'])}** {bv_who} | {fx(bs and bs['speedup'])} {bs_who} | {st.target:g}× | "
           f"{ceil} | {prog} |", ""]
@@ -814,7 +814,7 @@ def status_md(st: State) -> str:
         cs = case_order(bv.get("per_case") or {})
         heads, extra, legend = perf_cols(st, cs, *verify_perf(st, bv))
         if heads:
-            L += [f"逐 case（最佳复核 V{bv.get('n')}，耗时 µs）", "",
+            L += [f"逐 case（最佳验收值 V{bv.get('n')}，耗时 µs）", "",
                   "| case | 基线 | 新 | 加速 |" + "".join(f" {h} |" for h in heads), "|---" * (4 + len(heads)) + "|"]
             for c in cs:
                 d = bv["per_case"][c]
@@ -832,7 +832,7 @@ def status_md(st: State) -> str:
             L.append(f"- {hm(br['t'])} [{br['phase']}{'/' + br['lane'] if br['lane'] else ''}]{ask} {br['text']}")
         L.append("")
     if st.lanes:
-        L += ["## Lanes", "| lane | 方向 | 状态 | 尝试(通过) | 无提升 | 最佳自测 | 最佳复核 | 最后活动 |", "|---|---|---|---|---|---|---|---|"]
+        L += ["## Lanes", "| lane | 方向 | 状态 | 尝试(通过) | 无提升 | 最佳自测 | 最佳验收值 | 最后活动 |", "|---|---|---|---|---|---|---|---|"]
         for ln in st.lanes.values():
             n_ok = sum(1 for a in ln["attempts"] if a.get("status") == PASS)
             L.append(f"| {ln['name']} | {_md_cell(ln['direction'])} | {ln['status']}{(' — ' + _md_cell(ln['reason'])) if ln['reason'] else ''} | "
@@ -844,7 +844,7 @@ def status_md(st: State) -> str:
         for v in st.verifies:
             if not v.get("against"):  # this column is "vs frozen base"; incremental verifies live on the roadmap
                 vmap[v.get("attempt")] = v
-        L += ["## 最近尝试（新→旧）", "| # | lane | 想法 | 结果 | 自测 | 复核 | 提交 |", "|---|---|---|---|---|---|---|"]
+        L += ["## 最近尝试（新→旧）", "| # | lane | 想法 | 结果 | 自测 | 验收值 | 提交 |", "|---|---|---|---|---|---|---|"]
         for a in st.attempts[-12:][::-1]:
             v = vmap.get(a.get("n"))
             vtxt = f"{fx(v.get('speedup'))} {STATUS_ZH.get(v.get('verdict'), v.get('verdict'))}" if v else ""
@@ -896,7 +896,7 @@ def text_attempt(st: State, n: int) -> str:
             L.append(f"    {pad(c, 40)} {fx(s)}  ({a.get('metrics', {}).get(c)} vs base {st.freeze['baseline'].get(c) if st.freeze else '?'})"
                      + (f"  {bits[len(c) + 1:]}" if bits else ""))
     for v in [v for v in st.verifies if v.get("attempt") == n]:
-        what = f"增量 V{v.get('n')}（对 {v.get('against_ms') or str(v.get('against'))[:9]}）" if v.get("against") else f"复核 V{v.get('n')}"
+        what = f"增量 V{v.get('n')}（对 {v.get('against_ms') or str(v.get('against'))[:9]}）" if v.get("against") else f"验收测量 V{v.get('n')}"
         L.append(f"  {what}: {STATUS_ZH.get(v.get('verdict'), v.get('verdict'))} {fx(v.get('speedup'))} "
                  f"噪声{pct(v.get('noise'))} {how_measured(v)} {gpu_txt(v.get('gpu'), v.get('gpus'))} {v.get('reason', '')}")
     if a.get("note"):
@@ -1054,13 +1054,13 @@ def svg_chart(st: State, w: int = 900, h: int = 260) -> str:
         if not v.get("speedup") or not v.get("attempt"):
             continue
         x, y = X(v["attempt"]), Y(v["speedup"])
-        tip = esc(f"复核 V{v.get('n')} of A{v.get('attempt')}: {fx(v['speedup'])} {v.get('verdict')} (自测 {fx(v.get('claim'))})")
+        tip = esc(f"验收测量 V{v.get('n')} of A{v.get('attempt')}: {fx(v['speedup'])} {v.get('verdict')} (自测 {fx(v.get('claim'))})")
         out.append(f"<path d='M{x:.1f},{y - 6:.1f} L{x + 6:.1f},{y:.1f} L{x:.1f},{y + 6:.1f} L{x - 6:.1f},{y:.1f} Z' "
                    f"fill='{vcol.get(v.get('verdict'), '#888')}'><title>{tip}</title></path>")
         if v.get("claim"):
             out.append(f"<line x1='{x:.1f}' x2='{x:.1f}' y1='{Y(v['claim']):.1f}' y2='{y:.1f}' stroke='#cf222e' "
                        f"stroke-width='1' opacity='.5'/>")
-    out.append(f"<text x='{L}' y='{h - 6}' font-size='10' fill='#888'>attempt # →（○ 自测通过，◆ 复核，× 失败，虚线 = 可信最佳轨迹（有复核取复核值），红竖线 = 自测与复核之差）</text>")
+    out.append(f"<text x='{L}' y='{h - 6}' font-size='10' fill='#888'>attempt # →（○ 自测通过，◆ 验收值，× 失败，虚线 = 可信最佳轨迹（有验收值取验收值），红竖线 = 自测与验收值之差）</text>")
     out.append("</svg>")
     legend = " ".join(f"<span style='color:{lane_color(st, n)}'>■ {esc(n)}</span>" for n in st.lanes)
     return "".join(out) + f"<div class='muted'>{legend}</div>"
@@ -1165,7 +1165,7 @@ def html_task(st: State, served: bool = False) -> str:
     b = t["budget"]
     kp = [("基线", f"{len(fz.get('baseline', {}))} cases" if fz else "未冻结",
            f"噪声 {pct(fz.get('noise'))} · {gpu_txt(fz.get('gpu'), fz.get('gpus'))}" if fz else ""),
-          ("最佳·已复核", fx(bv and bv["speedup"]), f"A{bv.get('attempt')} {bv.get('lane')} · {how_measured(bv)}" if bv else "尚无复核"),
+          ("最佳·验收值", fx(bv and bv["speedup"]), f"A{bv.get('attempt')} {bv.get('lane')} · {how_measured(bv)}" if bv else "尚无验收测量"),
           ("最佳·自测", fx(bs and bs["speedup"]), f"A{bs.get('n')} {bs.get('lane')} · 未配对" if bs else ""),
           ("目标", f"{st.target:g}×", _pbar(s["progress"])),
           ("上限估计", f"{st.ceiling['value']:g}×" if st.ceiling else "—", esc(st.ceiling["basis"][:40]) if st.ceiling else "plan 阶段给出"),
@@ -1198,7 +1198,7 @@ def html_task(st: State, served: bool = False) -> str:
                      f"<td>{_age_span(ln['t_last'], t['budget'].get('heartbeat_min') if ln['status'] == 'active' else None)}</td>"
                      f"<td class='muted'>{esc(ln.get('wt') or '')}</td></tr>")
         body.append("<div class='card'><h2>Lanes（并行实现线）</h2><table><tr><th>lane</th><th>方向</th><th>状态</th>"
-                    "<th class='num'>尝试(通过)</th><th class='num'>无提升</th><th class='num'>最佳自测</th><th class='num'>最佳复核</th><th>最后活动</th><th>worktree</th></tr>"
+                    "<th class='num'>尝试(通过)</th><th class='num'>无提升</th><th class='num'>最佳自测</th><th class='num'>最佳验收值</th><th>最后活动</th><th>worktree</th></tr>"
                     f"{rows}</table></div>")
     if st.attempts:
         vmap = {}
@@ -1223,9 +1223,9 @@ def html_task(st: State, served: bool = False) -> str:
                        f"<td class='num'><b>{fx(v.get('speedup'))}</b></td><td class='num'>{'' if v.get('against') else fx(v.get('claim'))}</td>"
                        f"<td class='num'>{pct(v.get('noise'))}</td><td>{how_measured(v)} {gpu_txt(v.get('gpu'), v.get('gpus'))}</td>"
                        f"<td>{esc(v.get('reason', ''))} {_link(st, v.get('run'), 'run')}</td></tr>" for v in st.verifies[::-1])
-        body.append("<div class='card'><h2>独立复核（干净 worktree，同卡交替测量：ABBA 或三方交替；默认对照冻结基线，“增量”对照上一里程碑）</h2>"
+        body.append("<div class='card'><h2>验收测量（干净 worktree，同卡交替测量：ABBA 或三方交替；默认对照冻结基线，“增量”对照上一里程碑）</h2>"
                     "<table><tr><th>#</th><th>时间</th>"
-                    "<th>对象</th><th>结论</th><th class='num'>复核</th><th class='num'>自测</th><th class='num'>噪声</th><th>方式</th>"
+                    "<th>对象</th><th>结论</th><th class='num'>验收值</th><th class='num'>自测</th><th class='num'>噪声</th><th>方式</th>"
                     f"<th>说明</th></tr>{rows}</table></div>")
     if st.decisions or st.changes or st.notes:
         items = [f"<li>{hm(d['t'])} <b>决策</b>（{esc(_by(d['by']))}）{esc('[' + d['gate'] + '] ' if d['gate'] else '')}{esc(d['text'])}</li>" for d in st.decisions]
@@ -1305,7 +1305,7 @@ def _html_roadmap(st: State, served: bool) -> str:
                     f" · 运行时树 <code>{esc(prep['runtime_tree'])}</code> · 改动 {c['lines'] or 0} 行"
                     f"{(' · 超预算：' + esc(prep['size_why'])) if prep.get('size_why') else ''}"
                     f"{(' · 接受回退：' + esc(prep['regress_why'])) if prep.get('regress_why') else ''}"
-                    f"{(' · 接受不一致的复核：' + esc(prep['verify_why'])) if prep.get('verify_why') else ''}</div>")
+                    f"{(' · 接受不一致的验收测量：' + esc(prep['verify_why'])) if prep.get('verify_why') else ''}</div>")
         rows += (f"<tr id='{esc(m['id'])}'><td><details><summary><b>{esc(m['id'])}</b> {esc(c['status'])} · {esc(c['type'])} · "
                  f"{esc(c['title'])} · 增量 <b>{esc(c['inc'])}</b> · 累计 {esc(c['cum'])} · 用例 {esc(c['tests'])} · 复核 {esc(c['review'])}"
                  f"{(' · ' + esc(c['tag'])) if c['tag'] else ''}</summary><div>{plan}</div>{cand}"
@@ -1340,10 +1340,10 @@ def html_index(states: list, served: bool = False) -> str:
                  f"<td>{('<b class=ask>' + str(nneed) + ' 项</b>') if nneed else ''}</td><td>{alert}</td></tr>")
     if not rows:
         rows = "<tr><td colspan='13' class='muted'>还没有任务：mf new &lt;id&gt; --repo &lt;path&gt;</td></tr>"
-    table = ("<div class='card'><h2>全部任务（L0）</h2><table><tr><th></th><th>任务</th><th>阶段</th><th class='num'>最佳·复核</th>"
+    table = ("<div class='card'><h2>全部任务（L0）</h2><table><tr><th></th><th>任务</th><th>阶段</th><th class='num'>最佳·验收值</th>"
              "<th class='num'>自测</th><th class='num'>目标</th><th>进度</th><th class='num'>尝试</th><th class='num'>lanes</th>"
              f"<th>里程碑 · 下一步</th><th>最后活动</th><th>需要你</th><th>首要预警</th></tr>{rows}</table></div>")
-    legend = ("<div class='muted'>● 绿=正常 黄=预警 红=必须处理 · 最佳·复核 = 干净 worktree 里同卡交替测量（ABBA 或三方交替）"
+    legend = ("<div class='muted'>● 绿=正常 黄=预警 红=必须处理 · 最佳·验收值 = 干净 worktree 里同卡交替测量（ABBA 或三方交替）"
               "对冻结基线的结果；"
               "自测 = lane 自己的未配对测量（仅供参考）</div>")
     return _page("myflow · 全部任务", table + legend)
@@ -1357,7 +1357,7 @@ def render_task(st: State) -> None:
 def overview_md(states: list) -> str:
     now = time.time()
     L = [f"# myflow 总览（{hm(now)}）", "",
-         "| | 任务 | 阶段 | 最佳·复核 | 自测 | 目标 | 进度 | 尝试 | lanes | 里程碑 · 下一步 | 最后活动 | 首要预警 |",
+         "| | 任务 | 阶段 | 最佳·验收值 | 自测 | 目标 | 进度 | 尝试 | lanes | 里程碑 · 下一步 | 最后活动 | 首要预警 |",
          "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     needs = []
     for st in states:
@@ -1374,7 +1374,7 @@ def overview_md(states: list) -> str:
         needs += [f"- **{st.id}** {ICON[a['level']]} {a['msg']}" for a in s["needs"]]
     if needs:
         L += ["", "## 需要你处理", *needs]
-    L += ["", "健康：🟢 正常 ⚠ 预警 ✖ 必须处理 · 最佳·复核 = 干净 worktree + 同卡交替测量（ABBA 或三方交替）；自测 = lane 未配对测量。"
+    L += ["", "健康：🟢 正常 ⚠ 预警 ✖ 必须处理 · 最佳·验收值 = 干净 worktree + 同卡交替测量（ABBA 或三方交替）；自测 = lane 未配对测量。"
                "详情：各任务 STATUS.md / dashboard.html，或 `mf serve`。"]
     return "\n".join(L) + "\n"
 

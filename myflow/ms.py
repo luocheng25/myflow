@@ -42,7 +42,7 @@ TYPE_ZH = {"feature": "功能", "perf": "性能", "analysis": "分析", "maint":
 DOC_MAX_LINES = DEFAULTS["doc"]["max_lines"]
 DOC_MAX_LINE_CHARS = DEFAULTS["doc"]["max_line_chars"]
 DOC_TRACES = (("runs/ 日志路径", r"\bruns/"), ("notes/ 笔记路径", r"\bnotes/"),
-              ("尝试 / 复核编号（A7、V3）", r"(?<![A-Za-z0-9_/.#-])[AV]\d{1,3}(?![A-Za-z0-9_.])"),
+              ("尝试 / 验收测量编号（A7、V3）", r"(?<![A-Za-z0-9_/.#-])[AV]\d{1,3}(?![A-Za-z0-9_.])"),
               ("history 文档", r"\bhistory\.md\b"), ("“用户 MM-DD”式的过程记录", r"用户 ?\d{1,2}-\d{1,2}"))
 DOC_EXT = (".md", ".rst")  # only formats that never execute; .txt can be requirements.txt / CMakeLists.txt
 CARD_MAX_LINES = 60
@@ -838,7 +838,7 @@ def _pick_verify(st: State, attempt, against=None):
     if len(set(verdicts)) > 1:
         more = len(same - {commit})
         who = f"提交 {str(commit)[:10]}" + (f" 及运行时代码相同的 {more} 个提交" if more else " ")
-        return vs[-1], (f"{who}的 {len(vs)} 次{'增量' if against else ''}复核结论不一致（{'/'.join(verdicts)}）：不能挑结果。"
+        return vs[-1], (f"{who}的 {len(vs)} 次{'增量' if against else ''}验收测量结论不一致（{'/'.join(verdicts)}）：不能挑结果。"
                         "交给用户决定；用户认可时加 --verify-why \"原因\"（会写进卡片）")
     return vs[-1], None
 
@@ -1154,7 +1154,7 @@ def commit_message(st: State, m: dict, nxt: list) -> str:
         lines.append(f"数值：{golden.card_line(prep['golden'], True)}" if zh else
                      f"Numerics: {golden.card_line(prep['golden'], False)}")
     notes = (("size_why", "超出规模预算", "over size budget"), ("regress_why", "接受的变慢", "accepted regressions"),
-             ("verify_why", "接受不一致的复核", "disagreeing verifies accepted"))
+             ("verify_why", "接受不一致的验收测量", "disagreeing verifies accepted"))
     for key, label_zh, label_en in notes:
         if prep.get(key):
             lines.append(f"说明：{label_zh}：{prep[key]}" if zh else f"Note: {label_en}: {prep[key]}")
@@ -1516,7 +1516,7 @@ def cmd_prep(a):
                                         "撤销后再 prep")
                 nums = "、".join(f"{what} V{v.get('n')}" for what, v in reused)
                 src = "、".join(sorted({str(v.get("commit"))[:10] for _, v in reused}))
-                print(f"[mf] 复用复核：{nums} 测的是提交 {src}，与候选 {candidate[:10]} 的运行时代码相同（只差文档 / 用例），"
+                print(f"[mf] 复用验收测量：{nums} 测的是提交 {src}，与候选 {candidate[:10]} 的运行时代码相同（只差文档 / 用例），"
                       "不再重测；在候选上补跑功能用例 …", flush=True)
                 res = _correctness_at(st, candidate, "prep")
                 if res["rc"] != 0:
@@ -2024,7 +2024,7 @@ def cmd_revoke(a):
         raise MfRefused(f"{st.open_ms['id']} 正在收尾：先收尾或 mf ms drop")
     close = m["close"]
     if st.freeze and st.freeze["t"] > close["t"]:
-        raise MfRefused("冻结基线是在这个里程碑之后建立的：撤销会让基线和复核数字失效。先和用户确认，再撤销并重新冻结")
+        raise MfRefused("冻结基线是在这个里程碑之后建立的：撤销会让基线和验收值失效。先和用户确认，再撤销并重新冻结")
     repo, br = _repo(st), int_branch(st)
     if ref_sha(repo, f"refs/heads/{br}") != close["commit"]:
         raise MfError(f"integration branch {br} is not at {a.id} ({close['commit'][:10]}): moved outside mf")

@@ -21,7 +21,7 @@ PKG_ROOT = Path(__file__).resolve().parent.parent
 PHASES = ["spec", "bootstrap", "freeze", "survey", "plan", "implement", "verify", "integrate", "report", "done"]
 PHASE_ZH = {
     "spec": "对齐需求", "bootstrap": "功能版", "freeze": "冻结基线", "survey": "调研", "plan": "评估规划",
-    "implement": "并行实现", "verify": "独立复核", "integrate": "集成", "report": "报告沉淀", "done": "完成",
+    "implement": "并行实现", "verify": "验收测量", "integrate": "集成", "report": "报告沉淀", "done": "完成",
 }
 LOOP_PHASES = ("plan", "implement", "verify", "integrate")
 # what counts as moving forward (vs. only being alive) and as telling the user (mf can only see what is recorded)

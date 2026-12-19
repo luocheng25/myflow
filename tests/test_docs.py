@@ -251,14 +251,14 @@ class TeachbackTest(MilestoneBase):
         out = self.ok("teachback", "prep", "t1", "--questions", fixed)
         self.assertIn("听讲 tb1 已备好", out)
         self.assertIn("teachback check t1 --tag tb1", out)  # the hint is a command that runs (it had task and action swapped)
-        self.assertIn("设计文档 kernels.md", out)
+        self.assertIn("kernel 设计说明 kernels.md", out)
         d = tdir / "teachback"
         self.assertIn("<details>", (d / "tb1" / "full" / "kernels.md").read_text())
         self.assertNotIn("<details>", (d / "tb1" / "visible" / "kernels.md").read_text())
         self.assertEqual((d / "tb1" / "visible" / "ENTRY.md").read_text(), (wt / "docs" / "ENTRY.md").read_text())
         p2 = (d / "tb1" / "prompt-L2.md").read_text()
         self.assertIn(str(d / "tb1" / "visible" / "kernels.md") + "（每个 `<details>` 折叠块只留标题行", p2)
-        self.assertIn("「入口文档 + 设计文档展开层；1 题：能答 a、部分 b、答不了 c」", p2)
+        self.assertIn("「入口文档 + kernel 设计说明的展开层；1 题：能答 a、部分 b、答不了 c」", p2)
         self.assertIn(teachback.RULES[0], p2)
         self.assertNotIn("kernels.md", (d / "tb1" / "prompt-L1.md").read_text().split("## 规则")[0])
         # a reader that ended without writing its file, then a level 3 below 80 %
@@ -269,7 +269,7 @@ class TeachbackTest(MilestoneBase):
         self.answers(d, "tb1", {3: ("全文", 5, 3, 2, 0)})
         rc, out = mf("teachback", "check", "t1")
         self.assertEqual(rc, 1, out)
-        self.assertIn("第 3 级（入口文档 + 设计文档全文）：5 题 能答 3、部分 2、答不了 0 ✗", out)
+        self.assertIn("第 3 级（入口文档 + kernel 设计说明全文）：5 题 能答 3、部分 2、答不了 0 ✗", out)
         sigs = {s["code"]: s for s in guard.direction(self.st())}
         self.assertEqual(sigs["teachback"]["level"], "warn")
         self.answers(d, "tb1", {3: ("全文", 5, 4, 1, 0)})

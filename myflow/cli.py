@@ -882,7 +882,7 @@ def _try_locked(a, st: State, ln: dict, kind: str):
     if ok and data.get("speedup"):
         best = st.best_self
         tag = "（新的自测最佳）" if best and best.get("n") == n else ""
-        head += f"  自测 {render.fx(data['speedup'])}{tag}（对冻结基线、未配对；正式数字在 mf ms prep 时同卡复核）"
+        head += f"  自测 {render.fx(data['speedup'])}{tag}（对冻结基线、未配对；正式数字是 mf ms prep 的验收测量）"
     print(head)
     for key in ("correctness", "verify_extra", "bench"):
         r = data.get(key)
@@ -1055,7 +1055,7 @@ def _record_verify(st: State, lane, at: dict, data: dict, verdict, reason, again
     vs = f" vs {against_ms or against[:9]}" if against else ""
     ev = append_event(st.dir, "verify", f"A{at.get('n')}{vs} {verdict}", lane=lane, by="mf", counter="verify",
                       verdict=verdict, reason=reason, **data)
-    what = f"增量（对 {against_ms or against[:9]}）" if against else "复核"
+    what = f"增量（对 {against_ms or against[:9]}）" if against else "验收加速比"
     how = render.how_measured(data)
     print(f"V{ev['data']['n']} A{at.get('n')} [{lane}] {render.STATUS_ZH.get(verdict, verdict)}  "
           f"{what} {render.fx(data.get('speedup'))}（{how}，{render.gpu_txt(data.get('gpu'), data.get('gpus'))}，"
@@ -1460,7 +1460,7 @@ def cmd_report(a):
         n, f = summ[-1], summ[-1].get("file")
         more = f"（详见 [{Path(f).name}]({os.path.relpath(f, st.dir)})）" if f else ""
         L += ["## 摘要（agent）", f"- {n['title']}{more}", ""]
-    L.append("## 最终结果（独立复核）")
+    L.append("## 最终结果（验收测量）")
     if final:
         cs = render.case_order(final.get("per_case", {}))
         heads, extra, legend = render.perf_cols(st, cs, *render.verify_perf(st, final))
@@ -1469,7 +1469,7 @@ def cmd_report(a):
         L += [f"**{render.fx(final['speedup'])}**（{who}，提交 `{final['commit'][:12]}`，V{final.get('n')}，"
               f"{render.how_measured(final)}，{render.gpu_txt(final.get('gpu'), final.get('gpus'))}，噪声 {render.pct(final.get('noise'))}，结论 {final.get('verdict')}）", ""]
         if best and best is not final:
-            L += [f"最佳复核：{render.fx(best['speedup'])}（V{best.get('n')}，[{best.get('lane')}]，提交 `{best['commit'][:12]}`）"
+            L += [f"最佳验收值：{render.fx(best['speedup'])}（V{best.get('n')}，[{best.get('lane')}]，提交 `{best['commit'][:12]}`）"
                   "——不是推送的代码，只作参考。", ""]
         L += ["| case | 基线 µs | 新 µs | 加速 | 噪声 |" + "".join(f" {h} |" for h in heads), "|---" * (5 + len(heads)) + "|"]
         for c in cs:
@@ -1486,13 +1486,13 @@ def cmd_report(a):
         fz = st.freeze
         cs = render.case_order(fz["baseline"])
         heads, extra, legend = render.perf_cols(st, cs, {}, render.freeze_perf(st), ("基线", "当前"))
-        L += [f"本冻结轮次（`{fz['base'][:10]}`）还没有复核过的候选；下表是冻结基线（当前代码）的逐 case 数据"
+        L += [f"本冻结轮次（`{fz['base'][:10]}`）还没有做过验收测量的候选；下表是冻结基线（当前代码）的逐 case 数据"
               f"（bench {fz.get('repeats') or '—'} 次中位，{render.gpu_txt(fz.get('gpu'), fz.get('gpus'))}，噪声 {render.pct(fz.get('noise'))}）。", "",
               "| case | 当前 µs |" + "".join(f" {h} |" for h in heads), "|---" * (2 + len(heads)) + "|"]
         L += [f"| {c} | {fz['baseline'][c]:g} |" + "".join(f" {x} |" for x in extra[c]) for c in cs]
         L += (["", legend] if legend else []) + [""]
     else:
-        L += ["没有通过复核的结果。", ""]
+        L += ["还没有验收测量的结果。", ""]
     if st.milestones:
         L += ["## 里程碑", render.roadmap_md(st), ""]
         nums = []
@@ -1506,7 +1506,7 @@ def cmd_report(a):
         if nums:
             L += ["## 数值（金标，mf 生成）", *nums, ""]
     if st.lanes:
-        L += ["## Lanes", "| lane | 方向 | 结局 | 尝试 | 最佳复核 |", "|---|---|---|---|---|"]
+        L += ["## Lanes", "| lane | 方向 | 结局 | 尝试 | 最佳验收值 |", "|---|---|---|---|---|"]
         for ln in st.lanes.values():
             L.append(f"| {ln['name']} | {ln['direction']} | {ln['status']} {ln['reason']} | {len(ln['attempts'])} | "
                      f"{render.fx(ln['best_verified'] and ln['best_verified']['speedup'])} |")
@@ -1520,7 +1520,7 @@ def cmd_report(a):
         L += ["## 决策与目标变更", *[f"- {render.hm(d['t'])}（{d['by']}）{d['gate'] or ''} {d['text']}" for d in st.decisions],
               *[f"- {render.hm(c['t'])}（{c['by']}）{c['key']}: {c['old']} → {c['new']} {c['why']}" for c in st.changes], ""]
     b = t["budget"]
-    L += ["## 预算", f"尝试 {len(st.attempts)}/{b.get('max_attempts')} · 复核 {len(st.verifies)} 次 · 用时 {st.hours:.1f}h", ""]
+    L += ["## 预算", f"尝试 {len(st.attempts)}/{b.get('max_attempts')} · 验收测量 {len(st.verifies)} 次 · 用时 {st.hours:.1f}h", ""]
     al = [x for x in guard.alerts(st) if x["level"] in ("crit", "warn", "ask")]
     if al:
         L += ["## 未解决的预警", *[f"- {render.ICON[x['level']]} {x['msg']}" for x in al], ""]

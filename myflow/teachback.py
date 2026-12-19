@@ -23,7 +23,7 @@ from myflow.core import PKG_ROOT, MfError, MfRefused, State, append_event, atomi
 from myflow.gitops import git, match, rev_parse, uncommitted_files
 
 TEMPLATE = PKG_ROOT / "templates" / "TEACHBACK.md"
-LEVELS = {1: "只读入口文档", 2: "入口文档 + 设计文档展开层", 3: "入口文档 + 设计文档全文"}
+LEVELS = {1: "只读入口文档", 2: "入口文档 + kernel 设计说明的展开层", 3: "入口文档 + kernel 设计说明全文"}
 FULL_PASS = 0.8  # level 3: share of answerable questions
 DRIFT_LINES, DRIFT_SHARE = 30, 0.10  # a design document changed this much after a teach-back counts as rewritten
 # the dispatch rules of templates/TEACHBACK.md, verbatim (a self-test keeps them in step with the template)
@@ -48,14 +48,14 @@ SKELETON = """# 听讲测试题目（固定题目）
 - T3 «给 2–3 个具体形状 / 模式 / M：各走哪条路径、依次调哪些 kernel»
 - T4 «各个变体（模型、模式）怎么并进这套流程、为什么»
 
-## 第 2 级：入口文档 + 设计文档展开层（只问“是什么、怎么做”）
+## 第 2 级：入口文档 + kernel 设计说明的展开层（只问“是什么、怎么做”）
 - K1 一次调用的步骤与各档各步的 kernel。
 - K2 任务划分（每个 kernel 的 grid、WG tile、每个 WG 几个 wave、wave 排布 a×b 与各管什么、每 CU 同时几个）。
 - K3 流水线骨架（每个流水线 kernel 的序言 / 稳态 / 收尾、谁和谁重叠）。
 - K4 各档瓶颈与离峰值多远。
 - K5 «核心手段：在哪一步、几种做法、怎么选»
 
-## 第 3 级：入口文档 + 设计文档全文（按自己的 kernel 出 10–14 题）
+## 第 3 级：入口文档 + kernel 设计说明全文（按自己的 kernel 出 10–14 题）
 - Q1 一次调用由哪几步组成；为什么分这几档；各档瓶颈与离峰值多远。
 - Q2 «每个核心 kernel 一题：任务怎么分；某一步期间同时在做哪些事；每个 barrier / 等待保护什么；关键数字为什么是这个值»
 - Q3 «数据布局：一个 lane 读到的是哪几行、哪段 K；为什么结果逐位不变（或为什么会变）»
@@ -96,7 +96,7 @@ def _docs(st: State, rev: str = None):
     """[(relative path, text)] of the entry document and the design documents next to it, and where they came from."""
     entry = st.task["doc"].get("entry")
     if not entry:
-        raise MfError(f"doc.entry 未设置：听讲测试读入口文档和它旁边的设计文档（mf set {st.id} doc.entry=<path>）")
+        raise MfError(f"doc.entry 未设置：听讲测试读入口文档和它旁边的 kernel 设计说明（mf set {st.id} doc.entry=<path>）")
     if rev:
         repo = ms._repo(st)
         sha = rev_parse(repo, rev)
@@ -116,7 +116,7 @@ def _docs(st: State, rev: str = None):
     if not any(p == entry for p, _ in docs):
         raise MfRefused(f"找不到入口文档 {entry}（{src}）")
     if len(docs) < 2:
-        raise MfRefused(f"{Path(entry).parent}/ 里没有别的设计文档（doc.paths 里的 .md，例如 kernels.md）：第 2、3 级无从测起")
+        raise MfRefused(f"{Path(entry).parent}/ 里没有 kernel 设计说明（doc.paths 里的 .md，例如 kernels.md）：第 2、3 级无从测起")
     return docs, src
 
 
@@ -174,7 +174,7 @@ def prep(a) -> int:
     append_event(tdir, "teachback.prep", f"听讲 {tag}：{src}", by="agent", tag=tag, source=src,
                  docs={names[r]: sha16(t) for r, t in docs}, questions=sha16(qfile.read_text(encoding="utf-8")),
                  n={f"L{k}": len(questions[k][1]) for k in LEVELS})
-    print(f"听讲 {tag} 已备好：{d}（{src}；设计文档 {', '.join(others)}）")
+    print(f"听讲 {tag} 已备好：{d}（{src}；kernel 设计说明 {', '.join(others)}）")
     print(f"派 3 个没看过代码的子 agent（{cli.SUBAGENT_MODEL}），可以并行，prompt 各一句：")
     for k in LEVELS:
         print(f"  第 {k} 级（{LEVELS[k]}）：先完整读 {d / f'prompt-L{k}.md'}，照它做听讲测试（只读它列出的文档）")

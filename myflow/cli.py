@@ -734,9 +734,8 @@ def _write_brief(st: State, lane: str, direction: str, wt: Path, tests: str = ""
         "task_dir": str(st.dir), "allow": ", ".join(t["scope"]["allow"]) or "（不限，protect 除外）",
         "protect": ", ".join(t["scope"]["protect"]) or "（未设置）", "correctness": t["commands"]["correctness"],
         "bench": t["commands"]["bench"], "bench_quick": t["commands"].get("bench_quick") or "（无）",
-        "max_fail_streak": str(b.get("max_fail_streak")), "max_attempts": str(b.get("max_attempts")),
-        "max_no_improve": str(b.get("max_no_improve")), "tools": tools, "kb": str(kb.kb_dir() / "INDEX.md"),
-        "spec": str(st.dir / "SPEC.md"), "survey": str(st.dir / "survey.md"), "plan": str(st.dir / "plan.md"),
+        "max_fail_streak": str(b.get("max_fail_streak")), "tools": tools, "kb": str(kb.kb_dir() / "INDEX.md"),
+        "spec": str(st.dir / "SPEC.md"), "survey": str(st.dir / "survey.md"),
     }
     text = (PKG_ROOT / "templates" / "lane_brief.md").read_text(encoding="utf-8")
     for k, v in repl.items():

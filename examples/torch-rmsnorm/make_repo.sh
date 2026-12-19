@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Create a small GPU example repo (torch RMSNorm) to exercise myflow on real AMD GPUs.
-# Usage: make_repo.sh <dir>     bench prints MF_METRIC lines; needs torch with ROCm (or CUDA).
+# Create a small GPU example repo (torch RMSNorm) with tests laid out the current way (skill myflow-bench): one test file,
+# test_rmsnorm.py, holding the basic tests (@pytest.mark.basic), the other coverage and, last, the performance test as
+# its script entry. Needs torch with ROCm (or CUDA) and pytest.
+# Usage: make_repo.sh <dir>     task settings for it:
+#   commands.correctness = pytest test_rmsnorm.py -m basic     commands.verify_extra = pytest test_rmsnorm.py -m "not basic"
+#   commands.bench = python test_rmsnorm.py     tests.golden = true     scope.protect = ["test_rmsnorm.py", "pytest.ini"]
+#   tests.paths = ["test_rmsnorm.py"]     scope.allow = ["kernel.py"]     perf.peak_tbps = 5.3 (MI300X HBM)
 set -euo pipefail
 d="${1:?usage: make_repo.sh <dir>}"
 mkdir -p "$d" && cd "$d" && git init -q
 cat > kernel.py <<'PY'
-"""RMSNorm under optimization. Baseline: several unfused elementwise/reduction kernels."""
+"""RMSNorm under optimization. Baseline: several unfused elementwise / reduction kernels."""
 import torch
 
 EPS = 1e-6
@@ -17,58 +22,129 @@ def rmsnorm(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     y = xf / torch.sqrt(var + EPS)
     return (y * w.float()).to(x.dtype)
 PY
-cat > bench.py <<'PY'
-"""Frozen bench: CUDA-event timing of one call, rotating inputs, cache flush, median of 30. Prints MF_METRIC."""
+cat > pytest.ini <<'INI'
+[pytest]
+markers =
+    basic: basic functional tests (commands.correctness = pytest test_rmsnorm.py -m basic)
+INI
+cat > test_rmsnorm.py <<'PY'
+"""RMSNorm tests and bench in one file (skill myflow-bench):
+
+- basic functional tests, @pytest.mark.basic: the main path, one case per tier; every mf try runs them first
+  (commands.correctness = pytest test_rmsnorm.py -m basic);
+- other coverage, unmarked: only what the basic tests and the bench cannot cover; prep and close run it in a clean
+  worktree (commands.verify_extra = pytest test_rmsnorm.py -m "not basic");
+- the performance test, last, as the script entry (commands.bench = python test_rmsnorm.py; pytest does not collect it).
+With tests.golden on, mf sets MF_GOLDEN_OUT (a new directory) and every test row writes {"key", "hash", "err"} there;
+without it nothing is written. The tests still assert their tolerance and that two calls give the same bits.
+"""
+import hashlib
+import json
 import os
 import statistics
 
+import pytest
 import torch
+import torch.nn.functional as F
 
 import kernel
 
-torch.manual_seed(int(os.environ.get("MF_SEED", "0")))
-dev = "cuda"
-flush = torch.empty(512 * 1024 * 1024, dtype=torch.uint8, device=dev)  # larger than L2 + MALL, so every call is cold
-for m, n in ((4096, 4096), (16384, 4096), (8192, 8192)):
-    xs = [torch.randn(m, n, device=dev, dtype=torch.bfloat16) for _ in range(4)]
-    w = torch.randn(n, device=dev, dtype=torch.bfloat16)
-    for x in xs:
-        kernel.rmsnorm(x, w)
+DEV = "cuda"
+DTYPE = torch.bfloat16
+TOL = 2e-2  # bf16 output against the fp32 reference
+
+
+def reference(x, w):
+    xf = x.float()
+    return xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + kernel.EPS) * w.float()
+
+
+def make(m, n, seed):
+    """Fixed inputs per row (not MF_SEED): the golden compares the same inputs across versions."""
+    g = torch.Generator(device=DEV).manual_seed(seed)
+    return (torch.randn(m, n, device=DEV, dtype=DTYPE, generator=g),
+            torch.randn(n, device=DEV, dtype=DTYPE, generator=g))
+
+
+def golden(key, out, ref):
+    """One golden row when mf asks for it: the hash of the output bytes and the error against the reference."""
+    d = os.environ.get("MF_GOLDEN_OUT")
+    if not d:
+        return
+    err = (out.float() - ref).abs()
+    row = {"key": key, "hash": hashlib.sha256(out.contiguous().view(torch.uint8).cpu().numpy().tobytes()).hexdigest(),
+           "err": {"max_abs": err.max().item(), "mean_abs": err.mean().item()}}
+    with open(os.path.join(d, f"rows-{os.getpid()}.jsonl"), "a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def check(key, x, w):
+    out = kernel.rmsnorm(x, w)
+    ref = reference(x, w)
+    assert out.shape == x.shape and out.dtype == x.dtype
+    torch.testing.assert_close(out.float(), ref, atol=TOL, rtol=TOL)
+    assert torch.equal(kernel.rmsnorm(x, w), out)  # two calls, the same bits
+    golden(key, out, ref)
+
+
+# ---------------------------------------------------------------- basic functional tests: the main path, one per tier
+@pytest.mark.basic
+@pytest.mark.parametrize("m,n", [(1, 4096), (128, 4096), (4096, 8192)])
+def test_basic(m, n):
+    check(f"basic/n{n}_m{m}/card0", *make(m, n, seed=0))
+
+
+# ---------------------------------------------------------------- other coverage: what the basic tests and the bench miss
+@pytest.mark.parametrize("m,n", [(7, 4096), (333, 8192), (5, 4095)])  # odd row counts; a row off the vector width
+def test_odd_shapes(m, n):
+    check(f"odd/n{n}_m{m}/card0", *make(m, n, seed=1))
+
+
+def test_zero_rows_stay_finite():
+    """var = 0: eps keeps the output finite (zeros, not NaN)."""
+    check("zeros/n4096_m4/card0", torch.zeros(4, 4096, device=DEV, dtype=DTYPE),
+          torch.ones(4096, device=DEV, dtype=DTYPE))
+
+
+# ---------------------------------------------------------------- performance test: python test_rmsnorm.py
+FLUSH_BYTES = 512 << 20  # more than L2 + MALL (MI300X: 4 MB + 256 MB): every call starts cold, as in deployment
+SIZES = [(n, 1 << k) for n in (4096, 8192) for k in range(15)]  # the main dimension M in powers of two, 1 … 16384
+
+
+def time_us(fn, xs, w, flush, reps=30):
+    """Median of reps calls in µs: GPU events around one complete call, the caches flushed before each, inputs rotated."""
+    for x in xs[:2]:  # warmup: compilation, allocation
+        fn(x, w)
     torch.cuda.synchronize()
     times = []
-    for i in range(30):
-        x = xs[i % len(xs)]
+    for i in range(reps):
         flush.zero_()
         s, e = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
         s.record()
-        kernel.rmsnorm(x, w)
+        fn(xs[i % len(xs)], w)
         e.record()
         torch.cuda.synchronize()
         times.append(s.elapsed_time(e) * 1000.0)
-    # work of one call: read x and w, write y (bf16); ~4 flops per element
-    print(f"MF_METRIC case=m{m}_n{n} value={statistics.median(times):.3f} unit=us flops={4 * m * n} "
-          f"bytes={(2 * m * n + n) * 2}", flush=True)
+    return statistics.median(times)
+
+
+def bench():
+    """One MF_REF (torch's fused rms_norm, timed the same way in the same process) and one MF_METRIC line per case,
+    with the work of one call: read x and w, write y (bf16); about 4 flops per element."""
+    torch.manual_seed(int(os.environ.get("MF_SEED", "0")))
+    flush = torch.empty(FLUSH_BYTES, dtype=torch.uint8, device=DEV)
+    for n, m in SIZES:
+        xs = [torch.randn(m, n, device=DEV, dtype=DTYPE) for _ in range(4)]
+        w = torch.randn(n, device=DEV, dtype=DTYPE)
+        work = f"flops={4 * m * n} bytes={(2 * m * n + n) * 2}"
+        ref = time_us(lambda x, w: F.rms_norm(x, (n,), w, kernel.EPS), xs, w, flush)
+        print(f"MF_REF case=n{n}_m{m} impl=torch_rms_norm value={ref:.3f} unit=us {work}", flush=True)
+        print(f"MF_METRIC case=n{n}_m{m} value={time_us(kernel.rmsnorm, xs, w, flush):.3f} unit=us {work}", flush=True)
+
+
+if __name__ == "__main__":
+    bench()
 PY
-cat > test_kernel.py <<'PY'
-"""Frozen correctness: fp32 reference, odd shapes, tolerance 2e-2 (bf16 output). Exit 0 = pass."""
-import os
-import sys
-
-import torch
-
-import kernel
-
-torch.manual_seed(int(os.environ.get("MF_SEED", "0")) + 1)
-for m, n in ((7, 4096), (1024, 4096), (333, 8192)):
-    x = torch.randn(m, n, device="cuda", dtype=torch.bfloat16)
-    w = torch.randn(n, device="cuda", dtype=torch.bfloat16)
-    xf = x.float()
-    ref = xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + kernel.EPS) * w.float()
-    out = kernel.rmsnorm(x, w).float()
-    if out.shape != ref.shape or not torch.allclose(out, ref, atol=2e-2, rtol=2e-2):
-        print(f"FAIL m={m} n={n} max_err={(out - ref).abs().max().item():.4g}")
-        sys.exit(1)
-print("ok")
-PY
+printf '__pycache__/\n.pytest_cache/\n' > .gitignore
 git add -A && git -c user.name=demo -c user.email=demo@localhost commit -qm "rmsnorm baseline"
 echo "$d"

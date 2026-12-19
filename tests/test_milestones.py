@@ -1626,6 +1626,27 @@ class CliAndDirectionTest(Base):
         self.assertEqual(codes.get("ms_goal"), "warn")      # neither says which goal it serves
 
 
+class ToyDemoTest(Base):
+    def test_demo_walks_the_current_flow(self):
+        """examples/toy/demo.sh (about 16 s) runs a whole task the current way; it must keep working as mf changes."""
+        w = self.tmp / "demo"
+        r = subprocess.run(["bash", str(ROOT / "examples" / "toy" / "demo.sh"), str(w)], capture_output=True, text=True,
+                           timeout=600)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        os.environ["MYFLOW_HOME"] = str(w / "home")
+        st = self.st("demo")
+        self.assertEqual([(m["id"], m["pushed"], bool(m.get("final"))) for m in st.closed_ms],
+                         [("M1", True, False), ("M2", True, True)])
+        self.assertEqual(st.phase, "report")
+        self.assertEqual([e["lane"] for e in st.events if e["kind"] == "lane.new" and e["data"].get("over_limit")], [])
+        msg = {m["id"]: git("log", "-1", "--format=%B", m["close"]["commit"], cwd=w / "repo") for m in st.closed_ms}
+        self.assertNotIn("入口文档", msg["M1"])  # the card only: the entry document is written at the last milestone
+        self.assertIn("入口文档（渲染版", msg["M2"])
+        self.assertIn("三方交替 4 轮", msg["M2"])
+        self.assertEqual(st.milestones["M2"]["close"]["golden"]["rows"], 2)
+        self.assertEqual(st.milestones["M2"]["prep"]["static"]["rc"], 0)
+        self.assertIn("- 通过：事件日志未被改动", (st.dir / "REPORT.md").read_text())
+
 class OldLogReplayTest(MilestoneBase):
     """Records only an older mf wrote: what reads them for numbers keeps working (freeze_seq, the freeze's parse /
     metric, the verify phase, the ms.role event name), what only showed them is gone without errors (hypotheses, the

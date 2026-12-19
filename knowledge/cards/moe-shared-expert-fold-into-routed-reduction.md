@@ -29,5 +29,3 @@ ATOM 式 split 每层多 7 个 kernel（量化、两次 GEMM、clamp+SiLU、中�
   每条跨流边固定约 5 µs，只有少一条边（串行，或把 shared 并进 routed kernel）才省得下。
 
 **怎么验证**：bench 里同一进程、CUDA graph 重放墙钟，同时测融合 FP8（E+1/K+1）与 split 参照，逐例看 ÷融合 FP8 与 ÷split。用例逐档对 FP32 参考判分（含屏蔽、graph 重放、原地输出）。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

@@ -7,7 +7,7 @@ confidence: high
 evidence: task gemm-a8w4 M7 收尾 runs/20261124-172452-_ms-close-c0b0（3 次紧挨着的重测在同一毫秒内全部为空）；M7 复核压力测试（独占 0/5228 次空；同卡反复起 HIP 125/8408 次空；加固后 46163 次调用 0 次不符）；M8 复核（加重测前 14 次整套运行 3 次各挂 1 例）；task mega-tp-a8w4-roofline notes/ub-refined.md「测量风险」与 tmp/ub_single/abba/*_q_*.log、tmp/ub_single/*_q_{a,b,c}.log（14 份 × 34 例 = 476 例次，40 次 kernel_map）、notes/single-guard-report.md、tools/single_guard/README.md 与 perf.sh、events decide #110
 source: gemm-a8w4 (2026-11)；mega-tp-a8w4-roofline (2026-11-30)
 ---
-**场景**：用例用 `torch.profiler.profile(activities=[CUDA])` 抓本次调用 launch 的 kernel 名，再与分派预测逐个比对；GPU 与其他进程（mf 的并行 lane、复核、其他任务）共用。
+**场景**：用例用 `torch.profiler.profile(activities=[CUDA])` 抓本次调用 launch 的 kernel 名，再与分派预测逐个比对；GPU 与其他进程（mf 的并行 lane、prep 与复核跑的用例、其他任务）共用。
 
 **症状 → 原因 → 解决**：
 - 症状：偶发 `assert [] == ['<kernel>']`，同一用例单独重跑又过；越短的 kernel（只有 2 个 CTA）越容易碰上。

@@ -19,5 +19,3 @@ source: mega-tp-a8w4-shared，2026-11-29
 读请求约 2×：常驻 WG 持有 block 的时间 ×T，同一 XCD 并发的 block 数 ×T，L2 工作集放不下。
 
 **怎么验证**：开关前后输出逐位一致；PMC 看 TCC 命中率与 EA_RDREQ；kernel 级 ABBA（rocprofv3 trace 取同名 kernel 中位）。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

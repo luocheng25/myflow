@@ -31,5 +31,3 @@ source: mega-tp-a8w4（Qwen3.8 H2560 E513 topk11 TP2/TP4、DeepSeek-V4.1 H5120 T
 
 **怎么验证**：DRY 开关（只算不发 / 不计数）与原 Down 同进程配对拆税；三方交替 bench 看大 M；
 prefill 档与旧路径 `torch.equal`，bf16 原子累加档按容差。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

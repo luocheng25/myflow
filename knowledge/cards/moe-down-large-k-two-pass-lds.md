@@ -18,5 +18,3 @@ source: moe-ptpc-a8w4-r2（DeepSeek-V4.1-Flash TP4，H5120 I576），2026-11-24
 
 **怎么验证**：两段与一段输出逐位相同（K 奇数块、padding 半块）；`rocprofv3 --kernel-trace` 看 Down 时间，
 ISA 元数据 LDS 大小与每 CU WG 数（occupancy）同时变化才算生效。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

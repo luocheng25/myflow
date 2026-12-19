@@ -23,13 +23,10 @@ out[token]，X 只拷贝一行。
   不同；f32 原子误差更小、几乎可复现，但原子指令再 ×2（未计时）。
 - 解决：保留路由行 + X 槽序 f32 求和（确定、各卡一致）；要减 Down 收尾改走
   moe-down-epilogue-rta-rowscale-to-reducer。
-- 适用边界（12-01）：单卡 prefill 链里 route_sum 是独立 kernel、routes 出 MALL 时，同样的 bf16x2
-  原子收尾整链快 5–10%（moe-a8w4-glue M30）——省的是 routes 的 HBM 写读和一次 launch；TP 版的 X
-  求和本来与 C 重叠，原子只增不省（原因 3）。先看被省掉的归约在不在关键路径上，再决定试不试。
+- 适用边界（12-01）：单卡 prefill 链里归约是独立 kernel，H<5120、输出留 MALL 时同样的原子收尾反而整链快 5–10%（见 moe-tail-fusion-quant-atomic-dead-ends）；
+  TP 版的 X 求和本来与 C 重叠，原子只增不省（原因 3）。先看被省掉的归约在不在关键路径上，再决定试不试。
 - 若再试的实现坑：首版 VGPR 262>256 掉到 1 wave/SIMD、慢 2×，因 LICM 把各行组的 bpermute 地址和
   64 位地址提出循环；bpermute 地址加 `block << 8`（硬件只用 bits 7:2）挡住提升，原子用 saddr +
   `arith.extui`（typed Int64 是符号扩展，出不了 saddr）。
 
 **怎么验证**：DRY 只留 C，同布局比普通写与原子，看原子的增量；再做 kernel 级 rocprofv3 ABBA 配对。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

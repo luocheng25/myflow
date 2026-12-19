@@ -20,5 +20,3 @@ notes: absolute-ok
 - 把 shared 并进 routed kernel 的代价（每多一个 shared 行块重读一遍 shared 权重）一起算进去：本任务只在每 token 1 个 shared 行块时净赚。
 
 **怎么验证**：同进程交替多轮、取比值中位；与 trace 估计相差 >2× 时以配对为准，并回头改调研结论。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

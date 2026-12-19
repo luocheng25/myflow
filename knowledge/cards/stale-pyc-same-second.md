@@ -12,3 +12,5 @@ source: myflow 搭建 (2026-11)
 **原因**：.pyc 失效判断基于源文件 mtime(秒) + size；agent 用脚本快速编辑时两者都可能不变。
 
 **解决**：myflow 每次运行前清理 worktree 内的 `__pycache__` 并设 `PYTHONDONTWRITEBYTECODE=1`（已内置）；自己写的循环脚本也要这么做。
+
+**怎么验证**：同一秒内把一个常量改成等长的另一个值（如 SPEED 1.3→1.6）后立刻重测，数字应跟着变；mf 自己由自测 test_stale_pycache_is_not_measured 守住。

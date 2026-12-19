@@ -24,5 +24,3 @@ CU 的设备端 SDMA（见 device-sdma-oneshot-tp2-token-chunks）；只有一�
 
 **怎么验证**：同进程顺序版 / 双 stream 版 ABBA 配对；kernel 内打 `s_memrealtime` 时间戳看通信 WG 的
 开始时刻是否被推迟。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

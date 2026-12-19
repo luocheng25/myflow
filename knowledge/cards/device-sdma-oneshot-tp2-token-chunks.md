@@ -30,5 +30,3 @@ source: mega-tp-a8w4（Qwen3.8 H2560 TP2/TP4、DeepSeek-V4.1 H5120 TP4），2026
 
 **怎么验证**：kernel 里用 SDMA TIMESTAMP 包 + `s_memrealtime` 打时间线，看推送是否连续满速、何时空闲；
 与原路径同进程 ABBA 配对；graph 捕获后重放结果逐位相同。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

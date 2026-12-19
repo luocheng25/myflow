@@ -11,4 +11,6 @@ source: myflow 搭建 (2026-11)；qsa-opt (2026-11)
 
 **原因**：运行时策略禁止写 /tmp，而任务数据、worktree 或临时目录被放在了 /tmp。
 
-**解决**：MYFLOW_HOME 用默认 `~/.myflow`；task.json 的 env 里把 `TMPDIR`、各类 JIT 缓存指向 `{lane_dir}/tmp`、`{lane_dir}/cache`；多用户共享锁目录也不要选 /tmp。
+**解决**：MYFLOW_HOME 用默认 `~/.myflow`；task.json 的 env 里把 `TMPDIR`、各类 JIT 缓存指向 `{lane_dir}/tmp`、`{lane_dir}/cache`；多用户共享锁目录也不要选 /tmp。用 templates/task.example.json 建的任务已默认把 TMPDIR 与 FlyDSL 缓存放在 `{lane_dir}` 下。
+
+**怎么验证**：`mf config` 显示的 home / tasks_dir / lock_dir，以及 task.json 的 env（TMPDIR、各类缓存）都不在 /tmp 下。

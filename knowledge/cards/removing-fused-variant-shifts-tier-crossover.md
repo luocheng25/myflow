@@ -19,5 +19,3 @@ source: mega-tp-a8w4-trim，2026-12-05
   - 在用例路径表加一行钉住边界（本例 tp4 2611 走 stream、2612 走 prefill）。
 
 **怎么验证**：表外 M 的同窗 ABBA，例如 `tools/ab_bench_extra.sh <上一里程碑树> <候选树> <out> 2 tp4_m2048 tp4_m2112 tp4_m2304 tp4_m2560 tp4_m2611 tp4_m4096`（包装 bench 的 `bench_main`，允许表外 case；spawn 的 worker 会重新导入包装脚本，入口要放在 `if __name__ == "__main__":` 下）。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

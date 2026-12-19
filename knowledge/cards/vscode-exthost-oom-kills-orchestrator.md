@@ -27,5 +27,3 @@ notes: absolute-ok
 
 **怎么验证**：`grep -n "heap out of memory\|Extension Host Process exited" ~/.vscode-server/data/logs/*/remoteagent.log`；
 `ps -o pid,etime,rss -p $(pgrep -d, -f 'type=extensionHost')` 看各扩展宿主的运行时长与内存（多个窗口各有一个）。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

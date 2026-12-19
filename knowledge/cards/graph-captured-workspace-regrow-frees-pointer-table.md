@@ -4,7 +4,7 @@ kind: pitfall
 summary: 工作区按大者重建、为已捕获的 CUDA graph 保留旧缓冲时，kernel 按地址读的派生小张量（各卡指针表、描述符）也要一起留到 close；否则旧表回到缓存分配器被复用，graph 重放读到垃圾指针、GPU 访存错
 applies: 多卡 kernel 在 CUDA graph 里按地址读指针表 / 描述符（P2P / IPC 堆、SDMA 队列描述）；工作区多层共用、首个需要的批次才建、请求更大时重建；PyTorch 缓存分配器；ROCm 与 CUDA 通用
 confidence: high
-evidence: task mega-tp-v41-tp4 M22 复核（读代码发现，卡片已知问题）、notes/L64-report.md 第 3 条（A113 bba7030871 修复）、用例 test_cuda_graph[ds_dp4_m256_t1120_grow1120]；aiter/ops/flydsl/kernels/mega_moe_tp_gfx942/host.py Workspace.add_hland
+evidence: task mega-tp-v41-tp4 M22 复核（读代码发现，记在提交卡片的已知问题）、notes/L64-report.md 第 3 条（A113 bba7030871 修复）、用例 test_cuda_graph[ds_dp4_m256_t1120_grow1120]；aiter/ops/flydsl/kernels/mega_moe_tp_gfx942/host.py Workspace.add_hland
 source: mega-tp-v41-tp4，2026-12-13
 ---
 **场景**：多层共用一个工作区，落地槽在第一个需要它的批次才建；之后另一层要更大的槽时按大者重建，旧槽为已捕获的 graph 留到 close。
@@ -17,5 +17,3 @@ source: mega-tp-v41-tp4，2026-12-13
 **怎么验证**：
 - 回归用例：同一工作区，小层捕获 graph → 大层跑一批触发重建 → 分配一批小张量写成 −1（让释放的块被复用）→ 重放先前的 graph，按原判据核对。临时回退修复应稳定失败（本例 4/4 访存错，在超时内结束），有修复全过（3/3）。
 - 读代码时查：重建路径里被重新赋值的属性，旧值是否仍被已捕获的 graph 引用（graph 只录地址，不持有张量）。
-
-<!-- 规则：数字用相对值（×、%、占峰值%）；≤40 行；同主题先 mf kb search，更新旧卡而不是新建。 -->

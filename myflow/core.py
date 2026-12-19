@@ -521,7 +521,7 @@ class State:
                                 "t_new": ev["t"], "t_last": ev["t"], "round": d.get("round", self.round),
                                 "wt": d.get("wt"), "branch": d.get("branch"),
                                 "start": d.get("start"), "attempts": [], "merge": d.get("merge"),
-                                "tests": d.get("tests"), "probe": bool(d.get("probe"))}
+                                "conflict": d.get("conflict"), "tests": d.get("tests"), "probe": bool(d.get("probe"))}
         elif k == "lane.set" and lane in self.lanes:
             self.lanes[lane].update(status=d.get("status", "active"), reason=ev.get("title", ""))
             if d.get("probe"):

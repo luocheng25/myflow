@@ -1202,7 +1202,10 @@ def role_prompts(st: State, m: dict) -> str:
     mf, tid = cli.MF, st.id
     diff = f"git -C {wt} diff {prep['parent'][:12]} --stat"
     lane = prep.get("lane")
-    merged = [x["lane"] for x in ((st.lanes.get(lane) or {}).get("merge") or [])] if lane else []
+    ln = (st.lanes.get(lane) or {}) if lane else {}
+    # an integration lane's sources: what it merged, and the lane whose merge conflicted and was resolved in it
+    merged = [x["lane"] for x in ln.get("merge") or []] + \
+        ([ln["conflict"].partition("@")[0]] if ln.get("conflict") else [])
     reports = [st.dir / "notes" / f"{x}-report.md" for x in ([lane] if lane else [mid]) + merged]
     have = [str(p) for p in reports if p.is_file()]
     report = "、".join(have) if have else f"{reports[0]}（没有：直接读代码）"

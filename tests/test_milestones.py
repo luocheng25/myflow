@@ -328,8 +328,10 @@ class MilestoneTest(MilestoneBase):
         git("checkout", "--ours", "docs/ENTRY.md", cwd=iwt)  # M1's document
         git("add", "kernel.py", "docs/ENTRY.md", cwd=iwt)
         git("-c", "user.name=t", "-c", "user.email=t@x", "commit", "-qm", "merge L2 onto M1", cwd=iwt)
+        (tdir / "notes" / "L2-report.md").write_text("prefetch\n")
         out = self.ok("ms", "prep", "t1", "M2", "--lane", "int")  # the review's test is in the trusted start
         self.assertIn("复用", out)  # the candidate's runtime tree: measured by the refused prep already
+        self.assertIn(f"实现者报告 {tdir / 'notes' / 'L2-report.md'}、", out)  # the lane merged by hand is a source
         self.assertEqual(self.st().milestones["M2"]["prep"]["inc"]["verdict"], "improved")
 
     def test_verify_counts_only_for_the_same_runtime_tree(self):

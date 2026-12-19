@@ -1,7 +1,7 @@
 """Renderers. One source of truth (events) -> three generated views:
 
 L0 overview   `mf status` / index.html          one line per task: phase, health, best verified, budget
-L1 task       `mf status <task>` / STATUS.md / dashboard  stepper, perf chart, lanes, briefs, alerts, hypotheses
+L1 task       `mf status <task>` / STATUS.md / dashboard  stepper, roadmap, perf chart, lanes, briefs, alerts
 L2 attempt    `mf status <task> A<n>` / <details>  per-case numbers, commit, correctness, gates, links
 L3 raw        runs/*/out.log, diff.patch, events.jsonl
 """
@@ -389,17 +389,10 @@ def _ms_cells(st: State, m: dict, current=None) -> dict:
         inc_txt = f"{fx(inc['speedup'])} 对基线"
     if m.get("expect"):
         inc_txt += f"（预期 {m['expect']:g}×）"
-    roles = m.get("roles") or {}
-    if not (roles.get("verifier") or roles.get("tests") or roles.get("writer")):  # the review (or nothing yet)
-        rv = roles.get("review")
-        review, pending = ("✓" if rv else "—"), not rv
-        # close re-runs the frozen correctness on the final commit and keeps the commit only if it passes
-        tests = "✓" if m.get("close") or (current and current.get("id") == m["id"] and rv) else "—"
-    else:  # milestones closed with the earlier three roles
-        v, tr = roles.get("verifier"), roles.get("tests")
-        review = "—" if not v else ("冷读✓" if v.get("result") == "pass" else "冷读✗") + \
-            (f" {v['minutes']:g}分" if v.get("minutes") else "")
-        tests, pending = ("—" if not tr else ("✓" if tr.get("result") == "pass" else "✗")), not v
+    rv = (m.get("roles") or {}).get("review")
+    review, pending = ("✓" if rv else "—"), not rv
+    # close re-runs the frozen correctness on the final commit and keeps the commit only if it passes
+    tests = "✓" if m.get("close") or (current and current.get("id") == m["id"] and rv) else "—"
     if current and current.get("id") == m["id"] and pending:
         review = tests = "本提交核对"  # rendered at prep, before the review ran; the commit message carries the results
     tag = (m.get("close") or {}).get("tag", "")
@@ -498,11 +491,9 @@ def ms_text(st: State, m: dict) -> str:
             if x:
                 L.append(f"  {label} {fx(x['speedup'])} {x['verdict']} V{x['v']} {how_measured(x, st)} "
                          f"{gpu_txt(x.get('gpu'), x.get('gpus'))}")
-    for r in ("tests", "writer", "verifier", "review"):
-        rec = (m.get("roles") or {}).get(r)
-        if rec:
-            L.append(f"  {r}: {rec.get('result')} · 会话 {rec.get('session')} · 改 {len(rec.get('changed') or [])} 个文件"
-                     + (f" · {rec['minutes']:g} 分钟" if rec.get("minutes") else "") + f" · {rec.get('summary', '')}")
+    rv = (m.get("roles") or {}).get("review")
+    if rv:
+        L.append(f"  复核：会话 {rv.get('session')} · 改 {len(rv.get('changed') or [])} 个文件 · {rv.get('summary', '')}")
     if close:
         L.append(f"  提交 {close['commit'][:10]} tag {close['tag']} · 下一步 {', '.join(close.get('next') or [])}"
                  + (f" · 变更原因 {close['why']}" if close.get("why") else ""))
@@ -861,11 +852,6 @@ def status_md(st: State) -> str:
                      f"{STATUS_ZH.get(a.get('status'), a.get('status'))} | {fx(a.get('speedup'))} | {vtxt} | "
                      f"{str(a.get('commit', ''))[:9]} |")
         L.append("")
-    if st.hyps:
-        L += ["## 假设台账", "| id | 假设 | 预测 | 状态 | 证据 |", "|---|---|---|---|---|"]
-        for h in st.hyps.values():
-            L.append(f"| {h['id']} | {_md_cell(h['text'])} | {_md_cell(h['predict'])} | {h['status']} | {_md_cell(h['evidence'])} |")
-        L.append("")
     if st.decisions or st.changes:
         L.append("## 决策与契约变更")
         for d in st.decisions[-8:]:
@@ -887,7 +873,7 @@ def text_attempt(st: State, n: int) -> str:
     if not a:
         return f"no attempt A{n}"
     L = [f"A{n} [{a.get('lane')}] {a.get('kind', 'full')} · {STATUS_ZH.get(a.get('status'), a.get('status'))} · {hm(a['t'])}",
-         f"  想法: {a.get('idea', '')}" + (f"   假设: {a['hyp']}" if a.get("hyp") else ""),
+         f"  想法: {a.get('idea', '')}",
          f"  提交: {a.get('commit', '')}  改动: +{(a.get('diff') or {}).get('ins', 0)}/-{(a.get('diff') or {}).get('del', 0)} "
          f"{(a.get('diff') or {}).get('files', 0)} files {', '.join((a.get('diff') or {}).get('names', [])[:6])}"]
     for key in ("correctness", "verify_extra", "bench"):
@@ -1120,7 +1106,7 @@ def _link(st: State, p, label=None) -> str:
 
 def _attempt_details(st: State, a: dict) -> str:
     d = a.get("diff") or {}
-    parts = [f"<div>想法：{esc(a.get('idea', ''))} {('· 假设 ' + esc(a['hyp'])) if a.get('hyp') else ''}</div>",
+    parts = [f"<div>想法：{esc(a.get('idea', ''))}</div>",
              f"<div>提交 <code>{esc(str(a.get('commit', ''))[:12])}</code> · +{d.get('ins', 0)}/-{d.get('del', 0)} · "
              f"{esc(', '.join(d.get('names', [])[:8]))}</div>"]
     for key in ("correctness", "verify_extra", "bench"):
@@ -1205,13 +1191,13 @@ def html_task(st: State, served: bool = False) -> str:
         for ln in st.lanes.values():
             n_ok = sum(1 for a in ln["attempts"] if a.get("status") == PASS)
             rows += (f"<tr><td style='color:{lane_color(st, ln['name'])}'><b>{esc(ln['name'])}</b></td><td>{esc(ln['direction'])}</td>"
-                     f"<td>{esc(ln.get('hyp') or '')}</td><td>{esc(ln['status'])}{(' — ' + esc(ln['reason'])) if ln['reason'] else ''}</td>"
+                     f"<td>{esc(ln['status'])}{(' — ' + esc(ln['reason'])) if ln['reason'] else ''}</td>"
                      f"<td class='num'>{len(ln['attempts'])} ({n_ok})</td><td class='num{' warn' if ln['stalled'] else ''}'>{ln['no_improve']}</td>"
                      f"<td class='num'>{fx(ln['best_self'] and ln['best_self']['speedup'])}</td>"
                      f"<td class='num'>{fx(ln['best_verified'] and ln['best_verified']['speedup'])}</td>"
                      f"<td>{_age_span(ln['t_last'], t['budget'].get('heartbeat_min') if ln['status'] == 'active' else None)}</td>"
                      f"<td class='muted'>{esc(ln.get('wt') or '')}</td></tr>")
-        body.append("<div class='card'><h2>Lanes（并行实现线）</h2><table><tr><th>lane</th><th>方向</th><th>假设</th><th>状态</th>"
+        body.append("<div class='card'><h2>Lanes（并行实现线）</h2><table><tr><th>lane</th><th>方向</th><th>状态</th>"
                     "<th class='num'>尝试(通过)</th><th class='num'>无提升</th><th class='num'>最佳自测</th><th class='num'>最佳复核</th><th>最后活动</th><th>worktree</th></tr>"
                     f"{rows}</table></div>")
     if st.attempts:
@@ -1241,10 +1227,6 @@ def html_task(st: State, served: bool = False) -> str:
                     "<table><tr><th>#</th><th>时间</th>"
                     "<th>对象</th><th>结论</th><th class='num'>复核</th><th class='num'>自测</th><th class='num'>噪声</th><th>方式</th>"
                     f"<th>说明</th></tr>{rows}</table></div>")
-    if st.hyps:
-        rows = "".join(f"<tr><td>{esc(h['id'])}</td><td>{esc(h['text'])}</td><td>{esc(h['predict'])}</td><td>{esc(h['status'])}</td>"
-                       f"<td>{esc(h['evidence'])}</td></tr>" for h in st.hyps.values())
-        body.append(f"<div class='card'><h2>假设台账</h2><table><tr><th>id</th><th>假设</th><th>预测</th><th>状态</th><th>证据</th></tr>{rows}</table></div>")
     if st.decisions or st.changes or st.notes:
         items = [f"<li>{hm(d['t'])} <b>决策</b>（{esc(_by(d['by']))}）{esc('[' + d['gate'] + '] ' if d['gate'] else '')}{esc(d['text'])}</li>" for d in st.decisions]
         items += [f"<li>{hm(c['t'])} <b>变更</b>（{esc(c['by'])}）<code>{esc(c['key'])}</code>: {esc(c['old'])} → {esc(c['new'])} {esc(c['why'])}</li>" for c in st.changes]
@@ -1297,7 +1279,7 @@ def _html_roadmap(st: State, served: bool) -> str:
         prep, close = m.get("prep") or {}, m.get("close") or {}
         links = []
         d = st.dir / "milestones" / m["id"]
-        for f, label in (("card.md", "卡片"), ("qa.md", "冷读问答"), ("commit-msg.txt", "提交信息")):
+        for f, label in (("card.md", "卡片"), ("commit-msg.txt", "提交信息")):
             if (d / f).is_file():
                 links.append(_link(st, d / f, label))
         if web and close and m.get("pushed"):
@@ -1306,9 +1288,9 @@ def _html_roadmap(st: State, served: bool) -> str:
                 links.append(f"<a href='{web}/compare/{prev_ref}...{close['tag']}'>本里程碑 diff</a>")
         if close:
             prev_ref = close["tag"]
-        roles = "".join(f"<li>{esc(r)}：{esc(rec.get('result'))} · 会话 <code>{esc(rec.get('session'))}</code> · "
-                        f"改 {len(rec.get('changed') or [])} 个文件{(' · ' + str(rec['minutes']) + ' 分钟') if rec.get('minutes') else ''} · "
-                        f"{esc(rec.get('summary', ''))}</li>" for r, rec in (m.get("roles") or {}).items())
+        rv = (m.get("roles") or {}).get("review")
+        review = (f"<li>复核：会话 <code>{esc(rv.get('session'))}</code> · 改 {len(rv.get('changed') or [])} 个文件 · "
+                  f"{esc(rv.get('summary', ''))}</li>") if rv else ""
         card = (d / "card.md").read_text(encoding="utf-8") if (d / "card.md").is_file() else ""
         plan = (f"验收：{esc(m.get('accept') or '—')} · 预期：{esc(m.get('expect') or '—')}× · 依据：{esc(m.get('basis') or '—')} · "
                 f"目标：{esc(', '.join(m.get('goals') or []) or '—')} · 范围：{esc(m.get('scope') or '—')} · "
@@ -1327,7 +1309,7 @@ def _html_roadmap(st: State, served: bool) -> str:
         rows += (f"<tr id='{esc(m['id'])}'><td><details><summary><b>{esc(m['id'])}</b> {esc(c['status'])} · {esc(c['type'])} · "
                  f"{esc(c['title'])} · 增量 <b>{esc(c['inc'])}</b> · 累计 {esc(c['cum'])} · 用例 {esc(c['tests'])} · 复核 {esc(c['review'])}"
                  f"{(' · ' + esc(c['tag'])) if c['tag'] else ''}</summary><div>{plan}</div>{cand}"
-                 f"{('<ul>' + roles + '</ul>') if roles else ''}"
+                 f"{('<ul>' + review + '</ul>') if review else ''}"
                  f"{md_html(card) if card else ''}<div>{' · '.join(links)}</div></details></td></tr>")
     return (f"<div class='card'><h2>路线图（里程碑 = 一个可评审的完整改动；✅ = 已提交 + tag）</h2>"
             f"{entry_links(st, web)}"

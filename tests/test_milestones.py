@@ -6,6 +6,7 @@ import ast
 import contextlib
 import copy
 import io
+import json
 import os
 import subprocess
 import time
@@ -16,7 +17,7 @@ from types import SimpleNamespace as NS
 from test_myflow import ROOT, Base, mf
 
 from myflow import cli, golden, guard, ms, render
-from myflow.core import DEFAULTS, State, append_event, contract_hash, task_dir_of
+from myflow.core import DEFAULTS, State, append_event, contract_hash, sha16, task_dir_of
 
 
 def git(*args, cwd=None) -> str:
@@ -193,7 +194,7 @@ class MilestoneTest(MilestoneBase):
         c2 = st.milestones["M2"]["close"]["commit"]
         self.assertEqual(self.remote_head(), c2)
         self.assertEqual(git("rev-parse", f"{c2}^", cwd=self.repo), c1)
-        self.assertEqual(st.oracle_accepts[-1]["paths"], ["test_kernel.py"])
+        self.assertEqual(st.milestones["M2"]["close"]["oracle"], ["test_kernel.py"])
         self.assertEqual([g["key"] for g in st.pending_gates() if g["key"].startswith("oracle@")], [])
         self.assertNotIn("promise", {d["code"] for d in guard.direction(st) if d["level"] != "ok"})
 
@@ -813,7 +814,7 @@ class MilestoneTest(MilestoneBase):
         d = tdir / "milestones" / "M0"
         for k in ("**Deviation from plan**", "**Coverage**", "**Known issues**"):
             self.assertIn(k, (d / "card.md").read_text())
-        rc, out = mf("ms", "role", "b1", "M0", "--session", "rv", "--card", d / "card.md")  # the old name still works
+        rc, out = mf("ms", "review", "b1", "M0", "--session", "rv", "--card", d / "card.md")
         self.assertEqual(rc, 3, out)
         self.assertIn("占位符", out)
         (d / "card.md").write_text("### M0\n**What**: newop\n**Coverage**: tests/test_newop.py\n")
@@ -1624,6 +1625,62 @@ class CliAndDirectionTest(Base):
         self.assertEqual(codes.get("ms_predict"), "warn")   # 15% of the expected gain, twice
         self.assertEqual(codes.get("ms_plateau"), "ask")    # two marginal perf milestones, target not met
         self.assertEqual(codes.get("ms_goal"), "warn")      # neither says which goal it serves
+
+
+class OldLogReplayTest(MilestoneBase):
+    """Records only an older mf wrote: what reads them for numbers keeps working (freeze_seq, the freeze's parse /
+    metric, the verify phase, the ms.role event name), what only showed them is gone without errors (hypotheses, the
+    three closing roles, oracle@ gates)."""
+
+    def test_old_records_fold_render_and_audit(self):
+        tdir, wt, c1 = self.milestone1()
+        self.ok("report", "t1")
+        before = self.st()
+        final = (tdir / "REPORT.md").read_text().split("## 最终结果", 1)[1].split("\n## ", 1)[0]
+        old = []
+        for ev in before.events:
+            ev, d = copy.deepcopy(ev), ev.get("data") or {}
+            if ev["kind"] in ("verify", "ms.prep"):
+                ev["data"].pop("freeze_seq")  # recorded before re-freezes started epochs
+            elif ev["kind"] == "freeze":
+                ev["data"].pop("parse"), ev["data"].pop("metric")  # before 11-22: the task's contract applies
+            elif ev["kind"] in ("lane.new", "attempt"):
+                ev["data"]["hyp"] = "H1"
+            elif ev["kind"] == "ms.role":  # the three closing roles before 11-21
+                old += [dict(ev, data=dict(d, role=r, result=x, minutes=12)) for r, x in
+                        (("tests", "pass"), ("writer", "done"), ("verifier", "pass"))]
+                continue
+            elif ev["kind"] == "ms.close":
+                gate = "oracle@M1:1a2b3c4d"
+                old += [dict(ev, kind="brief", by="mf", title="改了受保护的用例", data={"phase": gate, "round": 1, "ask": True}),
+                        dict(ev, kind="decide", by="user", title="同意", data={"gate": gate, "quote": "同意"}),
+                        dict(ev, kind="oracle.accept", by="mf", title="M1", data={"id": "M1", "gate": gate,
+                                                                                  "paths": ["test_kernel.py"]})]
+            old.append(ev)
+            if ev["kind"] == "lane.new":
+                old.append(dict(ev, kind="hyp.add", title="SPEED 越大越快", data={"n": 1, "predict": "1.3×", "test": "A1"}))
+            elif ev["kind"] == "verify":
+                old += [dict(ev, kind="hyp.set", title="V1 1.3×", data={"id": "H1", "status": "confirmed"}),
+                        dict(ev, kind="phase", by="mf", title="复核", data={"phase": "verify", "round": 1})]
+        lines, prev = [], None  # an older mf wrote these: the hash chain holds
+        for i, ev in enumerate(old, 1):
+            ev.update(seq=i, prev=sha16(prev) if prev else "0" * 16)
+            prev = json.dumps(ev, ensure_ascii=False, separators=(",", ":"))
+            lines.append(prev)
+        (tdir / "events.jsonl").write_text("\n".join(lines) + "\n")
+        (tdir / ".events.head").write_text(f"{len(lines)} {sha16(prev)}\n")
+        st = self.st()
+        self.assertEqual(st.best_verified["speedup"], before.best_verified["speedup"])
+        m1, m0 = st.milestones["M1"], before.milestones["M1"]
+        self.assertEqual((m1["status"], m1["prep"]["cum"], m1["prep"]["inc"]), ("done", m0["prep"]["cum"], m0["prep"]["inc"]))
+        self.assertEqual(st.pending_gates(), [])
+        self.assertIn("verify", render.shown_phases(st))  # entered once: drawn
+        self.assertIn("M1", self.ok("status", "t1"))
+        self.assertIn("M1 · speed 1.3", self.ok("status", "t1", "M1"))
+        self.assertIn("M1", (tdir / "dashboard.html").read_text())
+        out = self.ok("report", "t1")
+        self.assertIn("审计通过", out)
+        self.assertEqual((tdir / "REPORT.md").read_text().split("## 最终结果", 1)[1].split("\n## ", 1)[0], final)
 
 
 if __name__ == "__main__":

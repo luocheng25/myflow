@@ -25,7 +25,7 @@ PHASE_ZH = {
 }
 LOOP_PHASES = ("plan", "implement", "verify", "integrate")
 # what counts as moving forward (vs. only being alive) and as telling the user (mf can only see what is recorded)
-PROGRESS_KINDS = ("attempt", "verify", "freeze", "lane.new", "lane.set", "hyp.add", "hyp.set", "ceiling", "ms.plan",
+PROGRESS_KINDS = ("attempt", "verify", "freeze", "lane.new", "lane.set", "ceiling", "ms.plan",
                   "ms.bootstrap", "ms.prep", "ms.role", "ms.close", "ms.push", "oracle.accept", "phase",
                   "teachback.prep", "teachback")
 PROGRESS_NOTES = ("finding", "survey", "plan", "summary", "deadend", "lesson")
@@ -456,12 +456,11 @@ class State:
         self.events = read_events(self.dir)
         self.phase, self.round = "spec", 1
         self.phase_hist = []
-        self.lanes, self.hyps, self.steers, self.gates, self.runs_open = {}, {}, {}, {}, {}
+        self.lanes, self.steers, self.gates, self.runs_open = {}, {}, {}, {}
         self.attempts, self.verifies, self.decisions, self.briefs, self.notes, self.changes = [], [], [], [], [], []
         self.freeze = self.ceiling = self.stop = None
         self.milestones = {}
         self.revoked = []  # closed milestones taken back (mf ms revoke); their ids can be planned again
-        self.oracle_accepts = []
         self.bootstrap = None
         self.delegation = None  # user: "decide by the defaults until <time>" (mf decide --delegate)
         self.checks = {}  # correctness passes in clean worktrees, by code+tests key (user request 11-22: run once)
@@ -518,9 +517,9 @@ class State:
         elif k == "freeze":
             self.freeze = dict(d, t=ev["t"], seq=ev["seq"])
         elif k == "lane.new":
-            self.lanes[lane] = {"name": lane, "direction": ev.get("title", ""), "hyp": d.get("hyp"),
-                                "status": "active", "reason": "", "t_new": ev["t"], "t_last": ev["t"],
-                                "round": d.get("round", self.round), "wt": d.get("wt"), "branch": d.get("branch"),
+            self.lanes[lane] = {"name": lane, "direction": ev.get("title", ""), "status": "active", "reason": "",
+                                "t_new": ev["t"], "t_last": ev["t"], "round": d.get("round", self.round),
+                                "wt": d.get("wt"), "branch": d.get("branch"),
                                 "start": d.get("start"), "attempts": [], "merge": d.get("merge"),
                                 "tests": d.get("tests"), "probe": bool(d.get("probe"))}
         elif k == "lane.set" and lane in self.lanes:
@@ -534,12 +533,6 @@ class State:
                 self.lanes[lane]["attempts"].append(a)
         elif k == "verify":
             self.verifies.append(dict(d, t=ev["t"], lane=lane, seq=ev["seq"], by=ev["by"]))
-        elif k == "hyp.add":
-            self.hyps[f"H{d['n']}"] = {"id": f"H{d['n']}", "text": ev.get("title", ""), "predict": d.get("predict", ""),
-                                       "test": d.get("test", ""), "status": "open", "evidence": "", "lane": lane,
-                                       "t": ev["t"]}
-        elif k == "hyp.set" and d.get("id") in self.hyps:
-            self.hyps[d["id"]].update(status=d.get("status", "open"), evidence=ev.get("title", ""), t_set=ev["t"])
         elif k == "ceiling":
             self.ceiling = {"value": d.get("value"), "basis": ev.get("title", ""), "t": ev["t"]}
         elif k == "note":
@@ -568,7 +561,7 @@ class State:
             g = self.gates.get(d.get("gate"))
             if g and g.get("state") == "pending":
                 g["state"] = "superseded"
-        elif (k or "").startswith("ms.") or k == "oracle.accept":
+        elif (k or "").startswith("ms."):
             self._apply_ms(k, d, ev)
         if k in ("ping", "brief", "attempt", "verify", "run.start", "phase", "lane.new", "ms.plan", "ms.prep",
                  "ms.role", "ms.close") and ev.get("title"):
@@ -585,9 +578,6 @@ class State:
     def _apply_ms(self, k: str, d: dict, ev: dict) -> None:
         if k == "ms.bootstrap":
             self.bootstrap = dict(d, t=ev["t"])
-            return
-        if k == "oracle.accept":
-            self.oracle_accepts.append(dict(d, t=ev["t"], by=ev["by"], why=ev.get("title", "")))
             return
         if k == "ms.push":
             for mid in d.get("ids") or []:

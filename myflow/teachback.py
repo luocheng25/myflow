@@ -6,8 +6,9 @@ prep   copies the entry document and the design documents next to it - from the 
        fixed questions (teachback/questions.md; a skeleton is written on first use): 1 = entry document only,
        2 = entry document + expanded layer, 3 = full text. Each prompt names the only files its reader may open.
 check  reads the result files the readers wrote (L1.md, L2.md, L3.md, first line 「…；N 题：能答 a、部分 b、答不了 c」) and
-       judges them: levels 1 and 2 every question answerable, level 3 at least 80 % answerable and none unanswerable,
-       level 3 not fewer answerable than the last check. The result is recorded for mf status (signal 听讲).
+       judges them: levels 1 and 2 every question answerable, level 3 at least 80 % answerable and none unanswerable.
+       The result is recorded for mf status (signal 听讲). 用户 12-18: taken once; a failed one gets one rewrite of
+       the documents and no re-test.
 """
 
 from __future__ import annotations
@@ -142,8 +143,6 @@ def prep(a) -> int:
         if not src.is_file():
             raise MfError(f"{src} not found")
         root.mkdir(parents=True, exist_ok=True)
-        if qfile.is_file() and qfile.read_bytes() != src.read_bytes() and _checks(st):
-            print(f"[mf] ⚠ 题目换了：之后的结果与 {_checks(st)[-1]['tag']} 之前的不可比（固定题目，前后两次用同一套）")
         shutil.copyfile(src, qfile)
     if not qfile.is_file():
         root.mkdir(parents=True, exist_ok=True)
@@ -218,14 +217,9 @@ def check(a) -> int:
             continue
         ok = yes == n if k < 3 else (yes >= FULL_PASS * n and no == 0)
         res[f"L{k}"] = {"n": n, "yes": yes, "part": part, "no": no, "ok": ok}
-    warn = []
-    prev = next((x for x in reversed(_checks(st)) if x.get("tag") != tag and x.get("results", {}).get("L3")), None)
-    if prev and res.get("L3") and res["L3"]["yes"] < prev["results"]["L3"]["yes"]:
-        warn.append(f"第 3 级能答 {res['L3']['yes']} 题，比 {prev['tag']} 的 {prev['results']['L3']['yes']} 题少"
-                    "（删减后能答的题数不能降）")
     passed = not problems and len(res) == len(LEVELS) and all(r["ok"] for r in res.values())
     title = f"听讲 {tag}：{_counts(res) or '无结果'} → {'通过' if passed else '未通过'}"
-    append_event(tdir, "teachback", title, by="agent", tag=tag, results=res, ok=passed, problems=problems + warn,
+    append_event(tdir, "teachback", title, by="agent", tag=tag, results=res, ok=passed, problems=problems,
                  docs=prep_ev.get("docs", {}))
     print(title)
     for k in LEVELS:
@@ -234,7 +228,7 @@ def check(a) -> int:
             need = "全部能答" if k < 3 else f"≥{FULL_PASS:.0%} 能答、0 答不了"
             print(f"  第 {k} 级（{LEVELS[k]}）：{r['n']} 题 能答 {r['yes']}、部分 {r['part']}、答不了 {r['no']} "
                   f"{'✓' if r['ok'] else '✗'}（要求{need}）")
-    for p in problems + warn:
+    for p in problems:
         print(f"  ⚠ {p}")
     if not passed:  # 用户 12-18: one rewrite, no re-test
         print("  没通过：把各级列出的缺口逐条对代码核实，交写文档的人补写一轮（按规则不重测）")

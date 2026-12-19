@@ -1511,8 +1511,6 @@ def cmd_report(a):
             L.append(f"| {ln['name']} | {ln['direction']} | {ln['status']} {ln['reason']} | {len(ln['attempts'])} | "
                      f"{render.fx(ln['best_verified'] and ln['best_verified']['speedup'])} |")
         L.append("")
-    if st.hyps:
-        L += ["## 假设", *[f"- {h['id']} [{h['status']}] {h['text']} — 预测 {h['predict']}；证据 {h['evidence']}" for h in st.hyps.values()], ""]
     dead = [ln for ln in st.lanes.values() if ln["status"] in ("abandoned", "blocked")]
     dn = [n for n in st.notes if n["kind"] in ("deadend", "lesson")]
     if dead or dn:
@@ -1941,8 +1939,6 @@ def main(argv=None) -> int:
     if argv and argv[0] == "run" and "--" in argv:  # `mf run <task> [opts] -- <cmd...>`: options stay options
         i = argv.index("--")
         argv, tail = argv[:i], argv[i + 1:]
-    if argv[:2] == ["ms", "role"]:  # old prompts: the closing review used to be one of several roles
-        argv[1] = "review"
     args = build_parser().parse_args(argv)
     if tail is not None:
         args.cmd = tail

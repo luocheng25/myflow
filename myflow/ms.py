@@ -1878,8 +1878,6 @@ def cmd_close(a):
         else:  # pipelining: the next milestone already started there during the review; never throw that away
             moved = True
             print(f"  bootstrap worktree 里下一个里程碑已经开工：不重置；它 prep 时 mf 会自动合并 {a.id} 的收尾提交（只多了文档 / 用例）")
-    _clear_gates(st, f"oracle@{a.id}:", why=f"{a.id} 已收尾")
-    st = State(tdir)
     print(push_pending(st, strict=False))  # the milestone is closed: a push problem is reported, not an error
     if prep.get("bootstrap") and not st.freeze:
         print(f"next: 继续在 bootstrap worktree（{'下一个里程碑已在进行' if moved else f'已对齐到 {a.id}'}）做下一个功能里程碑"
@@ -2002,13 +2000,11 @@ def cmd_drop(a):
     if m["status"] in ("done", "dropped", "revoked"):
         raise MfError(f"{a.id} is already {m['status']}" + ("（已收尾的用 mf ms revoke）" if m["status"] == "done" else ""))
     append_event(tdir, "ms.drop", " ".join(a.reason)[:300], by="agent", id=a.id)
-    _clear_gates(State(tdir), f"oracle@{a.id}:", why=f"{a.id} 已放弃")
     if m["status"] == "closing":
         reset_detached(Path(m["prep"]["wt"]), m["prep"]["parent"], "fd")
-        for f in ("card.md", "qa.md", "coverage.md"):
-            p = ms_dir(st, a.id) / f
-            if p.exists():
-                p.rename(p.with_name(f"{p.stem}.dropped-{int(time.time())}{p.suffix}"))
+        p = ms_dir(st, a.id) / "card.md"
+        if p.exists():
+            p.rename(p.with_name(f"card.dropped-{int(time.time())}.md"))
     print(f"{a.id} dropped（编号不复用：用新编号重新计划）")
     cli._after(tdir)
 
@@ -2052,7 +2048,7 @@ def cmd_revoke(a):
         git(["reset", "-q", "--hard", close["parent"]], bwt)
     d = ms_dir(st, a.id)
     old = [p for p in d.iterdir() if p.is_file()]
-    if old:  # a new card / Q&A must start from scratch, not from the revoked one
+    if old:  # a new card must start from scratch, not from the revoked one
         arch = d / f"revoked-{int(time.time())}"
         arch.mkdir()
         for p in old:

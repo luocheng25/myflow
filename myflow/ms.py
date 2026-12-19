@@ -27,8 +27,8 @@ import urllib.parse
 from pathlib import Path, PurePosixPath
 
 from myflow import cli, docgen, golden, guard, render
-from myflow.core import (LANG_ZH, MS_TERMINAL, PASS, PKG_ROOT, MfError, MfRefused, State, append_event, atomic_write,
-                         cjk_share, file_hash, gate_key, lang_rule, sha16, task_dir_of, verify_valid)
+from myflow.core import (DEFAULTS, LANG_ZH, MS_TERMINAL, PASS, PKG_ROOT, MfError, MfRefused, State, append_event,
+                         atomic_write, cjk_share, file_hash, gate_key, lang_rule, sha16, task_dir_of, verify_valid)
 from myflow.gitops import (DEFAULT_IGNORE, commit_tree, delete_tag, ensure_worktree, git, github_web, is_ancestor,
                            ls_tree, make_tag, match, merge, numstat, push_atomic, ref_sha, remote_head, remote_tag,
                            reset_detached, rev_parse, runtime_tree_hash, snapshot, stage_worktree, tree_diff_names,
@@ -39,8 +39,8 @@ TYPES = ("feature", "perf", "analysis", "maint")
 TYPE_ZH = {"feature": "功能", "perf": "性能", "analysis": "分析", "maint": "维护"}
 # the entry document is a design document a tech lead reads in 10 minutes (user request 11-22): its budget without
 # mf's generated blocks, one thing per line (link targets not counted), and no process traces in it
-DOC_MAX_LINES = 150
-DOC_MAX_LINE_CHARS = 120
+DOC_MAX_LINES = DEFAULTS["doc"]["max_lines"]
+DOC_MAX_LINE_CHARS = DEFAULTS["doc"]["max_line_chars"]
 DOC_TRACES = (("runs/ 日志路径", r"\bruns/"), ("notes/ 笔记路径", r"\bnotes/"),
               ("尝试 / 复核编号（A7、V3）", r"(?<![A-Za-z0-9_/.#-])[AV]\d{1,3}(?![A-Za-z0-9_.])"),
               ("history 文档", r"\bhistory\.md\b"), ("“用户 MM-DD”式的过程记录", r"用户 ?\d{1,2}-\d{1,2}"))

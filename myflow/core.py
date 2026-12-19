@@ -61,10 +61,13 @@ DEFAULTS = {
                  "static_check": ""},
     "parse": {"mode": "mf"},
     "env": {},
-    "scope": {"allow": [], "protect": []},
-    # count > 1: that many GPUs leased together for one job (multi-GPU TP), all or nothing, always exclusive
+    # ignore: globs of files a lane may leave around (build output ...): never committed, never a scope violation
+    "scope": {"allow": [], "protect": [], "ignore": []},
+    # count > 1: that many GPUs leased together for one job (multi-GPU TP), all or nothing, always exclusive;
+    # settle_s: before a timed run, a GPU still busy from mf's own job just before (the correctness run) is re-read for
+    # up to this long
     "gpu": {"pool": "auto", "count": 1, "max_use": 5, "max_vram": 20, "gate": "strict", "env": "HIP_VISIBLE_DEVICES",
-            "wait_s": 3600},
+            "wait_s": 3600, "settle_s": 30},
     "budget": {
         "max_attempts": 40,
         "max_hours": 24.0,
@@ -82,6 +85,8 @@ DEFAULTS = {
     # milestone only has to show it is not slower)
     "verify": {"pairs": 4, "pairs_maint": 2, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03,
                "max_regime": 0.02, "regime_retries": 8, "regime_wait_s": 300},
+    # only "ask" has an effect: that phase waits for the user's answer (mf brief --ask, then mf decide); any other
+    # value (notify) is the same as leaving the key out
     "gates": {"spec": "ask", "plan": "ask", "integrate": "notify", "report": "notify"},
     "survey": {"repos": []},
     # milestones (docs/DESIGN.md): the push target (url + branch) is approved with the requirements (spec gate), else
@@ -89,7 +94,7 @@ DEFAULTS = {
     "git": {"url": "", "branch": "", "push": "first-ask", "lang": "en", "sign": False},
     # max_count: milestones per task, dropped / revoked ones not counted; more only with the user's words in
     # mf ms plan --over-limit; 0 = no limit (用户 12-18)
-    "milestone": {"max_lines": 800, "max_hours": 24, "max_count": 3},
+    "milestone": {"max_lines": 800, "max_count": 3},
     # max_active: lanes in status active at a time, probe and integration lanes included; more only with
     # mf lane new --over-limit "<reason>"; 0 = no limit (用户 12-18)
     "lanes": {"max_active": 2},

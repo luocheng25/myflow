@@ -14,7 +14,7 @@
 ln -s /opt/myflow/bin/mf /usr/local/bin/mf   # 可选：放进 PATH（否则用 /opt/myflow/bin/mf）
 mf install-skills --user                      # 5 个 skill 链接到 ~/.copilot/skills、~/.claude/skills（或 --project <repo>）
 mf config tasks_dir=/data/myflow/tasks        # 可选：任务数据放到别处（mf config 查看当前值与来源）
-examples/toy/demo.sh                          # 可选：约 10 秒的 CPU 演示，然后 MYFLOW_HOME=~/.myflow-demo/home mf status demo
+examples/toy/demo.sh                          # 可选：约 16 秒的 CPU 演示，然后 MYFLOW_HOME=~/.myflow-demo/home mf status demo
 ```
 
 ## 如何使用（以一个新算子任务为例）

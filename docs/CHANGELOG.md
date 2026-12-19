@@ -77,6 +77,9 @@
 | 12-18 | 清理：中间里程碑不再检查入口文档质量，只在 `--final` 里程碑与报告阶段查 | 每个里程碑都查骨架 | `guard.direction`（质量） |
 | 12-18 | 清理：删除从未生效的 `milestone.max_hours`；`scope.ignore` 进默认值；示例的 `doc.max_lines` 改为 150 | — | `core.DEFAULTS`；`templates/task.example.json` |
 | 12-18 | 清理：示例按现行流程重写；torch-rmsnorm 改成单文件 `test_rmsnorm.py`，作为测试与 bench 的参考写法 | 分开的 `test_kernel.py` + `bench.py` | `examples/` |
+| 12-18 | 清理：删掉只服务 11-22 前记录的展示代码（假设台账、三角色 / 冷读列、qa.md、oracle@ gate 清理、听讲多轮比较）；影响数字与审计的旧记录兼容保留，加旧日志回放用例 | — | `core` / `render` / `ms`；`tests` |
+| 12-18 | 清理：展示改正——三方交替不再写成“同卡 ABBA”、阶段条不再恒显示跳过的验收测量一步、0.5% 的门槛不再显示成 0%、集成 lane 的验收测量不再显示成 ANone | — | `render` / `ms` / `cli` / `guard` |
+| 12-18 | 清理：经验卡按现行流程复查（删 4、并 1、改 16，余 47 张，evidence ≤3 条）；skill `myflow-learn` 补“mf / 流程变了要复查流程类卡、规则里已有的不写卡”等规则 | — | `knowledge/`；skill `myflow-learn` |
 
 ## 旧命令对照（11-22 命令精简）
 

@@ -1088,6 +1088,47 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(rc, 3, out)
         self.assertIn("运行时代码不同", out)
 
+    def test_card_has_the_attempt_log_of_its_milestone(self):
+        """用户 12-21 (D3): mf writes a 尝试记录 section into the card: one line per attempt of the milestone's lanes
+        (after the previous milestone's prep, up to its own), failed ones too, "A<n> <idea, 60 chars> → <status or
+        self-test speedup>", at most 15 lines then "…另有 N 次"; mf's own version goes into the commit, never into the
+        entry document."""
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", "git.lang=zh")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        idea = "unroll x4：假设访存受发射限制 → 改向量 load，" + "很长" * 40
+        self.ok("try", "t1", "--lane", "L1", "--idea", idea)
+        self.edit(tdir, "L1", r"2 \* x for", "2 * x + 1 for")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "激进重排")
+        self.edit(tdir, "L1", r"2 \* x \+ 1 for", "2 * x for")
+        for i in range(15):
+            self.ok("try", "t1", "--lane", "L1", "--idea", f"小改 {i}", "--no-bench")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "more", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", "1")
+        card = (tdir / "milestones" / "M1" / "card.md").read_text()
+        log = card.split("**尝试记录**（mf 生成", 1)[1].split("**下一步**", 1)[0]
+        a1 = render.fx(self.st().attempt(1)["speedup"])
+        self.assertIn(f"\n- A1 {idea[:60]} → {a1}\n", log)  # the idea's first 60 characters
+        self.assertIn("\n- A2 激进重排 → 正确性失败\n- A3 小改 0 → 通过\n", log)
+        self.assertEqual((log.count("\n- A"), log.rstrip().splitlines()[-1]), (15, "- …另有 2 次"))
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")  # a card written from scratch: mf adds its own log
+        self.ok("ms", "close", "t1", "M1", "--next", "M2")
+        c1 = self.st().milestones["M1"]["close"]["commit"]
+        msg = git("log", "-1", "--format=%B", c1, cwd=self.repo)
+        self.assertIn("尝试记录（mf 生成", msg)
+        self.assertIn("- A2 激进重排 → 正确性失败", msg)
+        self.assertLess(msg.index("尝试记录"), msg.index("下一步"))
+        self.assertNotIn("尝试记录", git("show", f"{c1}:docs/ENTRY.md", cwd=self.repo))
+        self.ok("lane", "new", "t1", "L2", "--direction", "more")
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        self.ok("ms", "prep", "t1", "M2", "--lane", "L2")
+        log = (tdir / "milestones" / "M2" / "card.md").read_text().split("**尝试记录**", 1)[1].split("**下一步**", 1)[0]
+        self.assertEqual(log.count("\n- A"), 1)  # only what came after M1's prep
+        self.assertIn("- A18 1.6 → 1.", log)
+
     def test_report_states_the_shipped_milestone_not_the_best_verify(self):
         """The final result is the latest closed milestone's cumulative verify (the code that was pushed); a faster
         verify that never closed (or a later milestone traded speed away with approval) is only mentioned."""

@@ -30,6 +30,7 @@ def expand(s: str, ctx: dict) -> str:
 
 def build_env(task: dict, ctx: dict) -> dict:
     env = dict(os.environ)
+    env.pop("MF_CASES", None)  # only mf sets it, for a bench run that times some cases (_bench)
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # never measure a stale .pyc (same-second, same-size edits look fresh)
     for k, v in (task.get("env") or {}).items():
         env[k] = expand(str(v), ctx)
@@ -420,6 +421,21 @@ def parse_metrics(text: str, cfg: dict, ctx: dict):
     return {c: statistics.median(v) for c, v in vals.items() if v}, vals
 
 
+_FP_LINE = re.compile(r"^\s*MF_FP\s+(.*)$", re.M)
+
+
+def parse_fp(text: str) -> dict:
+    """用户 12-20: path fingerprints, `MF_FP case=<c> fp=<hash>` per case -> {case: hash}; a case printed twice with
+    different hashes gets None (never equal to anything)."""
+    out = {}
+    for m in _FP_LINE.finditer(text):
+        kv = {k: v.strip('"') for k, v in _KV.findall(m.group(1))}
+        c, fp = kv.get("case"), kv.get("fp")
+        if c and fp:
+            out[c] = fp if out.get(c, fp) == fp else None
+    return out
+
+
 _REF_LINE = re.compile(r"^\s*MF_REF\s+(.*)$", re.M)
 _TO_US = {"ns": 1e-3, "us": 1.0, "ms": 1e3, "s": 1e6}
 PERF_EXTRACT = ("tbps", "tflops", "ref_tbps", "ref_tflops")
@@ -535,6 +551,39 @@ def abba_order(pairs: int) -> list:
     for i in range(pairs):
         seq += ["A", "B"] if i % 2 == 0 else ["B", "A"]
     return seq
+
+
+def analyze_rounds(arms: list, ref: str, cand: str, metric: dict, cases, carried=None) -> dict:
+    """用户 12-20: a three-arm measurement whose rounds time different cases. arms: [{arm, round, metrics}] (metrics
+    only of the cases that round timed); per case, the paired ratios cand vs ref over the rounds that timed it in both
+    arms ("rounds" = how many); carried: {case: per-case entry} taken as is (not timed: same path fingerprint). With
+    every case in every round this is analyze_abba."""
+    direction, carried = metric.get("direction", "min"), carried or {}
+    by_round = {}
+    for x in arms:
+        by_round.setdefault(x["round"], {})[x["arm"]] = x.get("metrics") or {}
+    vals = {}
+    for r in sorted(by_round):
+        g = by_round[r]
+        if ref in g and cand in g:
+            for c in g[ref]:
+                if c in g[cand] and c not in carried:
+                    vals.setdefault(c, []).append((g[ref][c], g[cand][c]))
+    per_case, measured = {}, {}
+    for c in sorted(set(vals) | set(carried)):
+        if c in carried:
+            per_case[c] = carried[c]
+            continue
+        a, b = [x for x, _ in vals[c]], [y for _, y in vals[c]]
+        ratios = [(x / y) if direction == "min" else (y / x) for x, y in vals[c]]
+        per_case[c] = measured[c] = {"speedup": statistics.median(ratios), "ratios": [round(r, 4) for r in ratios],
+                                     "a": statistics.median(a), "b": statistics.median(b),
+                                     "noise": spread(a) if len(a) > 1 else 0.0, "rounds": len(a)}
+    sp = {c: v["speedup"] for c, v in per_case.items()}
+    agg = aggregate(sp, {c: v["a"] for c, v in per_case.items()}, {c: v["b"] for c, v in per_case.items()},
+                    direction, metric.get("aggregate", "geomean"), metric.get("weights") or {})
+    noise = statistics.median(v["noise"] for v in measured.values()) if measured else None
+    return {"speedup": agg, "per_case": per_case, "noise": noise, "missing": sorted(set(cases) - set(per_case))}
 
 
 def analyze_abba(a_runs: list, b_runs: list, metric: dict) -> dict:

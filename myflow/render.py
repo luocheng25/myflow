@@ -367,13 +367,25 @@ def _verify_n(st: State, n):
 
 def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
     """How an acceptance measurement ran: one three-arm run (frozen base / previous milestone / candidate) or ABBA.
-    x: a verify, or prep's summary of one (st given: a summary recorded before it carried arms reads its verify)."""
+    x: a verify, or prep's summary of one (st given: a summary recorded before it carried arms reads its verify).
+    用户 12-20: a three-arm run times a case 2 rounds first and more only when it is unclear ("rounds": min / max),
+    and does not time the cases whose path fingerprint is the previous milestone's ("carried")."""
     arms = x.get("arms")
     if arms is None and st is not None and x.get("v") is not None:
         arms = (_verify_n(st, x["v"]) or {}).get("arms")
+    if arms != 3:
+        return f"ABBA {x.get('pairs')} 对" if zh else f"ABBA {x.get('pairs')} pairs"
+    rounds = x.get("rounds") or {}
+    lo, hi = rounds.get("min", x.get("pairs")), rounds.get("max", x.get("pairs"))
+    carried, n = len(x.get("carried") or []), x.get("carried_v")
     if zh:
-        return f"三方交替 {x.get('pairs')} 轮" if arms == 3 else f"ABBA {x.get('pairs')} 对"
-    return f"three-arm, {x.get('pairs')} rounds" if arms == 3 else f"ABBA {x.get('pairs')} pairs"
+        out = (f"三方交替 {lo} 轮" if lo == hi else f"三方交替 {lo}–{hi} 轮（先粗后细）") if hi else "三方交替只测了哨兵"
+        out += f"，{carried} 个 case 指纹未变、沿用 V{n}" if carried else ""
+        return out + ("，哨兵偏离：全部计时" if x.get("fp_distrust") else "")
+    out = (f"three-arm, {lo} rounds" if lo == hi else f"three-arm, {lo}-{hi} rounds (coarse to fine)") if hi else \
+        "three-arm, sentinels only"
+    out += f", {carried} cases carried from V{n} (same path fingerprint)" if carried else ""
+    return out + (", sentinels off: all timed" if x.get("fp_distrust") else "")
 
 
 def ms_status(st: State, m: dict, current=None) -> str:
@@ -903,13 +915,20 @@ def text_attempt(st: State, n: int) -> str:
             L.append(f"    金标里有、这次没输出：{'、'.join(a['golden']['missing'][:10])}")
     if a.get("problems"):
         L.append("  问题: " + "; ".join(a["problems"][:8]))
+    fpi = a.get("fp") or {}
+    if fpi:  # 用户 12-20
+        L.append(f"  路径指纹: {fpi['note']}" if fpi.get("note") else
+                 f"  路径指纹: {fpi.get('changed')} 个 case 计时，{fpi.get('same')} 个未变（指纹相同，沿用{fpi.get('ref')}的数）")
     if a.get("per_case"):
         pb = perf_of(st, [(a.get("bench") or {}).get("log")] if (a.get("bench") or {}).get("log") else [])
+        carried = a.get("carried") or {}
         L.append(f"  自测加速比（对冻结基线，未配对）: {fx(a.get('speedup'))}")
         for c, s in sorted(a["per_case"].items(), key=lambda kv: kv[1]):
             bits = perf_line(st, {c: pb[c]}) if c in pb else ""
             L.append(f"    {pad(c, 40)} {fx(s)}  ({a.get('metrics', {}).get(c)} vs base {st.freeze['baseline'].get(c) if st.freeze else '?'})"
-                     + (f"  {bits[len(c) + 1:]}" if bits else ""))
+                     + ("  未变（指纹相同，沿用）" if c in carried else "") + (f"  {bits[len(c) + 1:]}" if bits else ""))
+    if a.get("slower"):
+        L.append(f"  比{a.get('slower_ref')}慢的 case（自测，未配对）: {'、'.join(a['slower'][:10])}")
     for v in [v for v in st.verifies if v.get("attempt") == n]:
         what = f"增量 V{v.get('n')}（对 {v.get('against_ms') or str(v.get('against'))[:9]}）" if v.get("against") else f"验收测量 V{v.get('n')}"
         L.append(f"  {what}: {STATUS_ZH.get(v.get('verdict'), v.get('verdict'))} {fx(v.get('speedup'))} "

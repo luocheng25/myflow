@@ -1012,6 +1012,86 @@ class MilestoneTest(MilestoneBase):
         c1 = self.st().milestones["M1"]["close"]["commit"]
         self.assertIn("累计 1.", git("show", f"{c1}:docs/ENTRY.md", cwd=self.repo))
 
+    def test_unchanged_paths_are_not_timed_again(self):
+        """用户 12-20: commands.fingerprint prints a path fingerprint per case (CPU only); the freeze records the base's.
+        mf try times only the cases whose fingerprint left the lane start's (MF_CASES) and carries the others' numbers
+        (the frozen values, or the start milestone's candidate arm); the three-arm acceptance measurement does not time
+        the cases whose fingerprint is the previous milestone's (increment 1.000, cumulative carried), except
+        verify.sentinels of them in the first round: one off by more than the bar and every case is timed."""
+        k, b = self.repo / "kernel.py", self.repo / "bench.py"
+        k.write_text(k.read_text() + "LARGE = 1.0\n")  # a knob only the large case feels
+        b.write_text(b.read_text().replace("base_us / kernel.SPEED", "base_us / kernel.SPEED / (kernel.LARGE if case == "
+                                           "'large' else 1)").replace("for case,", "print('# MF_CASES=' + "
+                                                                      "os.environ.get('MF_CASES', ''))\nfor case,"))
+        (self.repo / "fp.py").write_text(  # sees the first SPEED line (not a later one) and LARGE
+            "import hashlib, re\nsrc = open('kernel.py').read()\n"
+            "h = lambda *n: hashlib.sha256('|'.join(re.search('^%s = .*$' % x, src, re.M).group(0) for x in n).encode())"
+            ".hexdigest()[:12]\nprint('MF_FP case=small fp=' + h('SPEED'))\nprint('MF_FP case=medium fp=' + h('SPEED'))\n"
+            "print('MF_FP case=large fp=' + h('SPEED', 'LARGE'))\n")
+        git("add", "-A", cwd=self.repo)
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "knob + fingerprint tool", cwd=self.repo)
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", "commands.fingerprint=python3 fp.py")
+        self.assertIn("路径指纹：3/3 个 case", self.ok("freeze", "t1"))
+        fz = self.st().freeze
+        self.assertEqual(sorted(fz["fp"]), ["large", "medium", "small"])
+        self.edit(tdir, "L1", r"^LARGE = .*", "LARGE = 1.5")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "large only")
+        a = self.st().attempts[-1]
+        self.assertIn("2 个未变（指纹相同，沿用冻结基线的数）", out)
+        self.assertEqual(a["carried"], {c: fz["baseline"][c] for c in ("small", "medium")})
+        self.assertEqual(a["bench"]["cases"], ["large"])
+        self.assertIn("# MF_CASES=large", Path(a["bench"]["log"]).read_text())
+        self.assertEqual((a["per_case"]["small"], round(a["per_case"]["large"], 1)), (1.0, 1.5))
+        self.ok("ms", "plan", "t1", "M1", "--title", "large", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.ok("ms", "close", "t1", "M1", "--next", "await-user")
+        self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "M1")
+        m1v = self.st().milestones["M1"]["prep"]["cum"]["v"]
+        # a lane whose change the fingerprints miss (a later SPEED line): mf try carries every case ...
+        self.ok("lane", "new", "t1", "L2", "--direction", "speed, missed by the fingerprints")
+        p = tdir / "wt" / "L2" / "kernel.py"
+        p.write_text(p.read_text() + "SPEED = SPEED * 1.2\n")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "all faster")
+        a = self.st().attempts[-1]
+        self.assertEqual((sorted(a["carried"]), "bench" in a, a["carried_from"]["label"]),
+                         (["large", "medium", "small"], False, "M1"))
+        # ... the acceptance measurement's sentinels catch it and time every case
+        self.ok("ms", "plan", "t1", "M2", "--title", "speed", "--type", "perf", "--expect", "1.2", "--goal", "G1")
+        self.ok("decide", "t1", "--gate", "plan@R2", "go")
+        out = self.ok("ms", "prep", "t1", "M2", "--lane", "L2")
+        self.assertIn("不信指纹，全部计时", out)
+        inc = self.st().verifies[-1]
+        self.assertIn("哨兵", inc["fp_distrust"])
+        self.assertNotIn("carried", inc)
+        self.assertAlmostEqual(inc["speedup"], 1.2, delta=0.05)
+        self.assertIn("哨兵偏离：全部计时", render.how_measured(inc))
+        self.ok("ms", "drop", "t1", "M2", "measured; redo the honest way")
+        self.ok("lane", "set", "t1", "L2", "--status", "abandoned", "--reason", "fingerprints missed it")
+        # an honest change: only the large case is timed, the others are carried from M1 (sentinels agree)
+        self.ok("lane", "new", "t1", "L3", "--direction", "large more")
+        self.edit(tdir, "L3", r"^LARGE = .*", "LARGE = 2.0")
+        self.ok("try", "t1", "--lane", "L3", "--idea", "large 2.0")
+        a = self.st().attempts[-1]
+        m1 = next(v for v in self.st().verifies if v["n"] == m1v)
+        self.assertEqual(a["carried"], {c: m1["per_case"][c]["b"] for c in ("small", "medium")})
+        self.ok("ms", "plan", "t1", "M3", "--title", "large 2.0", "--type", "perf", "--expect", "1.1", "--goal", "G1",
+                "--over-limit", "测试")
+        out = self.ok("ms", "prep", "t1", "M3", "--lane", "L3")
+        self.assertIn("2 个与 M1 相同、不计时（增量记 1.000，累计沿用 V", out)
+        cum, inc = [v for v in self.st().verifies if v.get("arms") == 3][-2:]
+        self.assertEqual((cum["carried"], inc["carried"], inc["carried_v"]), (["medium", "small"], ["medium", "small"], m1v))
+        self.assertEqual(inc["per_case"]["small"]["speedup"], 1.0)
+        self.assertEqual(cum["per_case"]["small"]["speedup"], m1["per_case"]["small"]["speedup"])
+        self.assertAlmostEqual(inc["per_case"]["large"]["speedup"], 2.0 / 1.5, delta=0.05)
+        self.assertEqual(sorted(inc["sentinels"]), ["medium", "small"])
+        arms = json.loads((Path(inc["run"]) / "abba.json").read_text())["arms"]
+        self.assertEqual([(x["round"], x["cases"]) for x in arms][3:], [(2, ["large"])] * 3)  # round 1 had everything
+        self.assertIn("2 个 case 指纹未变、沿用 V", render.how_measured(inc))
+        self.assertIn("审计通过", self.ok("report", "t1"))
+
     def test_bootstrap_new_operator_then_freeze_at_m0(self):
         entry = "docs/设计.md"  # non-ASCII paths must survive git's path quoting
         self.ok("new", "b1", "--repo", self.repo, "--goal", "new op")
@@ -1555,7 +1635,7 @@ class CliAndDirectionTest(Base):
         self.assertEqual(ref0["c2"], 12.0)
         regimes = iter([1.2, 1.18, 1.0])
 
-        def fake_bench(st_, ctx, key, lease, out_dir, timeout):
+        def fake_bench(st_, ctx, key, lease, out_dir, timeout, cases=None):
             out_dir.mkdir(parents=True, exist_ok=True)
             g = next(regimes)
             (out_dir / "out.log").write_text("".join(f"MF_REF case=c{i} impl=r value={(10 + i) * g} unit=us\n"

@@ -58,10 +58,12 @@ DEFAULTS = {
     # static_check (用户 12-18): optional, no GPU (e.g. ISA replay + issue-trace dry run listing the kernels that changed
     # against a reference); mf ms prep runs it on the candidate for the review. Not part of the contract (CONTRACT_EXEMPT)
     # forbid (用户 12-20): optional, no GPU, pass / fail only: the implementation rules a machine can check (e.g. no
-    # buffer_load in a kernel's ISA); mf try runs it after the basic tests, mf ms prep on the candidate. Part of the
-    # contract once set (CONTRACT_OPTIONAL)
+    # buffer_load in a kernel's ISA); mf try runs it after the basic tests, mf ms prep on the candidate. fingerprint
+    # (用户 12-20): optional, no GPU, prints one `MF_FP case=<c> fp=<hash>` line per case (the kernels a case runs, their
+    # ISA hashes and launch parameters); a case whose fingerprint did not change is not timed again (mf try, the
+    # three-arm acceptance measurement). Both part of the contract once set (CONTRACT_OPTIONAL)
     "commands": {"setup": "", "correctness": "", "bench": "", "bench_quick": "", "verify_extra": "", "gate": "",
-                 "static_check": "", "forbid": ""},
+                 "static_check": "", "forbid": "", "fingerprint": ""},
     "parse": {"mode": "mf"},
     "env": {},
     # ignore: globs of files a lane may leave around (build output ...): never committed, never a scope violation
@@ -87,9 +89,10 @@ DEFAULTS = {
     # its noise is then unknown (None) and taken from the first acceptance measurement (State.base_noise)
     "freeze": {"repeats": 1, "idle_machine": True},
     # pairs_maint: ABBA rounds of prep's verify for a maint milestone without --pairs (用户 12-18: a maintenance
-    # milestone only has to show it is not slower)
+    # milestone only has to show it is not slower); sentinels (用户 12-20): cases with an unchanged path fingerprint
+    # timed anyway in the first round of a three-arm measurement, to check that the fingerprints can be trusted
     "verify": {"pairs": 4, "pairs_maint": 2, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03,
-               "max_regime": 0.02, "regime_retries": 8, "regime_wait_s": 300},
+               "max_regime": 0.02, "regime_retries": 8, "regime_wait_s": 300, "sentinels": 2},
     # only "ask" has an effect: that phase waits for the user's answer (mf brief --ask, then mf decide); any other
     # value (notify) is the same as leaving the key out
     "gates": {"spec": "ask", "plan": "ask", "integrate": "notify", "report": "notify"},
@@ -146,7 +149,7 @@ REFREEZE_KEYS = ["repo", "base", "commands", "parse", "env", "scope.protect",
 CONTRACT_EXEMPT = ("commands.static_check",)
 # ... and these count only when set (用户 12-20): a task that never set them hashes exactly as before they existed;
 # once set, changing them changes the contract (refreezes() is true for them)
-CONTRACT_OPTIONAL = ("commands.forbid",)
+CONTRACT_OPTIONAL = ("commands.forbid", "commands.fingerprint")
 # Changing these is legal but always surfaced, because it moves the goalposts.
 GOALPOST_KEYS = ["goal", "metric.target", "metric.min_improve", "budget", "scope.allow", "gates"]
 

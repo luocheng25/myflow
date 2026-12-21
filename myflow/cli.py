@@ -25,15 +25,15 @@ from pathlib import Path
 
 from myflow import __version__, golden, guard, kb, render
 from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, MfError, MfRefused, State,
-                         append_event, atomic_write, audit_chain, contract_hash, file_hash, gate_key, get_key,
-                         goalposts, lang_rule, refreezes, register, registry, save_task, set_key, task_dir_of,
+                         append_event, atomic_write, audit_chain, contract_hash, file_hash, flocked, gate_key, get_key,
+                         goalposts, lang_rule, refreezes, register, registry, save_task, set_key, sha16, task_dir_of,
                          CONFIG_KEYS, config_path, load_config, setting, tasks_root)
 from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_worktree, git, is_ancestor, is_repo, merge,
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
                            tree_blobs, write_patch)
-from myflow.runner import (Lease, abba_order, analyze_abba, build_env, combine_runs, expand, gate_passes,
-                           gate_snapshot, install_signal_handlers, lease_holders, parse_metrics, parse_perf, parse_pool,
-                           run_cmd, smi_snapshot, speedup, tail)
+from myflow.runner import (Lease, abba_order, analyze_abba, analyze_rounds, build_env, combine_runs, expand,
+                           gate_passes, gate_snapshot, install_signal_handlers, lease_holders, parse_fp, parse_metrics,
+                           parse_perf, parse_pool, run_cmd, smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
 # user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
@@ -433,8 +433,10 @@ def auto_phase(st: State, phase: str, why: str) -> None:
 # ---------------------------------------------------------------- measurement
 
 
-def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, timeout: int) -> dict:
-    """One frozen bench invocation with idle gates around it. Raw log + parsed metrics stay in out_dir."""
+def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, timeout: int, cases=None) -> dict:
+    """One frozen bench invocation with idle gates around it. Raw log + parsed metrics stay in out_dir. cases (用户
+    12-20): time only these, MF_CASES=<a,b,...> tells the bench; a bench that ignores it times all, and mf keeps only
+    these (res["cases"])."""
     t = st.task
     cmd = t["commands"].get(cmd_key)
     if not cmd:
@@ -442,6 +444,8 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
     ctx = dict(ctx, **lease.gpu_fields(), run=str(out_dir))
     out_dir.mkdir(parents=True, exist_ok=True)
     env = build_env(t, ctx)
+    if cases is not None:
+        env["MF_CASES"] = ",".join(sorted(cases))
     target = lease.gpus if len(lease.gpus) > 1 else lease.gpu  # a multi-GPU lease gates every GPU
     before = gate_snapshot(target, t["gpu"], settle_s=float(t["gpu"].get("settle_s", 30)))
     hook_rc = None
@@ -454,7 +458,12 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
     try:
         text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
         res["metrics"], samples = parse_metrics(text, t["parse"], ctx)
-        atomic_write(out_dir / "mf_parsed.json", json.dumps({"metrics": res["metrics"], "samples": samples}, indent=1))
+        if cases is not None:
+            res["cases"] = sorted(cases)
+            res["metrics"] = {c: v for c, v in res["metrics"].items() if c in res["cases"]}
+        atomic_write(out_dir / "mf_parsed.json", json.dumps({"metrics": res["metrics"], "samples": samples,
+                                                             **({"cases": res["cases"]} if cases is not None else {})},
+                                                            indent=1))
     except (OSError, ValueError, KeyError, MfError) as e:
         res["metrics"], res["parse_error"] = {}, str(e)
     return res
@@ -462,7 +471,7 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
 
 def _slim(res: dict) -> dict:
     keep = ("rc", "dur", "timeout", "log", "gpu", "gpus", "gate_before", "gate_after", "gate_ok", "gate_hook_rc",
-            "parse_error", "golden_out")
+            "parse_error", "golden_out", "cases")
     return {k: res[k] for k in keep if k in res}
 
 
@@ -477,16 +486,19 @@ def _freeze_ref(st: State) -> dict:
     return {c: statistics.median(v) for c, v in vals.items()}
 
 
-def _regime(st: State, log, ref0: dict):
-    """Geomean over cases of this run's reference time / its freeze time; None when too few cases have one."""
+def _regime(st: State, log, ref0: dict, cases=None):
+    """Geomean over cases of this run's reference time / its freeze time; None when too few cases have one (a run
+    that timed only some cases, MF_CASES: at least min(3, how many of them have one))."""
     d = parse_perf(Path(str(log)).read_text(encoding="utf-8", errors="replace"), st.task.get("perf") or {})
     cs = [c for c in d if c in ref0 and d[c].get("ref_us")]
-    if len(cs) < max(3, len(ref0) // 2):
+    need = max(3, len(ref0) // 2) if cases is None else max(1, min(3, len(set(cases) & set(ref0))))
+    if len(cs) < need:
         return None
     return math.exp(sum(math.log(d[c]["ref_us"] / ref0[c]) for c in cs) / len(cs))
 
 
-def _bench_steady(st: State, ctx: dict, lease: Lease, out_dir: Path, timeout: int, ref0: dict, redone: list) -> dict:
+def _bench_steady(st: State, ctx: dict, lease: Lease, out_dir: Path, timeout: int, ref0: dict, redone: list,
+                  cases=None) -> dict:
     """_bench, redone while the machine is in another state: the run's reference implementation (fixed code timed in
     the same process) is off its freeze time by more than verify.max_regime. Seen: a host-level clock cap made whole
     runs 15-22% slower for 10-30 minutes with every GPU idle around the run. The criterion ignores the measured code,
@@ -494,10 +506,10 @@ def _bench_steady(st: State, ctx: dict, lease: Lease, out_dir: Path, timeout: in
     v = st.task["verify"]
     lim, tries, wait = float(v.get("max_regime", 0.02)), int(v.get("regime_retries", 8)), int(v.get("regime_wait_s", 300))
     for k in range(tries + 1):
-        r = _bench(st, ctx, "bench", lease, out_dir, timeout)
+        r = _bench(st, ctx, "bench", lease, out_dir, timeout, cases=cases)
         if not ref0 or r["rc"] != 0 or r["timeout"] or not r["gate_ok"]:
             return r
-        g = r["regime"] = _regime(st, r["log"], ref0)
+        g = r["regime"] = _regime(st, r["log"], ref0, cases)
         if g is None or abs(g - 1) <= lim:
             return r
         if k == tries:
@@ -565,6 +577,84 @@ def forbid_check(st: State, ctx: dict, wt, out_dir: Path):
     if not cmd:
         return None
     return cpu_run(st, ctx, wt, cmd, out_dir / "out.log", int(st.task["budget"].get("forbid_timeout_s") or 300))
+
+
+def fp_cmd(st: State) -> str:
+    return (st.task["commands"].get("fingerprint") or "").strip()
+
+
+def fp_key(st: State, commit: str) -> str:
+    """用户 12-20: fingerprints are cached by runtime tree (+ the command and env that compute them)."""
+    from myflow import ms
+    repo, pins = Path(st.task["repo"]), ms.pins_now(st)
+    pins["bench_split"] = ms.bench_split(repo, commit, pins)
+    return sha16(f"{ms.runtime_hash(repo, commit, pins)}|{fp_cmd(st)}|{json.dumps(st.task.get('env') or {}, sort_keys=True)}")
+
+
+def fp_cached(st: State, commit: str):
+    try:
+        return json.loads((st.dir / "fp" / f"{fp_key(st, commit)}.json").read_text(encoding="utf-8"))["fp"]
+    except (OSError, ValueError, KeyError, TypeError, MfError):
+        return None
+
+
+def fp_store(st: State, commit: str, fps: dict, log) -> None:
+    atomic_write(st.dir / "fp" / f"{fp_key(st, commit)}.json",
+                 json.dumps({"commit": commit, "fp": fps, "log": str(log), "t": time.time()}, indent=1, ensure_ascii=False))
+
+
+def fp_run(st: State, ctx: dict, wt, out_dir: Path) -> tuple:
+    """commands.fingerprint in worktree `wt`, CPU only: ({case: hash} or None when it failed, run result)."""
+    r = cpu_run(st, ctx, wt, fp_cmd(st), out_dir / "out.log", _timeout(st))
+    if r["rc"] != 0 or r["timeout"]:
+        return None, r
+    return parse_fp(Path(r["log"]).read_text(encoding="utf-8", errors="replace")), r
+
+
+def fp_of(st: State, commit: str, wt=None, ctx=None, out_dir=None) -> tuple:
+    """(fingerprints of `commit` or None, how): from the cache, else computed in `wt` (a clean worktree at `commit`)
+    or in the task's own worktree wt/_fp (one at a time), and cached."""
+    hit = fp_cached(st, commit)
+    if hit is not None:
+        return hit, "缓存"
+    if wt is None:
+        with flocked(st.dir / "wt" / ".fp.lock"):
+            wt = st.dir / "wt" / "_fp"
+            ensure_worktree(Path(st.task["repo"]), wt, commit)
+            reset_detached(wt, commit, "fd")
+            out_dir = out_dir or _run_dir(st, "_fp", "fp")
+            ctx = _ctx(st, "_fp", wt, out_dir)
+            if st.task["commands"].get("setup"):
+                r = run_cmd(expand(st.task["commands"]["setup"], ctx), wt, build_env(st.task, ctx),
+                            out_dir / "setup" / "out.log", _timeout(st))
+                if r["rc"] != 0:
+                    return None, f"setup rc={r['rc']}，{r['log']}"
+            fps, r = fp_run(st, ctx, wt, out_dir)
+    else:
+        fps, r = fp_run(st, ctx, wt, out_dir)
+    if fps is None:
+        return None, f"rc={r['rc']}{'（超时）' if r.get('timeout') else ''}，{r['log']}"
+    fp_store(st, commit, fps, r["log"])
+    return fps, "现算"
+
+
+def _try_carry(st: State, ln: dict, ctx: dict, wt, run_dir: Path) -> tuple:
+    """用户 12-20: the cases of an attempt whose path fingerprint equals the lane start's are not timed; their
+    self-test number is the start's (lane_reference). Returns ({case: value}, info for the record)."""
+    ref = lane_reference(st, ln)
+    if not ref:
+        return {}, {"note": "起点不是冻结基线或里程碑，没有可沿用的数：全部计时"}
+    ref_fp, how = fp_of(st, ln["start"])
+    if ref_fp is None:
+        return {}, {"note": f"起点 {ln['start'][:10]} 的指纹算不出（{how}）：全部计时"}
+    fps, r = fp_run(st, ctx, wt, run_dir / "fingerprint")
+    info = {"rc": r["rc"], "log": r["log"], "dur": r["dur"]}
+    if fps is None:
+        return {}, dict(info, note=f"指纹命令出错（rc={r['rc']}{'，超时' if r['timeout'] else ''}）：全部计时")
+    same = {c: ref["values"][c] for c in st.freeze["baseline"]
+            if c in ref["values"] and fps.get(c) and fps[c] == ref_fp.get(c)}
+    info.update(same=len(same), changed=len(st.freeze["baseline"]) - len(same), ref=ref["label"], src=ref["src"])
+    return same, info
 
 
 def forbid_problem(r: dict, st: State) -> str:
@@ -662,6 +752,11 @@ def cmd_freeze(a):
             r = run_cmd(expand(t["commands"]["setup"], ctx), wt, build_env(t, ctx), run_dir / "setup" / "out.log", timeout)
             if r["rc"] != 0:
                 raise MfError(f"setup failed on baseline (rc={r['rc']}): {r['log']}\n{tail(r['log'])}")
+        fps = None
+        if fp_cmd(st):  # 用户 12-20: the baseline's path fingerprints (CPU only), before any GPU time
+            fps, r = fp_run(st, ctx, wt, run_dir / "fingerprint")
+            if fps is None:
+                raise MfError(f"commands.fingerprint fails on the BASELINE (rc={r['rc']}): {r['log']}\n{tail(r['log'])}")
         if idle:
             _wait_machine_idle(st)
         c = _correctness(st, ctx, wt, run_dir / "correctness", timeout, golden_in=False)
@@ -697,14 +792,20 @@ def cmd_freeze(a):
                  base=base, protect=protect, contract=contract_hash(t), goalposts=goalposts(t), t0=t0, baseline=med,
                  parse=t["parse"], metric={k: t["metric"][k] for k in ("direction", "aggregate", "weights") if k in t["metric"]},
                  baseline_quick=quick, noise=noise, runs=runs, **where, repeats=a.repeats, run=str(run_dir),
-                 correctness_log=c["log"], **({"golden": gold} if gold else {}))
+                 correctness_log=c["log"], **({"golden": gold} if gold else {}), **({"fp": fps} if fps is not None else {}))
     st = State(tdir)
+    if fps is not None:
+        fp_store(st, base, fps, run_dir / "fingerprint" / "out.log")
     if st.phase in ("spec", "bootstrap") and st.gate_ok("spec", 1):
         append_event(tdir, "phase", "基线已冻结", by="mf", phase="freeze", round=1)
     print(f"frozen {st.id} @ {base[:10]} on {render.gpu_txt(where['gpu'], where.get('gpus'))}: {len(med)} cases, "
           f"noise {noise_txt}")
     for c_, v in list(med.items())[:12]:
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
+    if fps is not None:
+        miss = [x for x in med if not fps.get(x)]
+        print(f"  路径指纹：{len(med) - len(miss)}/{len(med)} 个 case"
+              + (f"（没有指纹、每次都计时：{'、'.join(miss[:6])}{' …' if len(miss) > 6 else ''}）" if miss else ""))
     if gold:
         print(f"  金标：{gold['rows']} 行 → {gold['path']}")
         _refreeze_golden_note(st)
@@ -997,7 +1098,7 @@ def _try_locked(a, st: State, ln: dict, kind: str):
     else:
         ctx = _ctx(st, a.lane, wt, run_dir)
         append_event(tdir, "run.start", f"try {a.lane}: {a.idea[:80]}", lane=a.lane, by="mf", run=run_dir.name,
-                     timeout=timeout * (3 if getattr(a, "extra", False) else 2)
+                     timeout=timeout * ((3 if getattr(a, "extra", False) else 2) + (1 if fp_cmd(st) else 0))
                      + (int(t["budget"].get("forbid_timeout_s") or 300) if (t["commands"].get("forbid") or "").strip()
                         else 0))
         try:
@@ -1033,31 +1134,39 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                     data["forbid"] = _slim(f)
                     if f["rc"] != 0 or f["timeout"]:
                         status, data["problems"] = ("timeout" if f["timeout"] else "forbidden"), [forbid_problem(f, st)]
+            carried = {}
+            if status == PASS and kind == "full" and fp_cmd(st):  # 用户 12-20: unchanged paths are not timed again
+                carried, data["fp"] = _try_carry(st, ln, ctx, wt, run_dir)
+                if carried:
+                    data.update(carried=carried, carried_from=dict(data["fp"]["src"], label=data["fp"]["ref"]))
             if status == PASS and kind != "nobench":
                 key = "bench_quick" if kind == "quick" else "bench"
-                with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "bench"), gpu_cfg=t["gpu"],
-                           wait_s=t["gpu"].get("wait_s", 3600)) as L:
-                    b = _bench(st, ctx, key, L, run_dir / "bench", timeout)
-                data["bench"] = _slim(b)
+                timed = [c for c in st.freeze["baseline"] if c not in carried]
+                b = {"rc": 0, "timeout": False, "gate_ok": True, "metrics": {}}
+                if timed:
+                    with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "bench"), gpu_cfg=t["gpu"],
+                               wait_s=t["gpu"].get("wait_s", 3600)) as L:
+                        b = _bench(st, ctx, key, L, run_dir / "bench", timeout, cases=timed if carried else None)
+                    data["bench"] = _slim(b)
                 if b["timeout"]:
                     status = "timeout"
                 elif b["rc"] != 0:
                     status = "bench_error"
                 elif not b["gate_ok"]:
                     status = "gate_failed"
-                elif not b["metrics"]:
+                elif timed and not b["metrics"]:
                     status, data["problems"] = "bench_error", [b.get("parse_error") or "no metrics parsed"]
                 else:
-                    data["metrics"] = b["metrics"]
+                    data["metrics"] = metrics = dict(b["metrics"], **carried)
                     ref = st.freeze["baseline"] if kind == "full" else (st.freeze.get("baseline_quick") or {})
-                    agg, per, missing = speedup(ref, b["metrics"], t["metric"])
+                    agg, per, missing = speedup(ref, metrics, t["metric"])
                     data.update(speedup=agg, per_case=per)
                     if missing:
                         status, data["problems"] = "incomplete", [f"missing cases: {', '.join(missing[:10])}"]
                     elif kind == "full" and not ln.get("probe"):  # 用户 12-20: regressions against where the lane
                         # started, for mf digest (a probe lane is slower by design)
                         start = lane_reference(st, ln) or {"label": "冻结基线", "values": ref}
-                        slower = slower_cases(st, b["metrics"], start["values"])
+                        slower = slower_cases(st, metrics, start["values"])
                         if slower:
                             data.update(slower=slower, slower_ref=start["label"])
         finally:
@@ -1094,9 +1203,16 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                   f"{' …' if g['n_missing'] > 6 else ''}（只提醒）")
     if data.get("problems"):
         print("  问题: " + "; ".join(data["problems"][:8]))
+    fpi = data.get("fp") or {}
+    if fpi.get("note"):
+        print(f"  路径指纹：{fpi['note']}" + (f"（{fpi['log']}）" if fpi.get("log") else ""))
+    elif fpi:
+        print(f"  路径指纹：{fpi['changed']} 个 case 变了、计时；{fpi['same']} 个未变（指纹相同，沿用{fpi['ref']}的数）"
+              + (f"：{'、'.join(sorted(data.get('carried') or [])[:6])}{' …' if fpi['same'] > 6 else ''}"
+                 if fpi["same"] else ""))
     if data.get("per_case"):
         print(f"  cases: {_cases_line(data['per_case'])}")
-        line = render.perf_line(st, render.perf_of(st, [data["bench"]["log"]]))
+        line = render.perf_line(st, render.perf_of(st, [data["bench"]["log"]])) if data.get("bench") else ""
         if line:
             print(f"  对照 / 吞吐: {line}")
     if data.get("slower"):
@@ -1269,10 +1385,98 @@ def _record_verify(st: State, lane, at: dict, data: dict, verdict, reason, again
     print(f"  run {run_dir}")
 
 
+def _verify_carry(st: State, wts: dict, ctx: dict, run_dir: Path, commit: str, prev: str) -> dict:
+    """用户 12-20: the cases whose path fingerprint (commands.fingerprint, CPU only) is the previous milestone's are not
+    timed in the three-arm measurement: their increment is 1.000 and their cumulative number is the previous
+    milestone's (its cumulative acceptance measurement under this freeze). {} without a fingerprint command; else
+    {"cum": {case: that measurement's per-case entry}, "v", "same", "changed"} or {"note": why every case is timed}."""
+    if not fp_cmd(st):
+        return {}
+    last = st.last_ms or {}
+    prep = last.get("prep") or {}
+    n = (prep.get("cum") or {}).get("v")
+    pv = next((x for x in st.verifies if x.get("n") == n), None) if n is not None else None
+    if ((last.get("close") or {}).get("commit") != prev or not pv or not st.same_epoch(pv)
+            or prep.get("freeze_seq") != (st.freeze or {}).get("seq")):
+        return {"note": "上一里程碑没有本冻结下的累计验收测量，没有可沿用的数：全部计时"}
+    fp_p, how = fp_of(st, prev, wt=wts["P"], ctx=ctx["P"], out_dir=run_dir / "fingerprint-P")
+    if fp_p is None:
+        return {"note": f"{last.get('id')} 的指纹算不出（{how}）：全部计时"}
+    fp_b, r = fp_run(st, ctx["B"], wts["B"], run_dir / "fingerprint-B")
+    if fp_b is None:
+        return {"note": f"指纹命令在候选上出错（rc={r['rc']}{'，超时' if r['timeout'] else ''}，{r['log']}）：全部计时"}
+    fp_store(st, commit, fp_b, r["log"])
+    pc, cases = pv.get("per_case") or {}, list(st.freeze["baseline"])
+    cum = {c: dict(pc[c]) for c in cases
+           if (pc.get(c) or {}).get("speedup") and fp_b.get(c) and fp_b[c] == fp_p.get(c)}
+    return {"cum": cum, "v": n, "same": len(cum), "changed": len(cases) - len(cum)}
+
+
+def _rounds3(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int, carried: dict, seed: int) -> tuple:
+    """The rounds of a three-arm measurement (A P B / B P A alternating); a round times only the cases that still need
+    one (MF_CASES when not all). 用户 12-20: carried cases (same path fingerprint as the previous milestone) are not
+    timed, except verify.sentinels of them in the first round: when one's increment is off by more than case_bar()
+    the fingerprints are not trusted and every case is timed. Returns (verdict, reason, arms, info)."""
+    t = st.task
+    cases, carried = list(st.freeze["baseline"]), dict(carried)
+    k = int(t["verify"].get("sentinels", 2) or 0)
+    sentinels = sorted(random.Random(seed).sample(sorted(carried), min(k, len(carried)))) if k > 0 else []
+    need = {c: pairs for c in cases if c not in carried}
+    have = {c: 0 for c in cases}
+    arms, redone, info, ref0 = [], [], {}, _freeze_ref(st)
+    r, verdict, reason = 0, None, ""
+    while verdict is None:
+        todo = [c for c in cases if have[c] < need.get(c, 0)]
+        sent = sentinels if r == 0 else []
+        if not todo and not sent:
+            break
+        r += 1
+        want = set(todo) | set(sent)
+        req = None if want >= set(cases) else sorted(want)
+        for arm in (("A", "P", "B") if r % 2 else ("B", "P", "A")):
+            x = _bench_steady(st, ctx[arm], lease, run_dir / f"{len(arms) + 1:02d}{arm}", timeout, ref0, redone, cases=req)
+            arms.append({"arm": arm, "round": r, "cases": req, "log": x["log"], "metrics": x["metrics"],
+                         "gate_ok": x["gate_ok"], "gate_before": x["gate_before"], "gate_after": x["gate_after"],
+                         "rc": x["rc"], "regime": x.get("regime")})
+            if x["rc"] != 0 or x["timeout"]:
+                verdict, reason = ("timeout" if x["timeout"] else "error"), f"bench {arm} rc={x['rc']} ({x['log']})"
+            elif not x["gate_ok"]:
+                verdict, reason = "gate_failed", (f"{render.gpu_txt(lease.gpu, lease.gpus)} busy at run {len(arms)}{arm}: "
+                                                  f"{x['gate_before']} / {x['gate_after']}")
+            elif x.get("regime_failed"):
+                verdict, reason = "noisy", _regime_reason(x, f"run {len(arms)}{arm}", st)
+            if verdict:
+                break
+        if verdict:
+            break
+        got = {x["arm"]: x["metrics"] for x in arms if x["round"] == r}
+        lost = sorted(c for c in want if not all(c in m for m in got.values()))
+        if lost:
+            verdict, reason = "error", f"missing cases: {', '.join(lost[:8])}"
+            break
+        for c in todo:
+            have[c] += 1
+        if sent:  # 用户 12-20: do the fingerprints hold? the same code must time the same
+            bar, d = case_bar(st), t["metric"].get("direction", "min")
+            ratio = {c: got["P"][c] / got["B"][c] if d == "min" else got["B"][c] / got["P"][c] for c in sent}
+            info["sentinels"] = {c: round(v, 4) for c, v in ratio.items()}
+            bad = [c for c in sent if abs(ratio[c] - 1) > bar]
+            if bad:
+                info["fp_distrust"] = (f"哨兵 {'、'.join(f'{c} {ratio[c]:.3f}×' for c in bad)} 的增量偏离超过 "
+                                       f"{render.pctg(bar)}：不信指纹，全部计时")
+                print(f"[mf] {info['fp_distrust']}", flush=True)
+                need.update({c: pairs for c in carried})
+                have.update({c: 1 for c in sent})
+                carried = {}
+    info.update(carried=carried, redone=redone)
+    return verdict, reason, arms, info
+
+
 def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, prev: str, prev_ms):
     """One interleaved run when a milestone needs both numbers (user request 11-22): frozen base (A), previous
     milestone (P) and candidate (B) on the same GPU, A P B / B P A rounds; records the cumulative (vs base) and the
-    incremental (vs previous) verify from the same runs. Costs ~1.5 ABBA instead of two."""
+    incremental (vs previous) verify from the same runs. Costs ~1.5 ABBA instead of two. 用户 12-20: cases whose path
+    fingerprint is P's are not timed (_verify_carry, _rounds3)."""
     tdir, t = st.dir, st.task
     pairs = a.pairs or int(t["verify"].get("pairs", 4))
     timeout = _timeout(st, a)
@@ -1300,10 +1504,9 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
         verdict, reason = "oracle_modified", "; ".join(problems[:5])
     elif sc:
         verdict, reason = "scope_violation", "; ".join(sc[:5])
-    order = [x for i in range(pairs) for x in (("A", "P", "B") if i % 2 == 0 else ("B", "P", "A"))]
-    runs, arms = {"A": [], "P": [], "B": []}, []
+    arms, carried, carry = [], {}, {}
     append_event(tdir, "run.start", f"verify3 {a.lane} A{at.get('n')}", lane=a.lane, by="mf", run=run_dir.name,
-                 timeout=timeout * (len(order) + 4))
+                 timeout=timeout * (3 * (pairs + 1) + 6))
     try:
         if verdict is None and t["commands"].get("setup"):
             for k in ("B", "P", "A"):
@@ -1315,38 +1518,50 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
         if verdict is None:
             verdict, reason = _checked(st, a.lane, commit, ctx["B"], wts["B"], run_dir, timeout, seed, common)
         if verdict is None:
+            carry = _verify_carry(st, wts, ctx, run_dir, commit, prev)
+            if carry.get("note"):
+                common["fp_note"] = carry["note"]
+                print(f"[mf] 路径指纹：{carry['note']}", flush=True)
+            elif carry:
+                print(f"[mf] 路径指纹：{carry['changed']} 个 case 变了、计时；{carry['same']} 个与 {prev_ms or prev[:10]} 相同、"
+                      f"不计时（增量记 1.000，累计沿用 V{carry['v']}）", flush=True)
             with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "verify"), gpu_cfg=t["gpu"],
                        prefer=a.gpu if a.gpu is not None else st.freeze.get("gpu"), wait_s=t["gpu"].get("wait_s", 3600)) as L:
                 common.update(L.gpu_fields())
-                ref0, redone = _freeze_ref(st), []
-                for i, arm in enumerate(order):
-                    r = _bench_steady(st, ctx[arm], L, run_dir / f"{i + 1:02d}{arm}", timeout, ref0, redone)
-                    arms.append({"arm": arm, "log": r["log"], "metrics": r["metrics"], "gate_ok": r["gate_ok"],
-                                 "gate_before": r["gate_before"], "gate_after": r["gate_after"], "rc": r["rc"],
-                                 "regime": r.get("regime")})
-                    if r["rc"] != 0 or r["timeout"]:
-                        verdict, reason = ("timeout" if r["timeout"] else "error"), f"bench {arm} rc={r['rc']} ({r['log']})"
-                        break
-                    if not r["gate_ok"]:
-                        verdict, reason = "gate_failed", (f"{render.gpu_txt(L.gpu, L.gpus)} busy at run {i + 1}{arm}: "
-                                                          f"{r['gate_before']} / {r['gate_after']}")
-                        break
-                    if r.get("regime_failed"):
-                        verdict, reason = "noisy", _regime_reason(r, f"run {i + 1}{arm}", st)
-                        break
-                    runs[arm].append(r["metrics"])
-                if redone:
-                    common["redone"] = redone
-            atomic_write(run_dir / "abba.json", json.dumps({"order": order, "arms": arms, "redone": redone}, indent=1))
+                verdict, reason, arms, info = _rounds3(st, ctx, L, run_dir, timeout, pairs, carry.get("cum") or {}, seed)
+            carried = info["carried"]
+            if info["redone"]:
+                common["redone"] = info["redone"]
+            if carried:
+                common.update(carried=sorted(carried), carried_v=carry["v"])
+            for key in ("sentinels", "fp_distrust"):
+                if info.get(key):
+                    common[key] = info[key]
+            atomic_write(run_dir / "abba.json", json.dumps(
+                {"order": [x["arm"] for x in arms], "arms": arms, "redone": info["redone"], "rounds": True,
+                 "carried": sorted(carried), "carried_v": carry.get("v") if carried else None,
+                 "sentinels": info.get("sentinels") or {}, "fp_distrust": info.get("fp_distrust") or ""}, indent=1))
     finally:
         append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
     for against, against_ms, ref in ((None, None, "A"), (prev, prev_ms, "P")):
         data = dict(common, **({"against": against, "against_ms": against_ms} if against else {}))
         v, why = verdict, reason
         if v is None:
-            v, why = _judge(analyze_abba(runs[ref], runs["B"], t["metric"]), t, data, against)
+            res = analyze_rounds(arms, ref, "B", t["metric"], st.freeze["baseline"], carried_entries(carried, against))
+            n = [d["rounds"] for d in res["per_case"].values() if not d.get("carried")]
+            data["rounds"] = {"min": min(n), "max": max(n)} if n else {"min": 0, "max": 0}
+            v, why = _judge(res, t, data, against)
         _record_verify(st, a.lane, at, data, v, why, against, against_ms, run_dir)
     _after(tdir, a.lane)
+
+
+def carried_entries(carried: dict, against) -> dict:
+    """Per-case entries of the cases a three-arm measurement did not time (用户 12-20): the cumulative record takes the
+    previous milestone's cumulative entry, the incremental one 1.000."""
+    if against:
+        return {c: {"speedup": 1.0, "a": e.get("b"), "b": e.get("b"), "noise": 0.0, "carried": True}
+                for c, e in carried.items()}
+    return {c: dict(e, carried=True) for c, e in carried.items()}
 
 
 def verify_commit(st: State, lane: str, at: dict, against=None, against_ms=None, both=False, pairs=None, gpu=None,
@@ -1581,19 +1796,37 @@ def audit_problems(st: State) -> list:
         elif not same(combine_runs(parsed)[0], fz.get("baseline", {})):
             problems.append(f"{what}: baseline medians do not match raw logs")
     for at in st.attempts:
-        b = at.get("bench") or {}
-        if at.get("status") != PASS or not b.get("log"):
+        b, carried = at.get("bench") or {}, at.get("carried") or {}
+        if at.get("status") != PASS or not (b.get("log") or carried):
             continue
         fz = epoch(at["seq"])
         parse, metric = contract(fz)
-        got = reparse(b["log"], parse)
-        if not Path(b["log"]).exists():
-            problems.append(f"A{at.get('n')}: raw log missing {b['log']}")
-        elif got is None:
-            problems.append(f"A{at.get('n')}: raw log cannot be read {b['log']}")
-        elif not same(got, at.get("metrics", {})):
-            problems.append(f"A{at.get('n')}: metrics do not match raw log")
-        elif at.get("kind", "full") == "full" and fz:
+        if b.get("log"):
+            got = reparse(b["log"], parse)
+            if got is not None and b.get("cases") is not None:  # 用户 12-20: a run that timed some cases (MF_CASES)
+                got = {c: x for c, x in got.items() if c in b["cases"]}
+            if not Path(b["log"]).exists():
+                problems.append(f"A{at.get('n')}: raw log missing {b['log']}")
+                continue
+            if got is None:
+                problems.append(f"A{at.get('n')}: raw log cannot be read {b['log']}")
+                continue
+            if not same(got, {c: x for c, x in at.get("metrics", {}).items() if c not in carried}):
+                problems.append(f"A{at.get('n')}: metrics do not match raw log")
+                continue
+        if carried:  # 用户 12-20: cases not timed (same path fingerprint) took the lane start's numbers
+            src = at.get("carried_from") or {}
+            if src.get("verify") is not None:
+                sv = next((x for x in st.verifies if x.get("n") == src["verify"]), None) or {}
+                want = {c: d.get("b") for c, d in (sv.get("per_case") or {}).items()}
+            else:
+                want = (next((f for f in freezes if f["seq"] == src.get("freeze_seq")), None) or {}).get("baseline") or {}
+            bad = [c for c, x in carried.items() if not isinstance(want.get(c), (int, float)) or abs(want[c] - x) > 1e-9]
+            if bad:
+                problems.append(f"A{at.get('n')}: carried cases do not match {src.get('label') or 'their source'}: "
+                                f"{', '.join(sorted(bad)[:5])}")
+                continue
+        if at.get("kind", "full") == "full" and fz:
             sp = speedup(fz["baseline"], at["metrics"], metric)[0]
             if sp and at.get("speedup") and abs(sp - at["speedup"]) > 1e-9:
                 problems.append(f"A{at.get('n')}: speedup {at['speedup']} != recomputed {sp}")
@@ -1607,16 +1840,34 @@ def audit_problems(st: State) -> list:
         parse, metric = contract(epoch(v["seq"], v.get("freeze_seq")))
         ref = "P" if v.get("arms") == 3 and v.get("against") else "A"  # three-arm run: incremental = previous vs candidate
         try:
-            arms = json.loads(p.read_text())["arms"]
+            doc = json.loads(p.read_text())
+            arms = doc["arms"]
             logs = {k: [x["log"] for x in arms if x["arm"] == k] for k in (ref, "B")}
         except (OSError, ValueError, KeyError, TypeError):
             problems.append(f"V{v.get('n')}: abba.json cannot be read")
             continue
-        A, B = ([reparse(x, parse) for x in logs[k]] for k in (ref, "B"))
-        if any(x is None for x in A + B):
-            problems.append(f"V{v.get('n')}: a raw log is missing or cannot be read ({v['run']})")
-            continue
-        sp = analyze_abba(A, B, metric)["speedup"]
+        if doc.get("rounds"):  # 用户 12-20: rounds that timed some cases; cases carried by their path fingerprint
+            parsed = [reparse(x["log"], parse) for x in arms]
+            if any(x is None for x in parsed):
+                problems.append(f"V{v.get('n')}: a raw log is missing or cannot be read ({v['run']})")
+                continue
+            parsed = [dict(x, metrics={c: y for c, y in m.items() if x.get("cases") is None or c in x["cases"]})
+                      for x, m in zip(arms, parsed)]
+            carried = {c: d for c, d in (v.get("per_case") or {}).items() if d.get("carried")}
+            sv = next((x for x in st.verifies if x.get("n") == v.get("carried_v")), None) or {}
+            bad = [c for c, d in carried.items()
+                   if abs(d.get("speedup", 0) - (1.0 if v.get("against") else
+                                                 ((sv.get("per_case") or {}).get(c) or {}).get("speedup", -1))) > 1e-9]
+            if bad:
+                problems.append(f"V{v.get('n')}: carried cases do not match V{v.get('carried_v')}: {', '.join(bad[:5])}")
+                continue
+            sp = analyze_rounds(parsed, ref, "B", metric, list(v.get("per_case") or {}), carried)["speedup"]
+        else:
+            A, B = ([reparse(x, parse) for x in logs[k]] for k in (ref, "B"))
+            if any(x is None for x in A + B):
+                problems.append(f"V{v.get('n')}: a raw log is missing or cannot be read ({v['run']})")
+                continue
+            sp = analyze_abba(A, B, metric)["speedup"]
         if sp is None or abs(sp - v["speedup"]) > 1e-6:
             problems.append(f"V{v.get('n')}: verified speedup {v.get('speedup')} != recomputed {sp}")
     return problems

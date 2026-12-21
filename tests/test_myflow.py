@@ -341,6 +341,22 @@ class FlowTest(Base):
         self.assertEqual(st.base_noise(), (st.freeze["noise"], "freeze"))  # its own; the old verify is another epoch
         self.assertIsNotNone(st.freeze["noise"])
 
+    def test_new_tasks_record_the_golden(self):
+        """用户 12-20: mf new turns tests.golden on for a new task (a template may still turn it off); a task.json
+        without the key (tasks made before) keeps it off."""
+        self.ok("new", "g1", "--repo", self.repo)
+        self.assertIs(json.loads((task_dir_of("g1") / "task.json").read_text())["tests"]["golden"], True)
+        tpl = self.tmp / "tpl.json"
+        tpl.write_text(json.dumps({"tests": {"golden": False}}))
+        self.ok("new", "g2", "--repo", self.repo, "--from", tpl)
+        self.assertIs(self.st("g2").task["tests"]["golden"], False)
+        self.ok("new", "g3", "--repo", self.repo, "--from", ROOT / "templates" / "task.example.json")
+        self.assertIs(self.st("g3").task["tests"]["golden"], True)
+        raw = json.loads((task_dir_of("g1") / "task.json").read_text())
+        del raw["tests"]["golden"]
+        (task_dir_of("g1") / "task.json").write_text(json.dumps(raw))
+        self.assertIs(self.st("g1").task["tests"]["golden"], False)
+
     def test_freeze_waits_until_the_whole_machine_is_idle(self):
         """用户 12-18: the baseline is measured on an idle machine: every GPU rocm-smi shows, not only the pool (jobs of
         other containers are visible only there); busy GPUs are listed and re-read up to gpu.wait_s, then refused;

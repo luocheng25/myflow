@@ -271,6 +271,7 @@ def cmd_new(a):
     if tdir.exists() and any(tdir.iterdir()):
         raise MfError(f"{tdir} exists and is not empty")
     task = json.loads(json.dumps(DEFAULTS))
+    task["tests"]["golden"] = True  # 用户 12-20: new tasks record the golden from the freeze on (old ones keep theirs)
     if a.from_file:
         tpl = json.loads(Path(a.from_file).read_text(encoding="utf-8"))
         tpl = {k: v for k, v in tpl.items() if not k.startswith("_")}

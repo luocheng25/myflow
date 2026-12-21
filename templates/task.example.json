@@ -11,14 +11,16 @@
     "weights": {}
   },
   "commands": {
-    "_doc": "Commands run with cwd={wt} via bash -c. bench must print one line per case: MF_METRIC case=<name> value=<number>. correctness: exit 0 = pass. Test principle (three kinds): correctness = basic functional tests (few, short, run on every mf try); verify_extra = other coverage tests (only what basic and performance tests cannot cover; run in clean worktrees at prep / close); bench = performance tests (at least one case per tier). Keep all three kinds in one test file separated by comment regions: mark basic tests with @pytest.mark.basic (correctness = pytest <file> -m basic, verify_extra = pytest <file> -m 'not basic'); the bench is the file's __main__ entry (bench = python <file>, not collected by pytest); do not add new test files. static_check (optional, 用户 12-18): a check that needs no GPU, e.g. ISA replay + issue-trace dry run listing the kernels that changed against a reference; mf ms prep runs it on the candidate in the integration worktree with the gpu.env variable empty and gives the log to the review; exit code != 0 = the tool failed (changes go in the log). It is not part of the measurement contract: changing it needs no re-freeze.",
+    "_doc": "Commands run with cwd={wt} via bash -c. bench must print one line per case: MF_METRIC case=<name> value=<number>. correctness: exit 0 = pass. Test principle (three kinds): correctness = basic functional tests (few, short, run on every mf try); verify_extra = other coverage tests (only what basic and performance tests cannot cover; run in clean worktrees at prep / close); bench = performance tests (at least one case per tier). Keep all three kinds in one test file separated by comment regions: mark basic tests with @pytest.mark.basic (correctness = pytest <file> -m basic, verify_extra = pytest <file> -m 'not basic'); the bench is the file's __main__ entry (bench = python <file>, not collected by pytest); do not add new test files. static_check (optional, 用户 12-18): a check that needs no GPU, e.g. ISA replay + issue-trace dry run listing the kernels that changed against a reference; mf ms prep runs it on the candidate in the integration worktree with the gpu.env variable empty and gives the log to the review; exit code != 0 = the tool failed (changes go in the log). It is not part of the measurement contract: changing it needs no re-freeze. forbid (optional, 用户 12-20): the implementation rules a machine can check, pass/fail only (e.g. no buffer_load in a kernel's ISA); CPU only (no GPU lease, the gpu.env variable empty), budget.forbid_timeout_s (300 s); mf try runs it after the basic tests (and their golden), before the bench: exit code != 0 = attempt status forbidden (违反实现禁忌, the last lines of its output are the problem), no bench; mf ms prep runs it on the candidate and refuses it. fingerprint (optional, 用户 12-20): CPU only, prints one line per case: MF_FP case=<name> fp=<hash> (which kernels the case runs, their ISA hashes and launch parameters); it writes nothing into the worktree (use {run} or {lane_dir}). The freeze records the base's; mf try times only the cases whose fingerprint left the lane start's and carries the others' numbers (the frozen values, or the start milestone's acceptance measurement, candidate arm); the three-arm acceptance measurement does not time the cases whose fingerprint is the previous milestone's (increment 1.000, cumulative carried) but times verify.sentinels of them in its first round to check the fingerprints; a case without an MF_FP line is always timed; a failing fingerprint command means: time every case. MF_CASES (用户 12-20): when mf times only some cases it sets MF_CASES=<a,b,...> for the bench; a bench runs only those (one that ignores it runs all and mf keeps what it asked for; a missing case is reported missing as before). forbid and fingerprint join the measurement contract only when set: a task without them hashes as before; once set, changing one needs a re-freeze.",
     "setup": "",
     "correctness": "PYTHONPATH={wt} /opt/lc/work/qsa-fp8/venv-fly050/bin/python -m pytest -q -x op_tests/test_flydsl_qsa_sparse_prefill.py",
     "bench": "PYTHONPATH={wt} /opt/lc/work/qsa-fp8/venv-fly050/bin/python {task_dir}/tools/bench_qsa.py --jobs m12000_slots_tp2,m12000_slots_tp4",
     "bench_quick": "",
     "verify_extra": "",
     "gate": "",
-    "static_check": ""
+    "static_check": "",
+    "forbid": "",
+    "fingerprint": ""
   },
   "parse": {
     "mode": "mf"
@@ -53,24 +55,30 @@
     "wait_s": 3600
   },
   "budget": {
+    "_doc": "report_min (用户 12-20: 120): recorded progress not reported to the user (task-level mf brief, e.g. mf brief <id> --digest) for longer is the no_report warning; forbid_timeout_s: timeout of commands.forbid (seconds).",
     "max_attempts": 40,
     "max_hours": 24,
     "max_no_improve": 10,
     "max_fail_streak": 4,
     "heartbeat_min": 30,
-    "timeout_s": 1800
+    "report_min": 120,
+    "timeout_s": 1800,
+    "forbid_timeout_s": 300
   },
   "freeze": {
-    "_doc": "idle_machine: before measuring the baseline, mf freeze waits (re-reading every 30 s, up to gpu.wait_s) until every GPU of the machine is below gpu.max_use / gpu.max_vram, not only the pool: jobs of other containers are visible only in rocm-smi (用户 12-18). Without telemetry it warns and goes on.",
-    "repeats": 3,
+    "_doc": "repeats (用户 12-20: 1): bench runs at the freeze; with one run the baseline has no noise of its own and takes the first acceptance measurement's (shown as 待第一次验收测量 until then). idle_machine: before measuring the baseline, mf freeze waits (re-reading every 30 s, up to gpu.wait_s) until every GPU of the machine is below gpu.max_use / gpu.max_vram, not only the pool: jobs of other containers are visible only in rocm-smi (用户 12-18). Without telemetry it warns and goes on.",
+    "repeats": 1,
     "idle_machine": true
   },
   "verify": {
-    "_doc": "pairs: rounds of the acceptance measurement mf ms prep runs (ABBA pairs, or rounds of one three-arm run: frozen base / previous milestone / candidate); pairs_maint: the same for a maint milestone (用户 12-18: it only has to show it is not slower). --pairs overrides both.",
+    "_doc": "pairs: rounds of the acceptance measurement mf ms prep runs (ABBA pairs, or rounds of one three-arm run: frozen base / previous milestone / candidate); pairs_maint: the same for a maint milestone (用户 12-18: it only has to show it is not slower). 用户 12-20, a three-arm run measures coarse to fine: every case 2 rounds (A P B, B P A), then only the cases it cannot call yet, up to pairs (pairs_maint): increment |Δ| between decide_lo and decide_hi, or every timed case when the aggregate increment is within decide_lo of a verdict bar; each case records its own rounds. sentinels: cases with an unchanged path fingerprint timed anyway in the first round; one off by more than max(max_case_regress, 2 x noise) and every case is timed. --pairs N: every case N rounds.",
     "pairs": 4,
     "pairs_maint": 2,
     "clean": "fd",
-    "max_case_regress": 0.02
+    "max_case_regress": 0.02,
+    "sentinels": 2,
+    "decide_lo": 0.01,
+    "decide_hi": 0.04
   },
   "gates": {
     "_doc": "Only \"ask\" has an effect: that phase waits for the user's answer (mf brief --ask, then mf decide). Any other value (notify) is the same as leaving the key out.",
@@ -86,7 +94,7 @@
       "/opt/lc/pyhip"
     ]
   },
-  "_milestones": "docs/DESIGN.md: the push target (git.url + git.branch) is approved together with the requirements (spec gate); doc.paths and tests.paths are what the closing review may change (the entry document and kernels.md only at the milestone planned with --final).",
+  "_milestones": "docs/DESIGN.md: the push target (git.url + git.branch) is approved together with the requirements (spec gate); the first plan is only shown to the user (用户 12-20), later ones are asked only when they leave the pushed promise; doc.paths and tests.paths are what the closing review may change (the entry document and kernels.md only at the milestone planned with --final --docs).",
   "git": {
     "url": "",
     "branch": "",
@@ -94,26 +102,29 @@
     "lang": "en"
   },
   "doc": {
+    "_doc": "teachback (用户 12-20: false): the teach-back of the design documents is optional, for when the design is handed over to someone else to maintain; true: the review prompt of the --final --docs milestone asks for it and the report warns when it was not taken.",
     "entry": "",
     "paths": [],
     "lang": "zh",
-    "max_lines": 150
+    "max_lines": 150,
+    "teachback": false
   },
   "tests": {
-    "_doc": "golden (用户 12-18): mf gives commands.correctness and commands.verify_extra MF_GOLDEN_OUT=<a new empty dir> and, except at the freeze, MF_GOLDEN_IN=<the current golden JSONL>; the tests write JSONL files under MF_GOLDEN_OUT (one per process), one line per test row: {\"key\": \"<stable row id incl. card>\", \"hash\": \"<hex hash of the output bytes>\", \"err\": {\"<metric>\": <float>}} (e.g. calc_diff, err_ratio) and compare nothing themselves. mf reports rows bit-identical / changed / new / missing and stops mf try and mf ms prep on rows whose error grew beyond golden_growth x the old value unless --golden-why; mf ms close promotes prep's rows to the next golden.",
+    "_doc": "golden (用户 12-18): mf gives commands.correctness and commands.verify_extra MF_GOLDEN_OUT=<a new empty dir> and, except at the freeze, MF_GOLDEN_IN=<the current golden JSONL>; the tests write JSONL files under MF_GOLDEN_OUT (one per process), one line per test row: {\"key\": \"<stable row id incl. card>\", \"hash\": \"<hex hash of the output bytes>\", \"err\": {\"<metric>\": <float>}} (e.g. calc_diff, err_ratio) and compare nothing themselves. mf reports rows bit-identical / changed / new / missing and stops mf try and mf ms prep on rows whose error grew beyond golden_growth x the old value unless --golden-why; mf ms close promotes prep's rows to the next golden. mf new turns golden on for new tasks (用户 12-20).",
     "paths": [
       "op_tests/test_flydsl_qsa_sparse_prefill.py"
     ],
-    "golden": false,
+    "golden": true,
     "golden_growth": 2.0
   },
   "milestone": {
-    "_doc": "max_count: milestones per task (dropped / revoked ones not counted; 用户 12-18); more only with the user's words in mf ms plan --over-limit; 0 = no limit. mf ms plan --final marks the last one (its review writes the entry document and kernels.md).",
+    "_doc": "max_count: milestones per task (dropped / revoked ones not counted; 用户 12-18); more only with the user's words in mf ms plan --over-limit; 0 = no limit. mf ms plan --final marks the last one: the only milestone with an independent review (用户 12-20; before it the implementer writes the card by a self-check list); with --docs (the task has a new kernel, pipeline or dispatch structure) that review also writes the entry document and kernels.md.",
     "max_lines": 800,
     "max_count": 3
   },
   "lanes": {
-    "_doc": "max_active: lanes in status active at a time, probe and integration lanes included (用户 12-18); one more only after mf lane set ends one, or with mf lane new --over-limit \"<reason>\"; 0 = no limit.",
-    "max_active": 2
+    "_doc": "max_active: lanes in status active at a time, probe and integration lanes included (用户 12-18); one more only after mf lane set ends one, or with mf lane new --over-limit \"<reason>\"; 0 = no limit. approach (用户 12-20: \"on\"): a lane's mf try needs its approach card first (mf lane approach <id> <lane> --file <card.md> [--new-kernel], ≤15 non-empty lines; --new-kernel waits for the user, gate approach:<lane>); integration and probe lanes need none; \"off\": no cards.",
+    "max_active": 2,
+    "approach": "on"
   }
 }

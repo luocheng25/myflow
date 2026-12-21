@@ -547,7 +547,8 @@ class MilestoneTest(MilestoneBase):
         out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
         v = self.st().verifies[-1]
         self.assertIn(f"读 prep 的三份结果并写进卡片 {tdir / 'milestones' / 'M1' / 'card.md'}：功能（日志 "
-                      f"{v['correctness']['log']}）、性能（vs frozen base", out)
+                      f"{v['correctness']['log']}；金标（对 冻结基线）", out)  # 用户 12-20: new tasks record the golden
+        self.assertIn("）、性能（vs frozen base", out)
         self.assertIn("、静态核对（未设置 commands.static_check）。", out)
         self.assertIn("中间里程碑不派独立复核（用户 12-20）：提交卡片由实现者（lane L1）在自己的会话里写并记录", out)
         self.assertIn("逐条写明：每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因；"
@@ -1583,7 +1584,7 @@ class GoldenTest(MilestoneBase):
         tdir = self.ready()
         self.configure()
         self.ok("set", "t1", "commands.correctness=python3 test_kernel.py && python3 gold.py",
-                "commands.verify_extra=python3 gold.py extra")
+                "commands.verify_extra=python3 gold.py extra", "tests.golden=false")  # 用户 12-20: mf new turns it on
         self.ok("freeze", "t1")
         self.assertIn("MF_GOLDEN_OUT=\n", Path(self.st().freeze["correctness_log"]).read_text())  # off: nothing set
         self.ok("set", "t1", "tests.golden=true")  # not part of the contract

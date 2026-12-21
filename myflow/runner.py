@@ -673,6 +673,8 @@ def aggregate(per_case: dict, base: dict, cand: dict, direction: str, how: str, 
         return num / den if den else None
     if weights:
         tot = sum(_w(weights, c) for c in per_case)
+        if not tot:  # only cases of weight 0 (e.g. mf try --cases naming them): no aggregate
+            return None
         return math.exp(sum(_w(weights, c) * math.log(s) for c, s in per_case.items()) / tot)
     return geomean(per_case.values())
 

@@ -1066,7 +1066,8 @@ def text_attempt(st: State, n: int) -> str:
     a = st.attempt(n)
     if not a:
         return f"no attempt A{n}"
-    L = [f"A{n} [{a.get('lane')}] {a.get('kind', 'full')} · {STATUS_ZH.get(a.get('status'), a.get('status'))} · {hm(a['t'])}",
+    kind = a.get("kind", "full") + (f"（快测：{'、'.join(a.get('cases') or [])}）" if a.get("kind") == "cases" else "")
+    L = [f"A{n} [{a.get('lane')}] {kind} · {STATUS_ZH.get(a.get('status'), a.get('status'))} · {hm(a['t'])}",
          f"  想法: {a.get('idea', '')}",
          f"  提交: {a.get('commit', '')}  改动: +{(a.get('diff') or {}).get('ins', 0)}/-{(a.get('diff') or {}).get('del', 0)} "
          f"{(a.get('diff') or {}).get('files', 0)} files {', '.join((a.get('diff') or {}).get('names', [])[:6])}"]
@@ -1099,6 +1100,9 @@ def text_attempt(st: State, n: int) -> str:
             bits = perf_line(st, {c: pb[c]}) if c in pb else ""
             L.append(f"    {pad(c, 40)} {fx(s)}  ({a.get('metrics', {}).get(c)} vs base {st.freeze['baseline'].get(c) if st.freeze else '?'})"
                      + ("  未变（指纹相同，沿用）" if c in carried else "") + (f"  {bits[len(c) + 1:]}" if bits else ""))
+        if a.get("vs_start"):  # 用户 12-21 (K2)
+            L.append(f"  逐 case 对 lane 起点（{a['vs_start']['label']}）: "
+                     + " | ".join(f"{c} {fx(s)}" for c, s in sorted(a["vs_start"]["per_case"].items(), key=lambda kv: kv[1])))
     if a.get("slower"):
         L.append(f"  比{a.get('slower_ref')}慢的 case（自测，未配对）: {'、'.join(a['slower'][:10])}")
     for v in [v for v in st.verifies if v.get("attempt") == n]:
@@ -1281,7 +1285,8 @@ def svg_chart(st: State, w: int = 900, h: int = 260) -> str:
             out.append(f"<a href='#A{a.get('n')}'><circle cx='{x:.1f}' cy='{Y(a['speedup']):.1f}' r='4' fill='none' "
                        f"stroke='{col}' stroke-width='2'><title>{tip}</title></circle></a>")
         elif a.get("kind", "full") != "full":
-            out.append(f"<a href='#A{a.get('n')}'><circle cx='{x:.1f}' cy='{h - B - 4}' r='2' fill='{col}'><title>{tip}（quick，不计入曲线）</title></circle></a>")
+            out.append(f"<a href='#A{a.get('n')}'><circle cx='{x:.1f}' cy='{h - B - 4}' r='2' fill='{col}'><title>{tip}"
+                       f"（{'快测' if a.get('kind') == 'cases' else 'quick'}，不计入曲线）</title></circle></a>")
         else:
             out.append(f"<a href='#A{a.get('n')}'><text x='{x:.1f}' y='{h - B - 2}' font-size='11' text-anchor='middle' "
                        f"fill='#cf222e'>×<title>{tip}</title></text></a>")
@@ -1449,7 +1454,7 @@ def html_task(st: State, served: bool = False) -> str:
             rows += (f"<tr id='A{a.get('n')}'><td><details><summary><b>A{a.get('n')}</b> {hm(a['t'])} "
                      f"<span style='color:{lane_color(st, a.get('lane'))}'>[{esc(a.get('lane'))}]</span> "
                      f"<span class='tag {esc(a.get('status'))}'>{esc(STATUS_ZH.get(a.get('status'), a.get('status')))}</span> "
-                     f"{'<span class=tag>quick</span> ' if a.get('kind', 'full') != 'full' else ''}"
+                     f"{'' if a.get('kind', 'full') == 'full' else '<span class=tag>快测</span> ' if a.get('kind') == 'cases' else '<span class=tag>quick</span> '}"
                      f"自测 <b>{fx(a.get('speedup'))}</b> {vtxt} — {esc(a.get('idea', ''))[:120]}</summary>"
                      f"{_attempt_details(st, a)}</details></td></tr>")
         body.append(f"<div class='card'><h2>尝试（新→旧，点击展开 L2 细节）</h2><table>{rows}</table></div>")

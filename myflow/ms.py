@@ -1137,7 +1137,8 @@ def attempts_block(st: State, m: dict, until=None) -> str:
             return render.STATUS_ZH.get(a.get("status"), a.get("status")) if zh else str(a.get("status"))
         if not a.get("speedup"):
             return "通过" if zh else "pass"
-        return render.fx(a["speedup"]) + ("（quick）" if zh else " (quick)") * (a.get("kind") == "quick")
+        return render.fx(a["speedup"]) + ("（quick）" if zh else " (quick)") * (a.get("kind") == "quick") \
+            + ("（快测）" if zh else " (cases)") * (a.get("kind") == "cases")  # 用户 12-21 (K2)
 
     def idea(a):
         text = " ".join(str(a.get("idea") or "").split())  # one line, and nothing the card checks would trip on

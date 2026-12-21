@@ -454,6 +454,43 @@ class FlowTest(Base):
         self.assertIn("路径指纹全部相同：没有受影响的 case", out)
         self.assertEqual(self.st().attempts, [])
 
+    def test_quick_test_of_named_cases(self):
+        """用户 12-21 (K2): mf try --cases a,b runs the basic tests (golden, forbid, resources) as usual and has the frozen
+        bench time only those cases (MF_CASES; named, so no fingerprint skipping); kind cases: not counted toward the
+        best nor the stall count, never an acceptance number; each case against the lane's start. Still an attempt: it
+        takes from the attempt budget, and a failure counts toward the lane's failure streak. Exclusive with --quick; a
+        case that was not frozen is refused."""
+        tdir = self.ready()
+        self.ok("set", "t1", "commands.fingerprint=for c in small medium large; do echo MF_FP case=$c fp=same; done")
+        self.ok("freeze", "t1")  # every path unchanged: a full try would time nothing
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x", "--cases", "small,huge")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("没有冻结的 case huge", out)
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x", "--cases", "small", "--quick")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("互斥", out)
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x", "--cases", "")  # an empty variable: not a full try
+        self.assertEqual(rc, 2, out)
+        self.assertIn("没有冻结的 case （空）", out)
+        self.assertEqual(speedup({"small": 10.0}, {"small": 8.0}, {"weights": {"small": 0}})[0], None)  # weight 0 only
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.25")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "1.25 on two", "--cases", "small,large")
+        self.assertIn("快测（--cases，只计时 2 个 case）自测 1.2", out)
+        self.assertIn("不计入最佳与停滞计数，不进验收值", out)
+        self.assertRegex(out, r"逐 case 对 lane 起点（冻结基线）：(large|small) 1\.2\d\d× \| (large|small) 1\.2\d\d×")
+        st = self.st()
+        a = st.attempts[-1]
+        self.assertEqual((a["kind"], a["status"], a["cases"], a["bench"]["cases"], sorted(a["per_case"]), a.get("carried")),
+                         ("cases", "pass", ["small", "large"], ["large", "small"], ["large", "small"], None))
+        self.assertEqual((st.best_self, st.lanes["L1"]["no_improve"]), (None, 0))
+        self.assertIn("预算: 尝试 1/", out)
+        self.assertIn("cases（快测：small、large）", self.ok("status", "t1", f"A{a['n']}"))
+        self.edit(tdir, "L1", r"2 \* x for", "2 * x + 1 for")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "a bug", "--cases", "small")
+        st = self.st()
+        self.assertEqual((st.attempts[-1]["status"], len(st.attempts), st.lanes["L1"]["fail_streak"]),
+                         ("fail_correctness", 2, 1))
+
     def test_reference_implementation_is_timed_only_at_the_freeze(self):
         """用户 12-21: mf sets MF_REFS=1 for the freeze's bench runs only; every other run (try, acceptance measurement,
         ab, prep) has it cleared like MF_CASES, so the bench times its reference implementation (MF_REF) once; the try

@@ -1342,7 +1342,17 @@ def cmd_try(a):
     why = approach_refusal(st, ln)
     if why:
         raise MfRefused(why)
-    kind = "nobench" if a.no_bench else ("quick" if a.quick else "full")
+    cases = None
+    if getattr(a, "cases", None) is not None:  # 用户 12-21 (K2): a quick test of named cases with the frozen bench
+        if a.quick or a.no_bench:
+            raise MfError("--cases 与 --quick / --no-bench 互斥：--cases 用冻结的 bench、只计时这几个 case")
+        cases = list(dict.fromkeys(c.strip() for c in a.cases.split(",") if c.strip()))
+        frozen = (st.freeze or {}).get("baseline") or {}
+        bad = [c for c in cases if c not in frozen]
+        if not cases or bad:
+            raise MfError(f"--cases：没有冻结的 case {'、'.join(bad) or '（空）'}；冻结的 case："
+                          + "、".join(render.case_order(frozen))[:400])
+    kind = "nobench" if a.no_bench else ("quick" if a.quick else "cases" if cases else "full")
     if kind == "quick" and not t["commands"].get("bench_quick"):
         raise MfError("commands.bench_quick is not defined")
     if getattr(a, "extra", False) and not t["commands"].get("verify_extra"):
@@ -1350,10 +1360,10 @@ def cmd_try(a):
     if golden.enabled(t):
         golden.load(golden.current(st))  # a missing or edited golden file is no fault of the lane: stop before running
     with _lane_lock(st, a.lane):
-        return _try_locked(a, st, ln, kind)
+        return _try_locked(a, st, ln, kind, cases)
 
 
-def _try_locked(a, st: State, ln: dict, kind: str):
+def _try_locked(a, st: State, ln: dict, kind: str, cases=None):
     tdir, t = st.dir, st.task
     wt = Path(ln["wt"])
     sbase = _scope_base(st, ln)
@@ -1369,6 +1379,8 @@ def _try_locked(a, st: State, ln: dict, kind: str):
             "run": str(run_dir), "round": ln["round"]}
     if tests:
         data["tests_changed"] = tests
+    if cases:
+        data["cases"] = cases
     status = PASS
     if oracle:
         status, data["problems"] = "oracle_modified", oracle
@@ -1423,12 +1435,13 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                     data.update(carried=carried, carried_from=dict(data["fp"]["src"], label=data["fp"]["ref"]))
             if status == PASS and kind != "nobench":
                 key = "bench_quick" if kind == "quick" else "bench"
-                timed = [c for c in st.freeze["baseline"] if c not in carried]
+                timed = cases or [c for c in st.freeze["baseline"] if c not in carried]
                 b = {"rc": 0, "timeout": False, "gate_ok": True, "metrics": {}}
                 if timed:
                     with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "bench"), gpu_cfg=t["gpu"],
                                wait_s=t["gpu"].get("wait_s", 3600)) as L:
-                        b = _bench(st, ctx, key, L, run_dir / "bench", timeout, cases=timed if carried else None)
+                        b = _bench(st, ctx, key, L, run_dir / "bench", timeout,
+                                   cases=timed if carried or cases else None)
                     data["bench"] = _slim(b)
                 if b["timeout"]:
                     status = "timeout"
@@ -1441,16 +1454,22 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                 else:
                     data["metrics"] = metrics = dict(b["metrics"], **carried)
                     ref = st.freeze["baseline"] if kind == "full" else (st.freeze.get("baseline_quick") or {})
+                    if kind == "cases":  # 用户 12-21 (K2): those cases only, against the frozen base
+                        ref = {c: v for c, v in st.freeze["baseline"].items() if c in cases}
+                        metrics = data["metrics"] = {c: v for c, v in metrics.items() if c in cases}
                     agg, per, missing = speedup(ref, metrics, t["metric"])
                     data.update(speedup=agg, per_case=per)
                     if missing:
                         status, data["problems"] = "incomplete", [f"missing cases: {', '.join(missing[:10])}"]
-                    elif kind == "full" and not ln.get("probe"):  # 用户 12-20: regressions against where the lane
-                        # started, for mf digest (a probe lane is slower by design)
-                        start = lane_reference(st, ln) or {"label": "冻结基线", "values": ref}
+                    elif kind in ("full", "cases") and not ln.get("probe"):  # 用户 12-20: regressions against where
+                        # the lane started, for mf digest (a probe lane is slower by design)
+                        start = lane_reference(st, ln) or {"label": "冻结基线", "values": st.freeze["baseline"]}
                         slower = slower_cases(st, metrics, start["values"])
                         if slower:
                             data.update(slower=slower, slower_ref=start["label"])
+                        if kind == "cases":  # 用户 12-21 (K2): every case against the lane's start
+                            vs = {c: v for c, v in start["values"].items() if c in metrics}
+                            data["vs_start"] = {"label": start["label"], "per_case": speedup(vs, metrics, t["metric"])[1]}
         finally:
             append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
         # the run used the live worktree, the record is the snapshot: an edit while it waited or ran breaks the link
@@ -1463,10 +1482,15 @@ def _try_locked(a, st: State, ln: dict, kind: str):
     st = State(tdir)
     ok = status == PASS
     head = f"A{n} [{a.lane}] {render.STATUS_ZH.get(status, status)} {'✓' if ok else '✗'}"
-    if ok and data.get("speedup"):
+    if ok and data.get("speedup") and kind == "cases":  # 用户 12-21 (K2)
+        head += (f"  快测（--cases，只计时 {len(cases)} 个 case）自测 {render.fx(data['speedup'])}（对冻结基线、未配对；"
+                 "不计入最佳与停滞计数，不进验收值）")
+    elif ok and data.get("speedup"):
         best = st.best_self
         tag = "（新的自测最佳）" if best and best.get("n") == n else ""
         head += f"  自测 {render.fx(data['speedup'])}{tag}（对冻结基线、未配对；正式数字是 mf ms prep 的验收测量）"
+    elif kind == "cases":
+        head += f"  快测（--cases，{len(cases)} 个 case）"
     print(head)
     for key in ("correctness", "verify_extra", "forbid", "bench"):
         r = data.get(key)
@@ -1496,6 +1520,8 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                  if fpi["same"] else ""))
     if data.get("per_case"):
         print(f"  cases: {_cases_line(data['per_case'])}")
+        if data.get("vs_start"):  # 用户 12-21 (K2)
+            print(f"  逐 case 对 lane 起点（{data['vs_start']['label']}）：{_cases_line(data['vs_start']['per_case'])}")
         fill = kind != "quick" and render.fills_ref(st)  # 用户 12-21: the reference numbers come from the freeze
         line = render.perf_line(st, render.perf_of(st, [data["bench"]["log"]], fill)) if data.get("bench") else ""
         if line:
@@ -3042,6 +3068,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--idea", required=True)
     s.add_argument("--note")
     s.add_argument("--quick", action="store_true", help="use commands.bench_quick (not counted toward best)")
+    s.add_argument("--cases", help="用户 12-21 (K2): a quick test: the frozen bench times only these cases (a,b; MF_CASES, "
+                                   "no fingerprint skipping); kind cases, not counted toward best nor the stall count, "
+                                   "never an acceptance number; each case against the lane's start")
     s.add_argument("--no-bench", action="store_true", help="correctness only")
     s.add_argument("--extra", action="store_true", help="also run commands.verify_extra (the other coverage tests) after "
                                                        "correctness, e.g. once before handing the lane in")

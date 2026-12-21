@@ -195,6 +195,7 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "budget":   {"max_attempts": 40, "max_hours": 24, "max_no_improve": 10, "max_fail_streak": 4, "heartbeat_min": 30, "report_min": 120, "spin_min": 120, "timeout_s": 1800, "forbid_timeout_s": 300}
 "verify":   {"pairs": 4, "pairs_maint": 2, "sentinels": 2, "decide_lo": 0.01, "decide_hi": 0.04, "max_case_regress": 0.02, "max_noise": 0.03, "max_regime": 0.02}
              // 先 2 轮，增量 |Δ| 在 decide_lo 与 decide_hi 之间（或整体离门槛不到 decide_lo）的才补到 pairs 轮；维护型 pairs_maint 轮不补
+             // max_regime：只有 bench 在验收测量里也打印 MF_REF 时才用参照实现查机器状态；按默认写法（MF_REFS=1 只在冻结时）不查，宿主机限频交给 skill myflow-perf-anomaly（MF_ENV、空闲门禁）
 "gates":    {"spec": "ask", "plan": "ask"}   "survey": {"repos": []}   // plan：只在偏离已推送的承诺时问，第一次计划只通知
 "ask":      {"default_min": 30}   // 带默认答案的问题多少分钟没答复就按默认生效（只做可撤回的部分）；0 = 不自动生效
 "git":      {"url": "https://github.com/<you>/<repo>.git", "branch": "<you>/<task>", "push": "first-ask", "lang": "en"}   // 仓库是 pyhip 时 mf new 自动设为 zh
@@ -202,7 +203,7 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "tests":    {"paths": ["<测试文件>"], "golden": true, "golden_growth": 2.0}   // golden：mf new 设为 true，用例写金标行（见 skill myflow-bench）
 "milestone": {"max_lines": 800, "max_count": 3}   "lanes": {"max_active": 2, "approach": "on", "approach_gate": "access,layout,comm,api"}   "freeze": {"repeats": 1, "idle_machine": true}
              // lanes.approach="off"：lane 不用交方案卡；approach_gate：方案卡 --touches 触及这些类别时等你点头（另有 new-kernel、numerics 两类，默认只通知）
-"perf":     {"peak_tbps": null, "peak_tflops": null}   // 器件峰值：性能表显示占峰值
+"perf":     {"peak_tbps": null, "peak_tflops": null}   // 可达峰值（peak.py 实测，照它最后一行的 mf set 填）：性能表显示占可达峰值
 ```
 完整示例（aiter + FlyDSL）：`templates/task.example.json`。命令中的模板变量：`{wt} {lane} {task} {lane_dir} {run} {gpu} {seed} {task_dir} {repo} {base}`。
 

@@ -22,7 +22,7 @@
 - 测试文件：（仓库里已有的用例与 bench 直接复用，写明是哪几个文件；没有就一个文件放三类用例：`-m basic` 基本功能、`-m "not basic"` 其他覆盖，末尾 `__main__` 是 bench；见 kernel-opt 第 13 条）
 - 正确性：（命令 + 容差；容差不得放宽；金标 `tests.golden=true`（`mf new` 默认），已有用例缺金标就在冻结前补写，写法见 skill myflow-bench）
 - 精度参考：（参考实现与容差；最后写进入口文档第 4 节）
-- 器件可达峰值：（每台机器每个 dtype 测一次：`mf run {{id}} -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py`，抄 `MF_PEAK` 行——mm_bf16 / mm_fp16 / mm_fp8 的 TFLOPS、read / copy 的 TB/s；方案卡的「上限」沿用）
+- 器件可达峰值：（每台机器每个 dtype 测一次：`mf run {{id}} -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py`，抄 `MF_PEAK` 行——mm_bf16 / mm_fp16 / mm_fp8 的 TFLOPS、read / copy 的 TB/s；并填进 `perf.peak_tflops` / `perf.peak_tbps`：照 peak.py 最后一行可照抄的 `mf set {{id}} perf.peak_tflops=<值> perf.peak_tbps=<值>`，peak_tflops 取本任务 dtype 那一项，peak_tbps 默认 read，读写各半的 kernel 用 copy；mf 表的占峰值按它算，方案卡的「上限」沿用）
 - bench：（命令；查三条：权重和输入用随机数、单次计时 >100 µs（太短就在一次计时里连调多次再除）、计时前加 warmup 代码；见 skill myflow-bench）
 
 ## 4. 范围

@@ -66,6 +66,8 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
   12-20「新 kernel 才等点头」拦不住另外三次。按类别后，访存与 layout 的两次开工前就会问你，确定性那次你定为只通知。其余方案只通知，不拖慢开工；第一次计划也因此不再等批准。
 - 为什么方案卡要写瓶颈类型、上限和每 lane 字节数（12-21）：写进方案卡、进简报，你一眼看得到。上限只写「可达峰值 · 本 kernel 现在 · 占比」（用户 12-21 第二次简化）：
   可达峰值是这台机器上实测的（gemm 类 torch.mm 的 TFLOPS、读与拷贝的 TB/s），由 `skills/myflow-kernel-opt/peak.py` 每台机器每个 dtype 测一次、写进 SPEC 第 3 节，lane 沿用；
+  它也填进 `perf.peak_tflops` / `perf.peak_tbps`，mf 表的「占峰值」按可达峰值算（用户 12-21 第二次）：照 peak.py 最后一行可照抄的 `mf set <task> perf.peak_tflops=<值> perf.peak_tbps=<值>` 填，
+  peak_tflops 取任务 dtype 那一项，peak_tbps 默认 read，读写各半的 kernel 用 copy；
   严格的指令模型上限与同读写量上限要逐个 kernel 推算，太费事，不进方案卡，只在找优化方向时用（memory-bound.md 第 1 节）。
   上限也是说「到顶」的证据：离可达峰值还差多少、两份优化清单里还有哪些没试，没有直接证据就换思路继续。
 - **简报**：`mf digest <任务> [--since-h H]` 从事件算出 ≤5 行：数字的变化、新方案卡、违反禁忌、回退。编排者用 `mf brief <任务> --digest ["补充"]` 拿它作汇报正文，
@@ -200,7 +202,7 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 | 换卡、换时段、挑好数 | 验收测量：同一张卡上交替，取配对比值中位数，全部原始数据保留；同一份代码对同一比较对象测 ≥3 次 → warn，结论不一致 → prep 拒绝（你认可才 `--verify-why`） | ms prep / guard |
 | 噪声当收益 | 判定阈值 = max(min_improve, 2×噪声)；逐 case 回退单列 | ms prep |
 | 被干扰的窗口把回退藏进噪声 | 噪声超过 `verify.max_noise`（默认 3%）的验收测量判 `noisy`（无效）：不作验收依据、不计挑结果，机器安静后重测（读取时也检查，旧记录同样适用） | ms prep |
-| 整段落进另一种机器状态（宿主机限频，各卡空闲门禁照样通过） | 每轮用 bench 里同进程计时的对照实现（MF_REF，固定代码）对冻结时的几何平均判断：偏离超过 `verify.max_regime`（默认 2%）的一轮留档（`<轮>~k`）、等 `regime_wait_s` 后重跑，`regime_retries` 次仍不行判 `noisy`；判据与被测代码无关，不算挑结果。这一轮 bench 没打印 MF_REF 就不做这项检查 | ms prep |
+| 整段落进另一种机器状态（宿主机限频，各卡空闲门禁照样通过） | 每轮用 bench 里同进程计时的对照实现（MF_REF，固定代码）对冻结时的几何平均判断：偏离超过 `verify.max_regime`（默认 2%）的一轮留档（`<轮>~k`）、等 `regime_wait_s` 后重跑，`regime_retries` 次仍不行判 `noisy`；判据与被测代码无关，不算挑结果。只有 bench 在验收测量里也打印 MF_REF 时才查；按默认写法（`MF_REFS=1` 只在冻结时）不查——用户 12-21（第二次）确认收线验收不再用参照实现查机器状态，宿主机限频这类问题交给 skill `myflow-perf-anomaly`（MF_ENV、空闲门禁） | ms prep |
 | 基线被换掉 | 加速比分母永远是冻结基线 | freeze |
 | 中途换测量工具/命令 | 度量契约哈希；改了即 crit，必须重新冻结（`commands.static_check`、`commands.resources`、`commands.ab` 不产生验收值，不在契约内，改了不用重冻；`commands.forbid`、`commands.fingerprint` 非空时在契约内） | guard |
 | 别人在用这张卡 | 空闲门禁（前后各一次；遥测未知不算空闲；mf 自己刚跑完的作业留 30 s 收尾）；可加 `commands.gate`（如 PTL/时钟） | runner |

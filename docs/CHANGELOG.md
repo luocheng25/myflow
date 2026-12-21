@@ -120,6 +120,8 @@
 | 12-21 | 方案卡的「三层上限」简化为「上限」：可达峰值 X · 本 kernel 现在 Y · 占 Z%；可达峰值用 `peak.py` 每台机器每个 dtype 测一次（`MF_PEAK` 行），写进 SPEC 第 3 节「器件可达峰值」，lane 沿用；旧写法「三层上限」mf 仍认；指令模型上限只在找方向时用；到顶的证据改为离可达峰值还差多少、两份清单还有哪些没试；来源：用户 12-21（第二次） | 三层上限（架构峰值 / 指令模型上限 / 同读写量实测上限，12-21 第一次） | `templates/APPROACH.md`；memory-bound.md 第 1 节；`skills/myflow-kernel-opt/peak.py` |
 | 12-21 | 逐条对照两份清单（compute-bound.md、memory-bound.md）保持不变，先试用；来源：用户 12-21（第二次） | — | kernel-opt 第 16 条 |
 | 12-21 | 卡片的伪代码与图改为可选：默认不写，用户要求时、或最后一个里程碑写入口文档时再加；里程碑写 `M<k>`、批大小写 `M=<k>` 保留；来源：用户 12-21（第二次） | 卡片「实际怎么改」写成 ≤20 行伪代码并附图（12-21 第一次） | skill `myflow-lane`、`myflow-review`；DESIGN 3.4 |
+| 12-21 | 收线验收不再用参照实现查机器状态：`verify.max_regime` 只在 bench 在验收测量里也打印 MF_REF 时才查，按默认写法（`MF_REFS=1` 只在冻结时）不查；宿主机限频这类问题交给 skill `myflow-perf-anomaly`（MF_ENV、空闲门禁）；来源：用户 12-21（第二次） | 每轮用参照实现对冻结时的几何平均查机器状态（12-05） | DESIGN 第 4 节；README 契约块 |
+| 12-21 | 「占峰值」改用 peak.py 实测的可达峰值：`perf.peak_tflops` / `perf.peak_tbps` 填实测值，peak.py 最后打印一行可照抄的 `mf set <task> perf.peak_tflops=<值> perf.peak_tbps=<值>`（peak_tflops 按任务的 dtype，peak_tbps 默认 read，读写各半的 kernel 用 copy）；来源：用户 12-21（第二次） | 器件规格峰值 | `perf.peak_*`；`templates/SPEC.md` 第 3 节；skill `myflow-bench` |
 
 ## 旧命令对照（11-22 命令精简）
 

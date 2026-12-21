@@ -26,10 +26,10 @@ description: >-
 - 吞吐（用户 11-22：性能数据含对照一律带 TFLOPS 与带宽）：F = 每次调用的运算量（GEMM 计 2·M·N·K），
   B = 每次调用最少必须搬运的字节（用到的权重 / 输入各读一次、输出写一次，按各实现自己的数据格式算）。
   mf 据此在 STATUS.md 逐 case、REPORT.md、入口文档生成块和 try / prep 输出里给出每个实现的 TB/s、TFLOPS；
-  在 task 里设器件峰值 `perf.peak_tbps`、`perf.peak_tflops` 显示占峰值。已冻结、只在别处打印吞吐的 bench 不改，用 `perf.extract`（字段 tbps / tflops / ref_tbps / ref_tflops，正则命名组 case / value）读出。
+  在 task 里设可达峰值 `perf.peak_tbps`、`perf.peak_tflops` 显示占可达峰值（用户 12-21：peak.py 实测，照它最后一行可照抄的 `mf set <task> perf.peak_tflops=<值> perf.peak_tbps=<值>` 填；peak_tflops 取任务 dtype 那一项，peak_tbps 默认 read，读写各半的 kernel 用 copy）。已冻结、只在别处打印吞吐的 bench 不改，用 `perf.extract`（字段 tbps / tflops / ref_tbps / ref_tflops，正则命名组 case / value）读出。
 - 正确性：exit 0 = 通过。两者都放进 `scope.protect`，`mf freeze` 后就不能再改。
 - 参考写法：`/opt/myflow/examples/torch-rmsnorm/make_repo.sh` 生成的 `test_rmsnorm.py`（一个文件：`-m basic` 基本功能、`-m "not basic"` 其他覆盖，
-  用例写金标行；末尾 `__main__` 是性能测试：冷缓存计时，打印 MF_METRIC / MF_REF）。
+  用例写金标行；末尾 `__main__` 是性能测试：冷缓存计时，打印 MF_METRIC，`MF_REFS=1` 时才测参照实现、打印 MF_REF）。
 
 ## 计时协议（默认）
 写用例和 bench 时只查三条（用户 12-21：一般任务不增加开发量；数字可疑时再按 skill `myflow-perf-anomaly` 排查）：

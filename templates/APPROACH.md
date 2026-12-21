@@ -6,7 +6,7 @@
      「瓶颈类型」「上限」「访存方式」三行必填（行首这几个字不要改，旧写法「三层上限」mf 也认；«…» 没换也算缺），缺了 mf 拒绝。访存方式、layout 没变时以「不变」或「不涉及」开头
      （后面可注明现状），否则算有变化：访存方式要写每 lane 每次访存的字节数（如 16 B），--touches 要含 access / layout，不含 mf 告警。
      正文 ≤15 个非空行（注释不计，超了 mf 拒绝）：每项一行，«…» 换成具体的数和名字；没变的写「不变」，不涉及的写「不涉及」，细节放实现报告。
-     上限 = 可达峰值 · 本 kernel 现在 · 占比：可达峰值取 SPEC 第 3 节「器件可达峰值」（没有就 mf run <任务> -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py 测，
+     上限 = 可达峰值 · 本 kernel 现在 · 占比：可达峰值就是 perf.peak_*（SPEC 第 3 节「器件可达峰值」；没有就 mf run <任务> -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py 测，
      每台机器每个 dtype 一次）；更严的指令模型上限只在找方向时用，不写在这里。瓶颈类型与上限的例子见 skills/myflow-kernel-opt/memory-bound.md 第 1 节；
      访存与 layout 的偏好见偏好档案第 11 条（每 lane 16 B）。 -->
 - 做法：«改什么、为什么能更快»

@@ -496,6 +496,27 @@ class FlowTest(Base):
         self.assertEqual((st.attempts[-1]["status"], len(st.attempts), st.lanes["L1"]["fail_streak"]),
                          ("fail_correctness", 2, 1))
 
+    def test_att_and_ref_notes_show_with_the_lane(self):
+        """用户 12-21 (K3/K4): mf note --kind att (ATT against the expectation: 预期 …；实测 …；差距去向 …；结论：接受 / 继续)
+        and --kind ref (the differences from the reference); mf status <task> --lane L shows the latest of each. Activity
+        only: never an attempt, no progress, the no-improvement and failure counts stay."""
+        tdir = self.ready()
+        self.edit(tdir, "L1", r"2 \* x for", "2 * x + 1 for")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "a bug")
+        st = self.st()
+        before = (len(st.attempts), st.lanes["L1"]["fail_streak"], st.lanes["L1"]["no_improve"], len(st.progress_ts))
+        out = self.ok("note", "t1", "--lane", "L1", "--kind", "att", "ATT 看了一眼")
+        self.assertIn("缺：预期、实测、差距去向、结论", out)
+        self.ok("note", "t1", "--lane", "L1", "--kind", "att", "预期 2.1 µs；实测 2.6 µs；差距去向 VMEM 等待 70%；结论：继续")
+        self.ok("note", "t1", "--lane", "L1", "--kind", "ref", "参考每 lane 16 B 读，我们 4 B")
+        st = self.st()
+        self.assertEqual((len(st.attempts), st.lanes["L1"]["fail_streak"], st.lanes["L1"]["no_improve"],
+                          len(st.progress_ts)), before)
+        out = self.ok("status", "t1", "--lane", "L1")
+        self.assertRegex(out, r"ATT 对预期（[^）]+，mf note --kind att）：预期 2\.1 µs；实测 2\.6 µs；差距去向 VMEM 等待 70%；结论：继续")
+        self.assertRegex(out, r"对照参考（[^）]+，mf note --kind ref）：参考每 lane 16 B 读，我们 4 B")
+        self.assertNotIn("ATT 看了一眼", out)  # the latest only
+
     def test_reference_implementation_is_timed_only_at_the_freeze(self):
         """用户 12-21: mf sets MF_REFS=1 for the freeze's bench runs only; every other run (try, acceptance measurement,
         ab, prep) has it cleared like MF_CASES, so the bench times its reference implementation (MF_REF) once; the try

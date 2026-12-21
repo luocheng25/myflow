@@ -2278,7 +2278,9 @@ def cmd_run(a):
 
 def cmd_note(a):
     """Write it down. Default: what I am doing now (liveness, not progress); --kind finding|deadend|survey|plan|summary|
-    lesson: progress; --ack N: how the user's message #N was handled."""
+    lesson: progress; 用户 12-21 (K3/K4) --kind att (ATT against the expectation) | ref (the differences from the
+    reference): activity only, like a ping (never an attempt, no counter reset), shown with the lane; --ack N: how the
+    user's message #N was handled."""
     tdir = task_dir_of(a.task)
     text = " ".join(a.title)
     if a.ack is not None:
@@ -2303,12 +2305,16 @@ def cmd_note(a):
             shutil.copy2(src, dst)
             f = str(dst)
     append_event(tdir, "note", text[:300], lane=a.lane, by="agent", kind="info" if a.kind == "ping" else a.kind, file=f)
+    miss = [x for x in ATT_PARTS if x not in text] if a.kind == "att" else []
+    if miss:  # 用户 12-21 (K3): recorded anyway, the shape is a reminder
+        print(f"[mf] ⚠ ATT 记录照「预期 …；实测 …；差距去向 …；结论：接受 / 继续」写，缺：{'、'.join(miss)}", file=sys.stderr)
     if a.kind == "survey":
         auto_phase(State(tdir), "survey", "调研")
     print("note recorded" + (f": {f}" if f else ""))
     _after(tdir, a.lane)
 
 
+ATT_PARTS = ("预期", "实测", "差距去向", "结论")  # 用户 12-21 (K3): mf note --kind att
 AWAIT_CODES = ("gate_unasked", "no_report", "spin", "stale", "run_lost")
 
 
@@ -2398,6 +2404,10 @@ def cmd_status(a):
             ln = _lane(st, a.lane)
             print(f"lane {ln['name']} · {ln['status']} {ln['reason']}\n  方向: {ln['direction']}\n  worktree: {ln['wt']}")
             print("\n".join(approach_lines(st, ln)))
+            for kind, label in (("att", "ATT 对预期"), ("ref", "对照参考")):  # 用户 12-21 (K3/K4): the latest of each
+                x = next((x for x in reversed(st.notes) if x["kind"] == kind and x["lane"] == ln["name"]), None)
+                if x:
+                    print(f"  {label}（{render.hm(x['t'])}，mf note --kind {kind}）：{x['title']}")
             for at in ln["attempts"]:
                 print(f"  A{at.get('n')} {render.STATUS_ZH.get(at.get('status'), at.get('status'))} "
                       f"{render.fx(at.get('speedup'))} {at.get('idea', '')[:80]}")
@@ -3116,8 +3126,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("title", nargs="+")
     s.add_argument("--lane")
     s.add_argument("--kind", default="ping",
-                   choices=["ping", "finding", "deadend", "lesson", "survey", "plan", "summary", "info"],
-                   help="ping (default) = what I am doing now; finding / deadend / survey / plan / summary / lesson = progress")
+                   choices=["ping", "finding", "deadend", "lesson", "survey", "plan", "summary", "info", "att", "ref"],
+                   help="ping (default) = what I am doing now; finding / deadend / survey / plan / summary / lesson = "
+                        "progress; att = ATT against the expectation (预期 …；实测 …；差距去向 …；结论：接受 / 继续), ref = "
+                        "the differences from the reference (用户 12-21: activity only, shown with the lane)")
     s.add_argument("--file")
     s.add_argument("--ack", type=int, metavar="N", help="the user's message #N was handled like this")
 

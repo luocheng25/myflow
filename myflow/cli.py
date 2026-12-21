@@ -2268,7 +2268,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tentative", action="store_true")
     s.add_argument("--why", help="why this differs from what the last push promised")
     s.add_argument("--final", action="store_true",
-                   help="the task's last milestone: its review writes the entry document and kernels.md (用户 12-18)")
+                   help="the task's last milestone: one independent review (the others: the implementer's card)")
+    s.add_argument("--docs", action="store_true",
+                   help="with --final: the task has a new kernel, pipeline or dispatch structure, so the review also "
+                        "writes the entry document and kernels.md (用户 12-20)")
     s.add_argument("--over-limit", metavar="QUOTE",
                    help="the user's words allowing a milestone beyond milestone.max_count (recorded)")
     s.add_argument("--ask", action="store_true")
@@ -2292,11 +2295,13 @@ def build_parser() -> argparse.ArgumentParser:
                                              "--pairs N: every case N rounds")
     s.add_argument("--gpu", type=int)
     s.add_argument("--timeout", type=int)
-    s = ms_cmd("review", "record the closing review: missing tests and the card; at the --final milestone also the entry "
-                         "document (coverage table) and kernels.md; never code")
+    s = ms_cmd("review", "record the closing review (the implementer's self-check before the last milestone): missing "
+                         "tests and the card; at the --final --docs milestone also the entry document (coverage table) "
+                         "and kernels.md; never code")
     s.add_argument("task")
     s.add_argument("id")
-    s.add_argument("--session", required=True, help="the review sub-agent's session / name")
+    s.add_argument("--session", required=True, help="the session / name of who wrote the card (review sub-agent, or "
+                                                      "the implementer before the last milestone)")
     s.add_argument("--card", help="milestone card file (default: milestones/<M>/card.md)")
     s.add_argument("--tests-why", help="why changing or deleting existing tests/bench keeps the test principle "
                                        "(required then; goes into the commit message)")

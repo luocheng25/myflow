@@ -47,7 +47,7 @@ q note demo --kind survey "调研 3 处同类实现：A 向量化最直接；B �
 q ms plan demo M1 --title "向量化：unroll x4 + 向量 load + 软件流水" --type perf --expect 1.4 --scope kernel.py \
   --basis "roofline：带宽上限 / 当前带宽 ≈1.8×；向量化单独约 1.4×" --ceiling 1.8 --goal G1 --hours 4
 q ms plan demo M2 --title "prefetch：隐藏 large case 的访存延迟" --type perf --expect 1.08 --scope kernel.py \
-  --basis "向量化后 large case 受带宽限制" --goal G1 --hours 3 --final
+  --basis "向量化后 large case 受带宽限制" --goal G1 --hours 3 --final --docs
 
 # ---- 3 implementers: two lanes at a time (lanes.max_active = 2)
 q lane new demo vec --direction "向量化（unroll + 向量 load）：预期三个 case 都 ≥1.3×"

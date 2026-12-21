@@ -42,11 +42,22 @@ def knob_repo(repo) -> None:
     git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "knob + fingerprint tool", cwd=repo)
 
 
+def entry_doc(repo, path="docs/ENTRY.md", title="t1") -> None:
+    """Commit an entry document (the template, as prep would have written it) to the toy repo. 用户 12-20: prep writes
+    the skeleton only for the --final --docs milestone; an entry document that exists gets mf's blocks at every one."""
+    p = repo / path
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text((ROOT / "templates" / "ENTRY.md").read_text(encoding="utf-8").replace("{{title}}", title), encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "entry document", cwd=repo)
+
+
 class MilestoneBase(Base):
     def setUp(self):
         super().setUp()
         self.remote = self.tmp / "remote.git"
         subprocess.run(["git", "init", "-q", "--bare", str(self.remote)], check=True)
+        entry_doc(self.repo)
 
     def configure(self, tid="t1", entry="docs/ENTRY.md"):
         self.ok("set", tid, f"doc.entry={entry}", 'tests.paths=["test_kernel.py","tests/**"]',
@@ -97,7 +108,7 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(self.st().ceiling["value"], 2.0)
         self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.6", "--type", "perf", "--expect", "1.2", "--goal", "G1")
         out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
-        self.assertIn("myflow-review", out)
+        self.assertIn("中间里程碑不派独立复核", out)  # 用户 12-20: the implementer writes the card
         wt = tdir / "wt" / "_ms"
         entry = (wt / "docs" / "ENTRY.md").read_text()
         self.assertIn("由 mf 生成", entry)
@@ -327,7 +338,6 @@ class MilestoneTest(MilestoneBase):
         self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "in M1")
         self.ok("lane", "new", "t1", "L2", "--direction", "more speed")  # from M1's candidate while M1 is reviewed
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
-        (tdir / "wt" / "L2" / "docs").mkdir()
         (tdir / "wt" / "L2" / "docs" / "ENTRY.md").write_text("# L2 的说明\n")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
         n = self.st().attempts[-1]["n"]
@@ -349,7 +359,8 @@ class MilestoneTest(MilestoneBase):
         (tdir / "notes" / "L2-report.md").write_text("prefetch\n")
         out = self.ok("ms", "prep", "t1", "M2", "--lane", "int")  # the review's test is in the trusted start
         self.assertIn("复用", out)  # the candidate's runtime tree: measured by the refused prep already
-        self.assertIn(f"实现者报告 {tdir / 'notes' / 'L2-report.md'}、", out)  # the lane merged by hand is a source
+        self.assertIn(f"实现报告 {tdir / 'notes' / 'L2-report.md'}，", out)  # the lane merged by hand is a source
+        self.assertIn("提交卡片由编排者按各条线的实现报告写", out)  # 用户 12-20: an integration lane has no single implementer
         self.assertEqual(self.st().milestones["M2"]["prep"]["inc"]["verdict"], "improved")
 
     def test_verify_counts_only_for_the_same_runtime_tree(self):
@@ -362,7 +373,6 @@ class MilestoneTest(MilestoneBase):
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
         self.verify("L1")
         v = self.st().verifies[-1]
-        (tdir / "wt" / "L1" / "docs").mkdir()
         (tdir / "wt" / "L1" / "docs" / "ENTRY.md").write_text("# 设计\n")
         self.ok("try", "t1", "--lane", "L1", "--idea", "documents only")
         docs = self.st().attempts[-1]
@@ -522,41 +532,63 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(self.st().milestones["M2"]["prep"]["static"]["log"], static["log"])
 
     def test_review_writes_the_documents_only_at_the_last_milestone(self):
-        """用户 12-18: the documents are written once, at the milestone planned with --final (then one teach-back, one
-        rewrite if it fails, no re-test); before that the review writes the card and tests only. Either way it reads
-        prep's three results (functional with the golden summary, performance, static check) onto the card."""
+        """用户 12-20 (8.4): before the last milestone no independent review: the implementer writes the card by a
+        self-check list and adds the missing tests (the orchestrator, from the lanes' reports, when the candidate is an
+        integration lane); the last one (--final) gets one independent review, which writes the entry document and
+        kernels.md only with --docs, and only then does prep put the entry skeleton in place. The card always gets
+        prep's three results (functional with the golden summary, performance, static check)."""
         tdir = self.ready()
-        self.configure()
+        self.configure(entry="ops/README.md")  # no entry document in the repo yet
+        readme = tdir / "wt" / "_ms" / "ops" / "README.md"
         self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        n = self.st().attempts[-1]["n"]
         self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
         out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
-        st = self.st()
-        v = st.verifies[-1]
+        v = self.st().verifies[-1]
         self.assertIn(f"读 prep 的三份结果并写进卡片 {tdir / 'milestones' / 'M1' / 'card.md'}：功能（日志 "
                       f"{v['correctness']['log']}）、性能（vs frozen base", out)
         self.assertIn("、静态核对（未设置 commands.static_check）。", out)
+        self.assertIn("中间里程碑不派独立复核（用户 12-20）：提交卡片由实现者（lane L1）在自己的会话里写并记录", out)
+        self.assertIn("逐条写明：每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因；"
+                      "按测试原则补上本里程碑新增或改动的逻辑缺的用例（能改 ", out)
+        for needle in ("myflow-review", "更新入口文档", "teachback"):
+            self.assertNotIn(needle, out)
         self.assertIn("the full table is written at the last milestone»", (tdir / "milestones" / "M1" / "card.md").read_text())
-        entry = tdir / "wt" / "_ms" / "docs" / "ENTRY.md"
-        self.assertFalse(ms.entry_written(st, tdir / "wt" / "_ms"))  # prep's skeleton: the commit message does not link it
-        entry.write_text(entry.read_text() + "\n已有的设计\n")
-        self.assertTrue(ms.entry_written(st, tdir / "wt" / "_ms"))
-        self.assertIn("本里程碑不是最后一个：只写卡片和用例，不改入口文档与 kernels.md（它们在最后一个里程碑统一写；"
-                      "prep 自动填的 mf 生成块照旧）", out)
-        self.assertNotIn("更新入口文档", out)
-        self.assertNotIn("teachback", out)
+        self.assertFalse(readme.exists())  # no skeleton that nobody fills in
         self.ok("ms", "drop", "t1", "M1", "planned as the last one")
-        self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1",
+        (tdir / "notes" / "L1-report.md").write_text("did: SPEED\n")
+        self.ok("lane", "new", "t1", "int", "--merge", f"L1@{n}", "--direction", "M2 = L1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        out = self.ok("ms", "prep", "t1", "M2", "--lane", "int")
+        self.assertIn("提交卡片由编排者按各条线的实现报告写（候选是集成 lane，实现者分散在多条线）", out)
+        self.assertIn(f"实现报告 {tdir / 'notes' / 'L1-report.md'}，", out)
+        self.ok("ms", "drop", "t1", "M2", "planned as the last one")
+        rc, out = mf("ms", "plan", "t1", "M3", "--title", "x", "--type", "perf", "--docs")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--docs goes with --final", out)
+        self.ok("ms", "plan", "t1", "M3", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1",
                 "--final")
-        out = self.ok("ms", "prep", "t1", "M2", "--lane", "L1")
-        self.assertIn("本里程碑是任务的最后一个：更新入口文档", out)
-        self.assertIn("the full table is in the entry doc»", (tdir / "milestones" / "M2" / "card.md").read_text())
+        out = self.ok("ms", "prep", "t1", "M3", "--lane", "L1")
+        self.assertIn("派 1 个独立的复核子 agent", out)
+        self.assertIn("使用 skill myflow-review", out)
+        self.assertIn("本里程碑是任务的最后一个，没有新 kernel、流水线或派发结构变化（计划时没标 --docs）：只写卡片和用例", out)
+        self.assertNotIn("teachback", out)
+        self.assertIn("(basic / performance / other)»", (tdir / "milestones" / "M3" / "card.md").read_text())
+        self.assertFalse(readme.exists())
+        self.ok("ms", "drop", "t1", "M3", "a new kernel after all")
+        self.ok("ms", "plan", "t1", "M4", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1",
+                "--final", "--docs")
+        out = self.ok("ms", "prep", "t1", "M4", "--lane", "L1")
+        self.assertIn("且有新 kernel、流水线或派发结构变化（--docs）：更新入口文档", out)
+        self.assertIn("the full table is in the entry doc»", (tdir / "milestones" / "M4" / "card.md").read_text())
         self.assertIn("按现在的设计写入口文档与 kernels.md；复核记录之后、ms close 之前由编排者做一次听讲（mf teachback prep / "
                       "check）；没过按修订单补写一轮、重新 ms review，不重测。", out)
-        self.assertIn("、静态核对（未设置 commands.static_check）。", out)
         self.assertIn("最后（听讲之后）：", out)
         self.assertIn("这是最后一个里程碑：复核记录之后、ms close 之前做一次听讲", out)  # the orchestrator's line
-        self.assertIn("teachback check t1）；没过按修订单补写一轮、重新 ms review，不重测", out)
+        self.assertTrue(readme.is_file())  # the skeleton, for the review to write
+        self.assertFalse(ms.entry_written(self.st(), tdir / "wt" / "_ms"))
+        self.assertIn("最后一个里程碑（写入口文档与 kernels.md）", self.ok("status", "t1", "M4"))
 
     def test_bench_part_follows_what_the_script_entry_runs(self):
         src = ("import json\nimport os\n\nA = 1\nB = 2\n\n\ndef f():\n    return A\n\n\ndef test_x():\n    assert f() == 1\n"
@@ -727,6 +759,7 @@ class MilestoneTest(MilestoneBase):
         self.repo = self.tmp / "pyhip"  # the language rule keys on the repository name
         subprocess.run(["bash", str(ROOT / "examples" / "toy" / "make_toy_repo.sh"), str(self.repo)], check=True,
                        capture_output=True)
+        entry_doc(self.repo)
         tdir = self.ready()
         t = self.st().task
         self.assertEqual((t["git"]["lang"], t["doc"]["lang"]), ("zh", "zh"))
@@ -829,8 +862,8 @@ class MilestoneTest(MilestoneBase):
         (tdir / "notes" / "M0-report.md").write_text("did: newop\n")
         self.ok("ms", "plan", "b1", "M0", "--type", "feature", "--title", "newop")
         out = self.ok("ms", "prep", "b1", "M0", "--bootstrap")
-        self.assertIn("myflow-review", out)
-        self.assertIn("实现者报告 " + str(tdir / "notes" / "M0-report.md") + "、", out)
+        self.assertIn("提交卡片由实现者（bootstrap 实现者）在自己的会话里写并记录", out)
+        self.assertIn("实现报告 " + str(tdir / "notes" / "M0-report.md") + "，", out)
         d = tdir / "milestones" / "M0"
         for k in ("**Deviation from plan**", "**Coverage**", "**Known issues**"):
             self.assertIn(k, (d / "card.md").read_text())
@@ -1138,6 +1171,7 @@ class MilestoneTest(MilestoneBase):
 
     def test_bootstrap_new_operator_then_freeze_at_m0(self):
         entry = "docs/设计.md"  # non-ASCII paths must survive git's path quoting
+        entry_doc(self.repo, entry, "b1")
         self.ok("new", "b1", "--repo", self.repo, "--goal", "new op")
         self.ok("set", "b1", "commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
                 'scope.allow=["kernel.py"]', 'scope.protect=["bench.py","test_kernel.py"]', "gpu.pool=none",
@@ -1736,11 +1770,13 @@ class CliAndDirectionTest(Base):
         def quality():
             return next(d for d in guard.direction(self.st()) if d["code"] == "quality")
 
-        self.assertEqual((quality()["level"], quality()["msg"]), ("ok", "设计文档在最后一个里程碑（ms plan --final）写，之前不查"))
+        self.assertEqual((quality()["level"], quality()["msg"]), ("ok", "设计文档只在最后一个里程碑、且有新 kernel / 流水线 / 派发结构变化时写（ms plan --final --docs），之前不查"))
         self.assertNotIn("ms_quality", {a["code"] for a in guard.alerts(self.st())})
-        append_event(tdir, "ms.plan", "", id="M1", final=True)
+        append_event(tdir, "ms.plan", "", id="M1", final=True, docs=False)  # 用户 12-20: the last one, no new structure
         append_event(tdir, "ms.prep", "", by="mf", id="M1", size={"lines": 10}, tree="x", parent="p", candidate="c",
                      runtime_tree="r", wt=str(tdir / "wt" / "_ms"))  # the last milestone is being closed
+        self.assertEqual(quality()["level"], "ok")  # it writes no documents: nothing to check
+        append_event(tdir, "ms.plan", "", id="M1", docs=True)
         self.assertEqual(quality()["level"], "warn")
         doc.write_text("# x\n<!-- mf:perf -->\n" + "generated\n" * 50 + "<!-- /mf:perf -->\n"
                        "<!-- a hint\n  for the writer -->\n[link](" + "y" * 200 + ") prose\n")

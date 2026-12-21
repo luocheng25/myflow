@@ -366,13 +366,13 @@ def direction(st, now=None) -> list:
         sig("size", "规模", "ok")
 
     # quality = the entry document stays readable (user request 11-22: easy to understand, not long), and the design
-    # documents next to it keep the template's rules (user request 12-06); 用户 12-18: they are written by the review of
-    # the --final milestone, so nothing asks for them before (the entry document is prep's skeleton until then)
+    # documents next to it keep the template's rules (user request 12-06); 用户 12-18 / 12-20: they are written by the
+    # review of the --final --docs milestone (ms.docs_due), so nothing asks for them before
     from myflow import ms
     entry = t["doc"].get("entry")
     doc = st.dir / "wt" / "_ms" / entry if entry else None
     if doc and doc.is_file() and not ms.docs_due(st):
-        sig("quality", "质量", "ok", "设计文档在最后一个里程碑（ms plan --final）写，之前不查")
+        sig("quality", "质量", "ok", "设计文档只在最后一个里程碑、且有新 kernel / 流水线 / 派发结构变化时写（ms plan --final --docs），之前不查")
     elif doc and doc.is_file():
         text = doc.read_text(encoding="utf-8", errors="replace")
         ep = ms.doc_problems(st, text)

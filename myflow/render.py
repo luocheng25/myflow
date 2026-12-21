@@ -501,7 +501,8 @@ def roadmap_text(st: State) -> str:
 def ms_text(st: State, m: dict) -> str:
     prep, close = m.get("prep") or {}, m.get("close") or {}
     L = [f"{m['id']} · {m.get('title', '')} · {TYPE_ZH.get(m.get('type'), m.get('type'))} · {ms_status(st, m)}"
-         + (" · 最后一个里程碑" if m.get("final") else ""),
+         + ((" · 最后一个里程碑" + ("（写入口文档与 kernels.md）" if m.get("docs") is not False else "")) if m.get("final")
+            else ""),
          f"  计划：验收 {m.get('accept') or '—'} · 预期 {m.get('expect') or '—'}× · 依据 {m.get('basis') or '—'} · "
          f"目标 {', '.join(m.get('goals') or []) or '—'} · 范围 {m.get('scope') or '—'} · 约 {m.get('est_h') or '—'}h"]
     if prep:

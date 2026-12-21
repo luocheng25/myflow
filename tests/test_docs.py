@@ -214,7 +214,7 @@ class TeachbackTest(MilestoneBase):
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
         self.verify("L1")
         bad = kernels_doc().replace(LEGEND, "") + "\n<div>\n## 不渲染\n"
-        for mid, final in (("M1", ()), ("M2", ("--final",))):
+        for mid, final in (("M1", ()), ("M2", ("--final", "--docs"))):
             self.ok("ms", "plan", "t1", mid, "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1",
                     *final)
             self.ok("ms", "prep", "t1", mid, "--lane", "L1")

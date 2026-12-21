@@ -624,7 +624,7 @@ class State:
                                         "t_plan": ev["t"], "pushed": False}
         if k == "ms.plan":
             m["title"] = ev.get("title") or m["title"]
-            for key in ("type", "goals", "accept", "expect", "basis", "scope", "est_h", "why", "round", "final"):
+            for key in ("type", "goals", "accept", "expect", "basis", "scope", "est_h", "why", "round", "final", "docs"):
                 if d.get(key) not in (None, "", []):
                     m[key] = d[key]
             m["commitment"] = d.get("commitment", m["commitment"])

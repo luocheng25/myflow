@@ -1479,6 +1479,11 @@ def _try_locked(a, st: State, ln: dict, kind: str, cases=None):
                         if kind == "cases":  # 用户 12-21 (K2): every case against the lane's start
                             vs = {c: v for c, v in start["values"].items() if c in metrics}
                             data["vs_start"] = {"label": start["label"], "per_case": speedup(vs, metrics, t["metric"])[1]}
+                    timed_now = set(b.get("cases") or metrics) - set(carried)
+                    perf = render.perf_of(st, [b["log"]], kind != "quick" and render.fills_ref(st)) if b.get("log") else {}
+                    j = render.judge(st, {c: d for c, d in perf.items() if c in timed_now})
+                    if j:  # 用户 12-21 (K4): the share of the reachable peak and ÷参考 of the cases it timed
+                        data["judge"] = j
         finally:
             append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
         # the run used the live worktree, the record is the snapshot: an edit while it waited or ran breaks the link
@@ -1535,6 +1540,8 @@ def _try_locked(a, st: State, ln: dict, kind: str, cases=None):
         line = render.perf_line(st, render.perf_of(st, [data["bench"]["log"]], fill)) if data.get("bench") else ""
         if line:
             print(f"  对照 / 吞吐: {line}")
+        if data.get("judge"):  # 用户 12-21 (K4)
+            print(f"  {render.judge_line(data['judge'])}")
     if data.get("slower"):
         print(f"  ⚠ 比{data['slower_ref']}慢超 {render.pctg(case_bar(st))} 的 case：{'、'.join(data['slower'][:8])}"
               f"{' …' if len(data['slower']) > 8 else ''}（自测未配对，仅供参考；会进 mf digest 的「回退」）")

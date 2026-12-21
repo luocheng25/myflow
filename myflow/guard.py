@@ -134,6 +134,19 @@ def alerts(st, now=None) -> list:
     if dl:
         add("info", "delegated", f"用户授权至 {time.strftime('%m-%d %H:%M', time.localtime(dl['until']))}：需要确认的问题按默认值"
                                  f"（推荐项）决定，已代决 {len(st.default_decisions())} 项（看板“按默认值代你决定”）")
+    for ln in st.lanes.values():  # 用户 12-21 (K4): slower than the reference: compare with it, note what differs
+        if ln["status"] != "active" or ln.get("probe"):  # a probe lane is slower by design
+            continue
+        vals, since = {}, None  # per case the latest ÷参考 under this freeze; since: when it last turned slower
+        for x in ln["attempts"]:
+            r = (x.get("judge") or {}).get("ref") or {}
+            if r.get("per_case") and x.get("seq", 0) > (st.freeze or {}).get("seq", 0):
+                vals.update(r["per_case"])
+                since = (since or x["t"]) if any(v < 1 for v in vals.values()) else None
+        slow = sorted((c for c, v in vals.items() if v < 1), key=lambda c: (vals[c], c))
+        if slow and not any(n["kind"] == "ref" and n["lane"] == ln["name"] and n["t"] >= since for n in st.notes):
+            add("warn", "ref_slower", f"[{ln['name']}] 比参考慢：{'、'.join(slow[:8])}{' …' if len(slow) > 8 else ''}；"
+                                      "下一步对照参考，结论记 mf note --kind ref")
     from myflow import asks
     dmin = asks.minutes(t)
     for pg in st.pending_gates():

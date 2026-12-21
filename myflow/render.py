@@ -12,6 +12,7 @@ import html
 import json
 import os
 import re
+import statistics
 import sys
 import time
 import unicodedata
@@ -786,6 +787,53 @@ def perf_of(st: State, logs, fill: bool = False) -> dict:
 
 
 REF_KEYS = ("ref_us", "ref_tbps", "ref_tflops", "ref_impl")
+JUDGE_NONE = "—（无参照 / 未设 perf.peak_*）"  # 用户 12-21 (K5): a judgement line without data
+
+
+def judge(st: State, perf: dict) -> dict:
+    """用户 12-21 (K4/K5): the judgement of one implementation's per-case throughput (perf_of / verify_perf, the
+    reference numbers being the freeze's, the 对照 column's implementation): {"peak": {median, min, case}} = the share
+    of the reachable peak (perf.peak_tflops / perf.peak_tbps, per case the larger of the two), {"ref": {median, min,
+    case, slower}} = ÷参考, the reference's time / this time per case (below 1: slower than the reference); each only
+    with data."""
+    pk = st.task.get("perf") or {}
+    shares, refs = {}, {}
+    for c, d in perf.items():
+        xs = [d[k] / p * 100 for k, p in (("tflops", pk.get("peak_tflops")), ("tbps", pk.get("peak_tbps")))
+              if isinstance(p, (int, float)) and p > 0 and isinstance(d.get(k), (int, float))]
+        if xs:
+            shares[c] = max(xs)
+        if d.get("ref_us") and d.get("us"):
+            refs[c] = d["ref_us"] / d["us"]
+    out = {}
+    if shares:
+        c = min(shares, key=shares.get)
+        out["peak"] = {"median": round(statistics.median(shares.values()), 4), "min": round(shares[c], 4), "case": c}
+    if refs:
+        c = min(refs, key=refs.get)
+        out["ref"] = {"median": round(statistics.median(refs.values()), 4), "min": round(refs[c], 4), "case": c,
+                      "slower": case_order(x for x, v in refs.items() if v < 1),
+                      "per_case": {x: round(v, 4) for x, v in refs.items()}}
+    return out
+
+
+def _share(x) -> str:
+    return f"{x:.0f}%" if x >= 10 else f"{x:.1f}%"
+
+
+def judge_texts(j: dict) -> tuple:
+    """(占可达峰值, ÷参考) values of a judgement, "" where there is no data."""
+    p, r = (j or {}).get("peak"), (j or {}).get("ref")
+    return ((f"中位 {_share(p['median'])}（最低 {_share(p['min'])} {p['case']}）" if p else ""),
+            (f"中位 {r['median']:.2f}×（最慢 {r['min']:.2f}× {r['case']}）" if r else ""))
+
+
+def judge_line(j: dict) -> str:
+    """用户 12-21 (K4): the try output's 「判断：占可达峰值 中位 X%（最低 Y% <case>）；÷参考 中位 Z×（最慢 W× <case>）」, the
+    parts without data left out; "" without any."""
+    peak, ref = judge_texts(j)
+    parts = ([f"占可达峰值 {peak}"] if peak else []) + ([f"÷参考 {ref}"] if ref else [])
+    return "判断：" + "；".join(parts) if parts else ""
 
 
 def fills_ref(st: State, rec=None) -> bool:

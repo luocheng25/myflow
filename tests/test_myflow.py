@@ -517,6 +517,42 @@ class FlowTest(Base):
         self.assertRegex(out, r"对照参考（[^）]+，mf note --kind ref）：参考每 lane 16 B 读，我们 4 B")
         self.assertNotIn("ATT 看了一眼", out)  # the latest only
 
+    def test_try_judges_against_the_reachable_peak_and_the_reference(self):
+        """用户 12-21 (K4): mf try prints 「判断：占可达峰值 中位 X%（最低 Y% <case>）；÷参考 中位 Z×（最慢 W× <case>）」 (the
+        share of perf.peak_*; the frozen reference of the 对照 column over this time), leaving out the parts without data;
+        a case slower than the reference (÷参考 < 1, its latest value: a quick or --cases try keeps the others') puts
+        「比参考慢：<cases>；下一步对照参考，结论记 mf note --kind ref」 into mf's reminders until the lane notes what differs
+        (--kind ref); not for a probe lane; without reference numbers there is none."""
+        tdir = self.ready()
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.5")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "1.5")
+        m = re.search(r"\n  判断：÷参考 中位 (\d\.\d\d)×（最慢 (\d\.\d\d)× \w+）\n", out)
+        self.assertTrue(m, out)
+        self.assertAlmostEqual(float(m.group(1)), 1.8, delta=0.03)  # the toy's reference: 1.2 × base, 1.5× faster
+        self.assertLessEqual(float(m.group(2)), float(m.group(1)))
+        self.ok("set", "t1", "perf.peak_tbps=1", "perf.peak_tflops=10")  # display only: no re-freeze
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 0.8")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "0.8")
+        self.assertRegex(out, r"判断：占可达峰值 中位 1[56]%（最低 1\d% \w+）；÷参考 中位 0\.9\d×（最慢 0\.9\d× \w+）")  # 0.16 TB/s
+        self.assertRegex(out, r"\[L1\] 比参考慢：(large|medium|small)、(large|medium|small)、(large|medium|small)；"
+                              r"下一步对照参考，结论记 mf note --kind ref")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "same, one case", "--cases", "small")
+        self.assertRegex(out, r"\[L1\] 比参考慢：\w+、\w+、\w+；")  # the other cases keep their latest value
+        self.assertNotIn("比参考慢", self.ok("note", "t1", "--lane", "L1", "--kind", "ref", "参考每 lane 16 B 读，我们 4 B"))
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 0.81")
+        self.assertNotIn("比参考慢", self.ok("try", "t1", "--lane", "L1", "--idea", "0.81"))  # noted while still slower
+        self.ok("lane", "new", "t1", "P", "--direction", "cost of x", "--probe", "--from", "base")
+        self.edit(tdir, "P", r"^SPEED = .*", "SPEED = 0.8")
+        self.assertNotIn("[P] 比参考慢", self.ok("try", "t1", "--lane", "P", "--idea", "without x"))  # slower by design
+        self.ok("lane", "set", "t1", "P", "--status", "done", "--reason", "measured")
+        self.ok("set", "t1", "commands.bench=python3 bench.py | grep -v MF_REF")  # a bench without a reference
+        self.ok("freeze", "t1")
+        self.ok("lane", "new", "t1", "L2", "--direction", "no reference")
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 0.8")
+        out = self.ok("try", "t1", "--lane", "L2", "--idea", "0.8")
+        self.assertRegex(out, r"\n  判断：占可达峰值 中位 1[56]%（最低 1\d% \w+）\n")
+        self.assertNotIn("比参考慢", out)
+
     def test_reference_implementation_is_timed_only_at_the_freeze(self):
         """用户 12-21: mf sets MF_REFS=1 for the freeze's bench runs only; every other run (try, acceptance measurement,
         ab, prep) has it cleared like MF_CASES, so the bench times its reference implementation (MF_REF) once; the try

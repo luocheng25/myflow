@@ -1,8 +1,9 @@
 ---
 name: myflow-bench
 description: >-
-  编写或审查 myflow 冻结的正确性测试和 bench（MF_METRIC 输出、计时协议与接近部署的冷缓存口径、金标、防作弊检查、机器门禁）。
-  Use when setting up commands.correctness / commands.verify_extra / commands.bench (or golden output hashes) for a myflow task, when benchmark numbers look
+  编写或审查 myflow 冻结的正确性测试和 bench（MF_METRIC 输出、计时协议与接近部署的冷缓存口径、金标、防作弊检查、机器门禁），
+  以及只用 CPU 的禁忌检查（commands.forbid）与路径指纹（commands.fingerprint、MF_CASES）。
+  Use when setting up commands.correctness / commands.verify_extra / commands.bench / commands.forbid / commands.fingerprint (or golden output hashes) for a myflow task, when benchmark numbers look
   suspicious (too good, unstable, not reproduced by the acceptance measurement in mf ms prep), or when asked how to benchmark a GPU kernel
   reliably on AMD (HIP, FlyDSL, Triton, torch). Not for root-causing performance with profilers.
 ---
@@ -12,6 +13,8 @@ description: >-
 ## 输出约定
 - bench：每个 case 打印一行 `MF_METRIC case=<名字> value=<数字> [unit=us] [flops=<F>] [bytes=<B>]`；同一 case 多行取中位数。
   也可用 `parse.mode=regex`（命名组 case/value）或 `json`（`{run}/metrics.json`），见 `/opt/myflow/templates/task.example.json`。
+- bench 认环境变量 `MF_CASES`（用户 12-20）：逗号分隔的 case 名，只跑这些；没设就全跑。mf 据此只测路径指纹变了的 case（见下）。
+  已有 bench 用别的参数选 case 时在命令里转一下，例如 `python bench.py ${MF_CASES:+--cases $MF_CASES}`（命令经 bash 执行）。
 - 对照实现（同进程、同协议计时）：每个 case 打印 `MF_REF case=<名字> impl=<名字> value=<数字> [unit=us] [flops=] [bytes=]`，
   只进表格不进指标。mf 在**整次运行**里只认第一个出现的 impl 名（不是每个 case 各自的第一个）：其余 impl 的行全部丢弃，
   没有这个 impl 的 case 对照列显示“—”。所以要进表的对照，每个 case 都第一个打印、全程同名；多个对照时其余的只留在日志里。
@@ -37,10 +40,12 @@ description: >-
 - 打印全部 case，不在 bench 里挑结果（不丢长尾、不按频率筛样本）。
 
 ## 正确性：三类用例（测试原则见 skill myflow-kernel-opt 第 13 条）
-- `commands.correctness` = **基本功能测试**：简短、数量少，覆盖最常用的主路径（每个公开入口 / 分档 1 例）；
-  每次 `mf try` 都先跑，整套控制在 1–2 分钟内。
-- `commands.verify_extra` = **其他覆盖测试**：边界 shape（非对齐、最小、最大、交界两侧）、报错、graph 等前两类覆盖不了的；
-  prep 与收尾时在干净 worktree 跑。前两类能覆盖的不再加。
+- 已有的用例与 bench 直接复用（用户 12-20）：bench 不打印 MF_METRIC 时用 `parse.mode=regex` 读它的输出，用例可以不在一个文件里（SPEC 写明是哪几个文件）；
+  但金标必须有——缺就在用例里补写 `MF_GOLDEN_OUT` 行（见「金标」），冻结前做完（冻结后用例受保护）。没有现成的才按下面写成一个文件。
+- `commands.correctness` = **基本功能测试**：简短、数量少，覆盖最常用的主路径（每个公开入口 / 分档 1 例）和支持范围两端的 shape
+  （SPEC 第 5 节，如最小与最大上下文、TP 两端，用户 12-20）；每次 `mf try` 都先跑，整套控制在 1–2 分钟内。
+- `commands.verify_extra` = **其他覆盖测试**：边界 shape（非对齐、交界两侧）、报错、graph 等前两类覆盖不了的；
+  收线验收与收尾时在干净 worktree 跑。前两类能覆盖的不再加。
 - **用 shape 做覆盖**（用户 12-03，kernel-opt 第 13 条）：shape 能走到的路径只在参数表里加 shape，不写专门用例；整个测试文件超过约 1000 行一般就是过度设计。
 - 三类测试放同一个文件（注释分区）：基本功能标 `@pytest.mark.basic`，`correctness` 用 `-m basic`、`verify_extra` 用 `-m "not basic"`；
   bench 写成该文件的 `__main__` 脚本入口（`commands.bench` = `python <文件>`，函数名不以 `test` 开头，pytest 不收集），
@@ -61,6 +66,16 @@ description: >-
   误差按名逐项比，原来为 0 的变大只标注。当前金标 = 最近录下的一份（冻结时录，每次收尾更新，之后又重冻就以冻结的为准）；key 重复或格式不对，mf 直接报错。
 - 阈值、各卡逐位一致、同一输入两次调用逐位一致仍由用例自己断言，不满足就失败；多卡时每卡一行（key 带卡号），或断言各卡相同后只写一行。
 
+## 禁忌检查与路径指纹（只用 CPU，用户 12-20）
+- `commands.forbid` = 实现禁忌（SPEC 第 5 节）的机检：只用 CPU、几秒跑完，exit 0 = 过；不过时打印违反了哪条、在哪（kernel 名、指令）。
+  例：可能超过 2 GiB 的张量不用 32 位 buffer 寻址 → 编译产物（ISA）里指定 kernel 不得出现 `buffer_load` / `buffer_store`；compute bound kernel 不得出现 `v_pk_`。
+  每次 `mf try` 在基本用例之后、bench 之前跑（不过判 `forbidden`），收线验收也跑；非空时计入度量契约，改了要重冻。
+  脚本放受保护路径（`scope.protect`）或任务目录，lane 改不了；机检不了的禁忌（不改量化方案、不改接口）固定在用例里（量化参考、接口签名）。
+- `commands.fingerprint` = 路径指纹：每个 case 一行 `MF_FP case=<名> fp=<哈希>`，通常由静态核对的工具（ISA 重放、dryrun）顺带算出。
+  哈希要覆盖影响计时的一切：走哪些 kernel（序列）、各自的 ISA 哈希与 launch 参数；eager 计时还受主机侧代码影响，eager case 要把主机侧派发代码算进去，
+  算不进去就别给它打印 MF_FP（每次都计时）。冻结时录基线指纹；`mf try` 跳过与 lane 起点指纹相同的 case（沿用起点的数），验收测量跳过与上一里程碑相同的 case
+  （增量记 1.000、累计沿用），并抽 `verify.sentinels`（默认 2）个没变的 case 当哨兵照测，哨兵偏离就全部计时。
+
 ## 常见“假提速”与防法
 
 | 手法 | 防法 |
@@ -73,6 +88,8 @@ description: >-
 | 同一组权重背靠背重放（缓存热） | 计时口径接近部署：一图多层、各层一组冷权重（每次重放前 flush 只当冷启动上界） |
 | 本地未提交产物、旧 .pyc | 验收测量用干净 worktree；mf 运行前清 `__pycache__` |
 | 换卡 / 换时段比较 | 验收测量（`mf ms prep`）在同一张卡上交替测冻结基线、上一里程碑与候选 |
+| 违反实现禁忌换来的提速（例如撑不到支持范围的 32 位寻址） | `commands.forbid` 每次 `mf try` 机检，判 `forbidden`；支持范围两端的 shape 在基本用例里 |
+| 指纹漏算，跳过了其实变了的 case | 指纹覆盖 kernel 序列、ISA 与 launch 参数（eager 另含主机侧代码）；验收测量抽哨兵，偏离就全部计时 |
 | profiling 干扰他人计时 | `mf run --machine-exclusive` |
 
 ## 机器门禁

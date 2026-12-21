@@ -1,8 +1,8 @@
 ---
 name: mf-bench-fingerprint-ast-docstrings
 kind: pitfall
-summary: 测试文件兼作 bench 时，mf 对 bench 段及其传递用到的顶层定义、非纯定义的模块级语句做 AST 指纹：# 注释、排版与模块 docstring 不算，函数 docstring 与任何语句都算；复核或 --tests lane 改受保护用例时闭包里只动 # 注释
-applies: myflow（ms.bench_part / runtime_hash），用例与 bench 同一文件（性能区在最后）的任务；复核、带 --tests 的 lane（mf lane new --tests）或不带 lane 的维护里程碑改受保护用例时
+summary: 测试文件兼作 bench 时，mf 对 bench 段及其传递用到的顶层定义、非纯定义的模块级语句做 AST 指纹：# 注释、排版与模块 docstring 不算，函数 docstring 与任何语句都算；改受保护用例时闭包里只动 # 注释
+applies: myflow（ms.bench_part / runtime_hash），用例与 bench 同一文件（性能区在最后）的任务；复核、中间里程碑写提交卡片的实现者、带 --tests 的 lane（mf lane new --tests）或不带 lane 的维护里程碑改受保护用例时
 confidence: medium
 evidence: /opt/myflow/myflow/ms.py bench_part；task mega-tp-a8w4-glue：T/tmp/m1a_run/bench_fp.py（M1a/M1/M2/M2b/M3a 五次改受保护用例，含清理旧模块名与新增用例，指纹始终 069e97164131704e）
 source: mega-tp-a8w4-glue，2026-12-02

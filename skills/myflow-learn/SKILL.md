@@ -1,20 +1,21 @@
 ---
 name: myflow-learn
 description: >-
-  把完成的 myflow 任务中可复用的经验沉淀成短小的经验卡（`mf config` 所示 kb 目录下的 cards/），并保持生成的索引最新；
-  调研前查阅已有经验。Use at the end of a myflow task (report phase), when the user says 沉淀经验 / 总结教训 /
+  把完成的 myflow 任务中可复用的新发现沉淀成短小的经验卡（`mf config` 所示 kb 目录下的 cards/），并保持生成的索引最新；
+  调研前查阅已有经验。Use at the end of a myflow task (report phase) when it found something new, when the user says 沉淀经验 / 总结教训 /
   记录这个坑 / update the knowledge base, or before a survey to look up prior lessons for a kernel class.
 ---
 
 # 经验沉淀
 
-经验卡 = kb 目录下 cards/ 里的一张 markdown，本 skill 只管它；里程碑的 card.md 叫提交卡片（即提交信息，由复核写），两者不要混称“卡片”。
+经验卡 = kb 目录下 cards/ 里的一张 markdown，本 skill 只管它；里程碑的 card.md 叫提交卡片（即提交信息，由实现者或复核写），两者不要混称“卡片”。
 
 ## 写什么
 - 只写会改变下次决策的东西：有效技巧（technique）、坑（pitfall）、死路（dead-end）、测量规律（measurement）。
-- 每个任务新建 ≤3 张（更新旧卡不计）；没有值得写的就不写。
+- 有新发现才写（用户 12-20）：不是每个任务都要写，没有值得写的就不写；新建 ≤3 张（更新旧卡不计）。
 - 规则（skills、templates）里已有的不写卡：经验卡只是副本，规则一改就过时。
 - mf 或流程本身的坑，优先改 mf 或 skill；经验卡只记还没修的，修掉就删卡。
+- 用户在任务里一再提出的同类要求是偏好，不写经验卡：补进用户偏好档案 `/opt/myflow/skills/myflow-kernel-opt/user-profile.md`，附出处（任务名与日期）。
 
 ## 步骤
 1. 查重：`mf kb search <关键词…>`，并看 skills / templates 里是否已有。已有同主题的卡就**更新旧卡**（补证据、调整置信度），不要新建。

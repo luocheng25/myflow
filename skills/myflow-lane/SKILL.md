@@ -1,20 +1,28 @@
 ---
 name: myflow-lane
 description: >-
-  在独立 git worktree 中执行 myflow 优化任务的一条实现线：小步改代码、每次用 `mf try` 提交并测量、遵守守卫信号、
-  到顶或被拒绝时停下并汇报。Use when a prompt says "使用 skill myflow-lane", points to a myflow lane brief
+  在独立 git worktree 中执行 myflow 优化任务的一条实现线：先写方案卡，小步改代码、每次用 `mf try` 提交并测量（含禁忌检查）、遵守守卫信号，
+  做完自己发起收线验收（中间里程碑还按自检清单写提交卡片），到顶或被拒绝时停下并汇报。Use when a prompt says "使用 skill myflow-lane", points to a myflow lane brief
   (lanes/<lane>/brief.md), or asks to implement one optimization direction under myflow.
   Do not use to orchestrate the whole task (use myflow-kernel-opt).
 ---
 
 # myflow lane（实现线）
 
-先完整读 brief（路径在 prompt 里）：目标、方向、worktree、允许 / 禁止改的文件、可用命令和工具。
+先完整读 brief（路径在 prompt 里）：目标、方向、worktree、允许 / 禁止改的文件、可用命令和工具；再读用户偏好档案 `/opt/myflow/skills/myflow-kernel-opt/user-profile.md`。
+
+## 开工：方案卡（用户 12-20）
+动手改代码前写方案卡（≤15 个非空行，放任务目录 `notes/<lane>-approach.md`）：数据流、访存方式与寻址宽度、tile 与同步、触及哪些实现禁忌（SPEC 第 5 节）、预期收益与依据，
+然后 `mf lane approach <task> <lane> --file <方案卡.md>`；没有方案卡不能 `mf try`（集成、探测 lane 除外）。方案大改（例如改成新 kernel）时重写一份再提交。
+新 kernel（新写一个 kernel，或给派发加一条新的 kernel 路径）加 `--new-kernel`：mf 挂起 gate【approach:<lane>】，由编排者问用户；批准前本线的 `mf try` 被拒，
+期间只做剖析这类可逆的准备，`mf status <task> --lane <lane>` 看批准了没有；要结束本轮时把「需要用户确认」那段放在结果最前面。其余方案卡交了就开工。
 
 ## 循环
 1. 定一个小而可证伪的改动，用一句话写成 `--idea`（改了什么、为什么应该更快）。
 2. 只在你的 worktree 里改 `scope.allow` 内的文件。
-3. `mf try <task> --lane <lane> --idea "…"`：自动快照提交 → 基本功能测试（`commands.correctness`；`tests.golden=true` 时同时比金标，不过就不跑 bench）→ 冻结的 bench → 记录。
+3. `mf try <task> --lane <lane> --idea "…"`：自动快照提交 → 基本功能测试（`commands.correctness`；`tests.golden=true` 时同时比金标，不过就不跑 bench）→
+   禁忌检查（`commands.forbid`，只用 CPU；不过判 `forbidden`：违反实现禁忌，再快也不能用）→ 冻结的 bench → 记录。设了路径指纹（`commands.fingerprint`）时，
+   指纹与本线起点相同的 case 不跑、沿用起点的数；你的改动会影响的 case（例如改了主机侧派发代码）却显示沿用，说明指纹漏算了：告诉编排者，不拿沿用的数当证据。
    只想先验证正确性用 `--no-bench`；定义了快速 bench 时可用 `--quick`。金标判定（用户 12-18，规则见 kernel-opt 第 17 条）：逐位相同、或误差没涨超 `tests.golden_growth` 倍的「数值有变化」都算通过；
    误差涨得更多判失败——先查清，确属合理（例如改了求和次序）才带 `--golden-why "<原因>"` 重交。不再单独跑逐位核对。
 4. 读输出：状态、自测加速比、逐 case、「对照 / 吞吐」行（÷ 对照、TB/s、TFLOPS），预算，以及末尾「mf 提醒」；
@@ -23,10 +31,11 @@ description: >-
 6. 超过 20 分钟没有 mf 调用（读代码、长时间编译）时：`mf note <task> --lane <lane> "在做什么"`。
 
 ## 必须遵守
-- 不自己计时，不引用 mf 以外的数字。`mf try` 的数是“自测、未配对”；验收值由编排者用 `mf ms prep` 的验收测量给出。
+- 不自己计时，不引用 mf 以外的数字。`mf try` 的数是“自测、未配对”；验收值来自收线验收（`mf ms prep`）的验收测量。
 - 不改测试、bench、参考实现、容差（oracle）：改了会被判 `oracle_modified` 并显示给用户。例外：brief 里有「用例期望（本线带 --tests 建立）」时，只改你的改动有意改变的期望（例如字面路径表），不放宽容差、不删覆盖、不碰 bench，并在实现报告里逐条列出。
-- lane 默认从最近的里程碑开始（有里程碑正在收尾时从它的候选开始；之后又在更新的提交上冻结时从冻结提交开始）；入口文档、kernels.md 与用例由复核负责，lane 不改（用例期望的例外见上一条）。
-- 改动波及别的 kernel 的 ISA（共享头文件、编译参数）：bench 例覆盖到它就以 bench 为准；覆盖不到的用 `mf run` 做同窗 A/B，证据写进实现报告（prep 的静态核对会列出 ISA 变了的 kernel）。
+- lane 默认从最近的里程碑开始（有里程碑正在收尾时从它的候选开始；之后又在更新的提交上冻结时从冻结提交开始）；入口文档与 kernels.md 只由最后一个里程碑的复核写，lane 不改；受保护用例只在写提交卡片时补（见「结束」；用例期望的例外见上一条）。
+- 改动波及别的 kernel 的 ISA（共享头文件、编译参数）：bench 例覆盖到它就以 bench 为准；覆盖不到的用 `mf run` 做同窗 A/B，证据写进实现报告（收线验收的静态核对会列出 ISA 变了的 kernel）。
+- 实现禁忌（SPEC 第 5 节）：判了 `forbidden` 就换写法，不找绕过检查的办法；机检不了的（如不改接口、不改量化方案）同样遵守，碰到时先停下告诉编排者。
 - 性能不能来自本地未提交的东西（缓存、生成物、git 忽略的文件）：验收测量在干净 worktree 里跑，会被识破。
 - 📨 用户留言：照做，然后 `mf note <task> --lane <lane> --ack <n> "怎么处理的"`。REFUSED（exit 3）：停止并汇报。
 - 你不直接和用户对话：brief / note 一律带 `--lane`（不带 `--lane` 的 `mf brief` 是编排者向用户的汇报）；
@@ -35,7 +44,7 @@ description: >-
 - 连续失败达到上限：`git -C <wt> reset --hard <最佳尝试的 commit>` 后换思路；同一类改法（算法 / 访存 / 计算 / launch）连续 3 次无效就换类别。
 - 不重试已被否定的想法：先看 `mf status <task>` 里已放弃的 lane 和死路记录。
 - 写 / 改 kernel 按 `/opt/myflow/templates/KERNEL_SOURCE.md`（用户 12-04）：源码只留接口契约与关键不变量；改了流水线，同一次提交更新受影响的不变量注释。
-  设计叙述（流水线、理由、实测）写进实现报告，最后一个里程碑的复核据此写 kernels.md（用户 12-18：设计文档只在最后写一次）。
+  设计叙述（流水线、理由、实测）写进实现报告，最后一个里程碑的复核在带 `--docs` 时据此写 kernels.md（用户 12-20：设计文档按需、只在最后写一次）。
 - 改写 compute bound kernel（大 M 的 Gate/Up / Down 等）时逐条对照下面「compute bound kernel」一节的 11 条，实现报告里逐条写明“已做 / 试过无效 / 不适用”及证据（遮盖效果以 ATT 为准）。
 - 发现规律或坑：`mf note <task> --lane <lane> --kind finding|deadend "…（证据 A7）" [--file 笔记]`；本线历史：`mf status <task> --lane <lane>`。
 - 同一操作做第二次时，写成脚本放进 `<task_dir>/tools/`，第一行 docstring 写“用途 + 用法”。
@@ -60,10 +69,14 @@ description: >-
 第 5 条里编译器会自动生成 v_pk_mul_f32，要加 target feature `-packed-fp32-ops` 才能真正避开。
 
 ## 结束（达标 / 方向到顶 / 被拒绝）
-0. 有效的线收线前对最佳提交跑一次 `mf try <task> --lane <lane> --extra --no-bench --idea "收线：其他覆盖用例"`（其他覆盖用例 + 金标；代码与最佳尝试相同，bench 不重测），不过就修。
-1. `mf lane set <task> <lane> --status done|abandoned|blocked --reason "结论 + 证据"`
-2. 写实现报告 `<task_dir>/notes/<lane>-report.md`（≤20 行）：做了什么 / 为什么 / 与 brief 的差异 / 新逻辑需要哪些用例覆盖 / 数值有变化的用例与原因 / 已知问题；
+1. 收线验收（用户 12-20）：有效的线（要合入的）做完就自己发起 `mf ms prep <task> <M> --lane <lane>`（M 是计划卡上本线所属的里程碑；编排者说多条线先集成时不发起，交给它）。
+   mf 在干净 worktree 里跑功能用例 + 金标、禁忌检查 + 静态核对和验收测量；没过就当场修（改 → `mf try` → 再 prep），修不好再停下汇报。收线不再要求 `mf try --extra`。
+2. `mf lane set <task> <lane> --status done|abandoned|blocked --reason "结论 + 证据"`
+3. 写实现报告 `<task_dir>/notes/<lane>-report.md`（≤20 行）：做了什么 / 为什么 / 与 brief 的差异 / 新逻辑需要哪些用例覆盖 / 数值有变化的用例与原因 / 已知问题；
    改了流水线或任务划分时另附设计要点（≤20 行，供最终文档）。
    “需要哪些用例覆盖”优先写成“在哪个已有用例里加哪个 shape 就能走到”（用户 12-03：用 shape 做覆盖，不为单个分支写专门用例）。
-   复核据此写提交卡片（最后一个里程碑还写入口文档与 kernels.md）。
-3. 最后回复（中文）≤10 行：最佳尝试编号与自测加速、关键改动、停下的原因、未解决的问题。
+4. 提交卡片：最后一个里程碑（计划卡带 `--final`）由独立复核写，你不写；中间里程碑由你按自检清单写（用户 12-20）：
+   把 `<task_dir>/milestones/<M>/card.md` 的 «…» 换成实际内容，逐条回答：每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因；
+   按实现报告的「需要哪些用例覆盖」在 prep 打印的集成 worktree 里给受保护用例补 shape（不碰 bench），只跑改过的用例文件；然后
+   `mf ms review <task> <M> --session <本会话> --card <card.md> -m "<一句话>"`（改动或删除了已有用例时加 `--tests-why`），记录后不再改那个 worktree。编排者过目后推送。
+5. 最后回复（中文）≤10 行：最佳尝试编号与自测加速、收线验收结果、关键改动、停下的原因、未解决的问题。

@@ -17,7 +17,7 @@
 ln -s /opt/myflow/bin/mf /usr/local/bin/mf   # 可选：放进 PATH（否则用 /opt/myflow/bin/mf）
 mf install-skills --user                      # 5 个 skill 链接到 ~/.copilot/skills、~/.claude/skills（或 --project <repo>）
 mf config tasks_dir=/data/myflow/tasks        # 可选：任务数据放到别处（mf config 查看当前值与来源）
-examples/toy/demo.sh                          # 可选：约 16 秒的 CPU 演示，然后 MYFLOW_HOME=~/.myflow-demo/home mf status demo
+examples/toy/demo.sh                          # 可选：约 18 秒的 CPU 演示，然后 MYFLOW_HOME=~/.myflow-demo/home mf status demo
 ```
 
 ## 如何使用（以一个新算子任务为例）
@@ -108,7 +108,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `serve` | 网页看板：渲染 Markdown、批准问题、留言 |
 | | `steer <任务> "…" [--stop]` | 给 agent 留言；`--stop` 结束工作 |
 | | `revive start\|stop\|status\|check <任务>` | 编排会话意外停止时，由 GitHub Copilot CLI 自动接手（见下） |
-| | `digest <任务> [--since-h H]` | ≤5 行简报：数字的变化、新方案卡、违反禁忌、回退；`--since-h` 指定回看几小时 |
+| | `digest <任务> [--since-h H]` | ≤5 行简报：数字的变化、新方案卡、违反禁忌、回退；默认从上次汇报（不带 `--lane` 的 brief 或 `mf watch` 推送的简报）算起，`--since-h` 改为只看最近 H 小时 |
 | | `watch [--interval-s 60] [--repeat-h 2] [--digest-h 2] [--once]` · `notify "…"` | 把需要人处理的告警推到 webhook（飞书、企业微信、Slack、ntfy……），`--digest-h` 每 H 小时推一次简报；`notify` 试发一条（见下） |
 | 编排者 | `new` · `set key=value [--why]` | 建任务；改 task.json（目标、预算、范围、推送目标……，改动显示在看板） |
 | | `brief ["…"] [--digest] [--ask] [--gate KEY]` | 向你汇报；`--digest` 用 `mf digest` 作正文（引号里的是补充）；`--ask` 提问；`--gate`：已把 mf 挂起的问题转达给你 |
@@ -170,14 +170,14 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "scope":    {"allow": ["<可改的 glob>"], "protect": ["<测试文件>"], "ignore": []}
 "env":      {"FLYDSL_RUNTIME_CACHE_DIR": "{lane_dir}/cache/flydsl", "TMPDIR": "{lane_dir}/tmp", "PYTHONPATH": "{wt}"}
 "gpu":      {"pool": "auto", "count": 1, "gate": "strict", "max_use": 5, "max_vram": 20, "wait_s": 3600}   // count>1：多卡作业一次租 count 张（全有或全无、一律独占），env 为升序列表如 0,1,2,3
-"budget":   {"max_attempts": 40, "max_hours": 24, "max_no_improve": 10, "max_fail_streak": 4, "heartbeat_min": 30, "report_min": 120, "spin_min": 120, "timeout_s": 1800}
+"budget":   {"max_attempts": 40, "max_hours": 24, "max_no_improve": 10, "max_fail_streak": 4, "heartbeat_min": 30, "report_min": 120, "spin_min": 120, "timeout_s": 1800, "forbid_timeout_s": 300}
 "verify":   {"pairs": 4, "pairs_maint": 2, "sentinels": 2, "decide_lo": 0.01, "decide_hi": 0.04, "max_case_regress": 0.02, "max_noise": 0.03, "max_regime": 0.02}
              // 先 2 轮，增量 |Δ| 在 decide_lo 与 decide_hi 之间（或整体离门槛不到 decide_lo）的才补到 pairs 轮；维护型 pairs_maint 轮不补
 "gates":    {"spec": "ask", "plan": "ask"}   "survey": {"repos": []}   // plan：只在偏离已推送的承诺时问，第一次计划只通知
 "git":      {"url": "https://github.com/<you>/<repo>.git", "branch": "<you>/<task>", "push": "first-ask", "lang": "en"}   // 仓库是 pyhip 时 mf new 自动设为 zh
 "doc":      {"entry": "<算子目录>/README.md", "paths": ["<算子目录>/**/*.md"], "lang": "zh", "max_lines": 150, "max_line_chars": 120, "teachback": false}
 "tests":    {"paths": ["<测试文件>"], "golden": true, "golden_growth": 2.0}   // golden：mf new 设为 true，用例写金标行（见 skill myflow-bench）
-"milestone": {"max_lines": 800, "max_count": 3}   "lanes": {"max_active": 2}   "freeze": {"repeats": 1, "idle_machine": true}   // lanes.approach=off：lane 不用交方案卡
+"milestone": {"max_lines": 800, "max_count": 3}   "lanes": {"max_active": 2, "approach": "on"}   "freeze": {"repeats": 1, "idle_machine": true}   // lanes.approach="off"：lane 不用交方案卡
 "perf":     {"peak_tbps": null, "peak_tflops": null}   // 器件峰值：性能表显示占峰值
 ```
 完整示例（aiter + FlyDSL）：`templates/task.example.json`。命令中的模板变量：`{wt} {lane} {task} {lane_dir} {run} {gpu} {seed} {task_dir} {repo} {base}`。

@@ -429,7 +429,7 @@ def direction(st, now=None) -> list:
     best = max(((m.get("prep") or {}).get("cum") or {}).get("speedup") or 0 for m in closed) if closed else 0
     if len(perf) >= 2 and all(marginal(m) for m in perf[-2:]) and best < st.target:
         sig("plateau", "收益曲线", "ask", f"最近两个性能里程碑（{perf[-2]['id']}、{perf[-1]['id']}）收益都很小或被放弃，"
-                                       f"累计 {best:.3f}× 未达目标 {st.target:g}×：到顶了吗？说到顶先给证据（离可达峰值还差多少、"
+                                       f"累计 {best:.3f}× 未达目标 {st.target:g}×：到顶了吗？说到顶先给证据（ATT 能否解释离可达峰值的差距、"
                                        "memory-bound.md / compute-bound.md 还有哪些没试）；换方向、调目标还是停？")
     else:
         sig("plateau", "收益曲线", "ok")

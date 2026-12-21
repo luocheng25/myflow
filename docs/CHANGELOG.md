@@ -11,7 +11,7 @@
 | 11-20 | 两种基线：增量（对上一里程碑）用于验收，累计（对冻结基线）防作弊；先成树后验收（运行时树哈希） | 只对冻结基线测 | DESIGN 3.2、3.3 |
 | 11-20 | 第一次推送问你并固定 URL + 分支，之后自动；只快进、原子推送 | — | 推送目标 11-22 改为随需求批准；DESIGN 3.6 |
 | 11-21 | 在 pyhip 开发 / 推送到 pyhip 时，文档、提交信息、PR 描述一律中文 | — | `core.LANG_RULES`；kernel-opt 第 9 条 |
-| 11-21 | 收尾只派 1 个复核，只做一次、直接改、不打回（试点 M0 重做时三角色收尾花了 3.5 小时、冷读 3 轮） | 三个收尾角色：测试负责人 → 文档作者 → 冷读验证者 | skill `myflow-review` |
+| 11-21 | 收尾只派 1 个复核，只做一次、直接改、不打回（试点 M0 重做时三角色收尾花了 3.5 小时、冷读 3 轮） | 三个收尾角色：测试负责人 → 文档作者 → 冷读验证者 | skill `myflow-review`；12-20 起只用于最后一个里程碑 |
 | 11-21 | 冷读以 5 道核心题判定、最多 2 轮；测试只审本里程碑的改动 | 冷读 10 题全对、逐行对得上代码 | 11-22 随三角色一起删除 |
 | 11-21 | 只在方向 / 计划要变、有 case 变慢 >3%、推送目标时问你 | — | 现行清单：kernel-opt 第 11 条 |
 | 11-21 | 授权按默认值决定（`mf delegate`），代决的事单列给你过目 | — | 11-22 改为 `mf decide --delegate`；kernel-opt 第 12 条 |
@@ -22,7 +22,7 @@
 | 11-22 | 改动 / 删除已有用例不用你批准，复核记录时 `--tests-why` 说明并写进提交信息；违反测试原则才问 | 改受保护用例都挂 `oracle@` gate 等你批准 | `ms._oracle_change`；kernel-opt 第 13 条 |
 | 11-22 | 提交信息转成纯文本并链接渲染版入口文档；`mf serve` 渲染 Markdown；数据位置可配置（`mf config`） | — | `render.md_text` / `md_html`；`mf config` |
 | 11-22 | 裁剪 A–G：流水线；功能用例按哈希只跑一次、三方交替测量、集成 lane 不 `mf try`；删三角色与冷读（含 `templates/quiz.md`、`--accept-gaps`）；计划只在偏离承诺时问；阶段随动作推进 | 三角色收尾、冷读、`mf phase` | DESIGN 3.2、3.5 |
-| 11-22 | 命令精简为 19 个（对照见文末）；之后加了 revive、teachback、doc、watch、notify，共 24 个 | 旧命令 | `cli.build_parser` |
+| 11-22 | 命令精简为 19 个（对照见文末）；之后加了 revive、teachback、doc、watch、notify、digest，共 25 个 | 旧命令 | `cli.build_parser` |
 | 11-22 | 测试分三类：基本功能 / 性能 / 其他覆盖，覆盖表按三类写 | 功能 / 性能两类用例、覆盖项清单 | kernel-opt 第 13 条 |
 | 11-22 | 入口文档 = 给 tech lead 的设计文档：10 分钟读完、固定 7 节、正文 ≤150 行，只写当前设计 | 每个里程碑一节、≤250 行 | 12-04 改为“总入口” |
 | 11-22 | 核心 kernel 的任务划分与流水线写在入口文档同目录的 kernels.md | history.md 一类的历史文档 | `templates/KERNELS.md` |
@@ -30,7 +30,7 @@
 | 11-22 | 性能数据带 TB/s 与 TFLOPS（含对照）：bench 行的 `flops=` / `bytes=`、`MF_REF` | 只有耗时 | skill `myflow-bench` |
 | 11-22 | 隔离重做：`mf config home=… --fresh`，经验库目录可配置 | — | `mf config`；`kb` |
 | 11-23 | 性能数据是最重要的交付物：主规模维度按 2 的幂细扫，`mf freeze` 检查 | 只取分档代表点 | kernel-opt 第 13 条；`perf.sweep` |
-| 11-23 | 三类测试放一个文件（`basic` marker），bench 是它的 `__main__`；mf 按 AST 把末尾的性能区域算 bench | 分开的测试文件 | kernel-opt 第 13 条；`ms.bench_part` |
+| 11-23 | 三类测试放一个文件（`basic` marker），bench 是它的 `__main__`；mf 按 AST 把末尾的性能区域算 bench | 分开的测试文件 | kernel-opt 第 13 条；`ms.bench_part`；12-20 起已有的用例与 bench 可复用 |
 | 11-23 | 改 bench：在上一里程碑之上提交、`freeze --base`，用无 lane 的维护里程碑推送 | — | 12-18 不再单独发布 |
 | 11-23 | 新增源码写法模板 KERNEL_SOURCE.md；kernels.md 每节改为分阶段写法 | 每节先给 Triton 风格函数 | 12-04 改写 |
 | 11-24 | 在 aiter 开发时，mf 生成的提交信息（提交卡片）也用中文（手动 `git.lang=zh`） | — | kernel-opt 第 9 条 |
@@ -64,13 +64,13 @@
 | 12-09 | 维护 / 分析型里程碑只改了文档或用例时 prep 不测性能；空闲门禁给 mf 自己的作业留 30 s 收尾 | — | `ms.cmd_prep`；`runner.gate_snapshot` |
 | 12-09 | 任务 done 之后再计划里程碑就重开任务 | — | `ms.cmd_plan` |
 | 12-10 | WG tile = 一个 WG 从开始到结束算的全部输出，WG 内循环的写「总量（每次的块 × 次数）」 | 一次处理的块 | `templates/KERNELS.md` |
-| 12-18 | 每任务至多 3 个里程碑（M0 也算，超出要用户原话），最后一个 `--final`；同时至多 2 条活跃 lane | 不限 | `milestone.max_count`、`lanes.max_active` |
-| 12-18 | 入口文档与 kernels.md 只在最后一个里程碑写一次；听讲只测一次，没过补写一轮、不重测 | 每个里程碑更新入口文档、听讲多轮 | `ms.py` 的复核 prompt；`teachback.signal` |
+| 12-18 | 每任务至多 3 个里程碑（M0 也算，超出要用户原话），最后一个 `--final`；同时至多 2 条活跃 lane | 不限 | `milestone.max_count`、`lanes.max_active`；12-20 改为按需（小任务 1 个） |
+| 12-18 | 入口文档与 kernels.md 只在最后一个里程碑写一次；听讲只测一次，没过补写一轮、不重测 | 每个里程碑更新入口文档、听讲多轮 | `ms.py` 的复核 prompt；`teachback.signal`；12-20 改为按需（`--docs`）、听讲可选 |
 | 12-18 | 金标（`tests.golden`）与默认判定：数值有变化而误差没涨超上限、ISA 变了而不慢都自动通过，列进报告 | 单独的逐位核对 | `myflow/golden.py`；kernel-opt 第 17 条 |
 | 12-18 | bench 在需求阶段一次定全，计时口径接近部署（冷缓存） | 同一组权重背靠背重放 | skill `myflow-bench` |
 | 12-18 | 冻结前等整机空闲（`freeze.idle_machine`） | 只看租到的卡 | `mf freeze` |
 | 12-18 | 重新冻结后新 lane 从冻结提交出发，prep 拿它当上一里程碑那一臂 | 11-23 的无 lane 维护里程碑 | `mf lane new`；`ms.cmd_prep` |
-| 12-18 | 静态核对 `commands.static_check`（不占卡、不在契约内）；`mf try --extra`；维护型 prep 2 轮（`verify.pairs_maint`） | — | `ms._static_check`；`mf try` |
+| 12-18 | 静态核对 `commands.static_check`（不占卡、不在契约内）；`mf try --extra`；维护型 prep 2 轮（`verify.pairs_maint`） | — | `ms._static_check`；`mf try`；12-20 起收线不再要求 `--extra` |
 | 12-18 | 清理：删除 DESIGN-v2-milestones.md，`docs/DESIGN.md` 成为唯一的现行设计，决定记录移到本文件 | DESIGN-v2 的分期计划、§9.1、§10 | `docs/` |
 | 12-18 | 清理：`mf ms role` 别名与隐藏参数删除 | 11-22 的“`ms role` 旧写法仍可用” | `cli.py` |
 | 12-18 | 清理：术语统一——验收测量（prep 的同卡交替测量，记录 `V<n>`）、复核（只指复核子 agent）、入口文档 / kernel 设计说明 / 设计文档、提交卡片 / 经验卡 | “复核”“设计文档”一词两义 | README、skill、模板、mf 输出 |
@@ -80,6 +80,22 @@
 | 12-18 | 清理：删掉只服务 11-22 前记录的展示代码（假设台账、三角色 / 冷读列、qa.md、oracle@ gate 清理、听讲多轮比较）；影响数字与审计的旧记录兼容保留，加旧日志回放用例 | — | `core` / `render` / `ms`；`tests` |
 | 12-18 | 清理：展示改正——三方交替不再写成“同卡 ABBA”、阶段条不再恒显示跳过的验收测量一步、0.5% 的门槛不再显示成 0%、集成 lane 的验收测量不再显示成 ANone | — | `render` / `ms` / `cli` / `guard` |
 | 12-18 | 清理：经验卡按现行流程复查（删 4、并 1、改 16，余 47 张，evidence ≤3 条）；skill `myflow-learn` 补“mf / 流程变了要复查流程类卡、规则里已有的不写卡”等规则 | — | `knowledge/`；skill `myflow-learn` |
+| 12-20 | 流程定稿为 11 步：需求 → 冻结 → 计划 → 方案卡 → lane 循环 → 简报 → 收线验收 → 复核 → 推送 → 听讲（可选）→ 报告（依据：chat 与 myflow 对比分析（12-20）的定稿） | 12-18 的 8 个阶段 | skill `myflow-kernel-opt`「流程」；README |
+| 12-20 | 需求表单加「实现禁忌」与「支持范围」一栏，agent 按模型配置与部署脚本预填，可以空着；支持范围两端的 shape 进基本用例 | SPEC 第 5 节只有「约束」 | `templates/SPEC.md` 第 5 节；kernel-opt 第 13 条 |
+| 12-20 | 禁忌检查 `commands.forbid`：只用 CPU，每次 `mf try` 在基本用例之后、bench 之前跑，不过判 `forbidden`，prep 也跑；非空时计入度量契约 | — | skill `myflow-bench`；DESIGN 第 8 节 |
+| 12-20 | 用户偏好档案：从 chat 里反复出现的纠偏提炼 10 条，所有子 agent 开工前读；PR 描述与评审回复只在专门的 PR 任务里适用 | — | `skills/myflow-kernel-opt/user-profile.md` |
+| 12-20 | 冻结：bench 写好就冻结、与确认需求并行（需求有改再重冻），bench 只跑 1 遍、噪声取第一次验收测量；已有的用例与 bench 复用，没有就写，金标必须有、缺就在冻结前补；`mf new` 默认 `tests.golden=true` | bench 跑 3 遍；金标由编排者在需求阶段打开 | `freeze.repeats`；kernel-opt 第 13 条 |
+| 12-20 | 第一次计划只通知、不等批准，偏离已推送承诺的计划仍问；里程碑按需：小任务 1 个，最多 3 个 | 第一次计划等用户批准 | `mf ms plan`；kernel-opt 第 11 条 |
+| 12-20 | 方案卡：lane 动手前 ≤15 行（`mf lane approach`）；新 kernel 带 `--new-kernel` 挂 gate `approach:<lane>` 等用户点头，批准前 `mf try` 被拒；没有方案卡不能 `mf try`（集成、探测 lane 与 `lanes.approach=off` 例外） | 方向只在计划门把关 | `mf lane approach`；skill `myflow-lane`；DESIGN 2.4 |
+| 12-20 | 简报：`mf digest` ≤5 行，汇报用 `mf brief --digest`，每 2 小时（`budget.report_min` 120）及关键事件一次；`mf watch --digest-h` 推到 webhook | 用户问「状态」；`report_min` 60 | `mf digest`；kernel-opt 第 7 条；DESIGN 2.4 |
+| 12-20 | 路径指纹 `commands.fingerprint`（`MF_FP` 行，bench 认 `MF_CASES`）：`mf try` 不跑与 lane 起点指纹相同的 case；验收测量只测与上一里程碑不同的 case，另抽 `verify.sentinels`（2）个哨兵，偏离就全部计时 | 每次全部 case | DESIGN 3.2；skill `myflow-bench` |
+| 12-20 | 验收测量先粗后细：先 2 轮（APB、BPA），只给看不清的 case（增量变化在 `verify.decide_lo` 1% 与 `decide_hi` 4% 之间，或整体离门槛不到 decide_lo）补到 `verify.pairs`；维护型不补，显式 `--pairs N` 照旧 | 全部 case 测满 4 轮 | DESIGN 3.2 |
+| 12-20 | 收线验收 = `mf ms prep`：有效 lane 做完由它自己发起，没过当场修；收线不再要求 `mf try --extra` | lane 收线跑 `--extra`，编排者另做 prep | skill `myflow-lane`「结束」；DESIGN 3.4 |
+| 12-20 | 中间里程碑不派复核：实现者按自检清单（每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因）写提交卡片，`mf ms review --session <本会话>`，编排者过目；独立复核只留给最后一个里程碑 | 每个里程碑一个独立复核 | skill `myflow-lane`、`myflow-review`；DESIGN 3.4 |
+| 12-20 | 文档按需：只有新 kernel、流水线或派发结构变化时，最后一个里程碑带 `--docs`，复核才写入口文档与 kernels.md；听讲可选（`doc.teachback`，默认 false） | 最后一个里程碑必写设计文档、必做听讲 | `mf ms plan --docs`；`templates/TEACHBACK.md` |
+| 12-20 | 报告由 mf 生成，摘要 ≤3 行；经验卡有新发现才写 | 报告阶段照例沉淀经验卡 | skill `myflow-learn` |
+| 12-20 | agent 做法：问用户时每个问题带默认值、先做可逆的部分；回答先一句结论、再 file:line、需要时表或图，不用没定义过的代号 | — | kernel-opt 第 11 条 |
+| 12-20 | 不做：mf 机械事实卡（内容太多，看不过来）、PR 描述草稿（只在专门的 PR 任务里写）；结对模式可选 | — | DESIGN「未做」 |
 
 ## 旧命令对照（11-22 命令精简）
 

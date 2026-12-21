@@ -56,7 +56,7 @@ description: >-
 1. 几行原理：本卡怎么算、跨卡 / 跨 kernel 怎么归约、按什么分档；
 2. 分档表每档一行（M 区间按形状给，取自分档规则）；层级决策 3–5 条，kernel 级决策写在 kernels.md 的改动索引；
 3. 路径表（`# | 形状与模式 | M 区间 | kernel 序列 | 备注`，名字与 `last_path` 一致）放在折叠块里，供查“某个 M 走哪条路径”；kernel 序列与各 kernel 的 µs 可直接引用 mf 生成的
-   「路径→kernel 表」（bench 打印 `MF_KERNEL` 时在卡片与报告里，用户 12-21）；术语、流程图、kernel 一句话表与变体的理由都在 kernels.md。
+   「路径→kernel 表」（bench 打印 `MF_KERNEL` 时才有，用户 12-21：`mf report` 里的每个 case 取最近一次计时的数，卡片里只有本次计时的 case）；术语、流程图、kernel 一句话表与变体的理由都在 kernels.md。
 
 **kernel 设计说明**（同目录 `kernels.md`，用户 11-22 / 12-04）：讲每个 kernel 怎么做、为什么，读完的人能据此实现到相近性能。一个算子只有这两份设计文档（入口文档与 kernels.md）：
 子目录（如本卡 op 的 `a8w4/`）不另设 README / kernels.md，内容并入这两份，不留存根。写法以模板 `/opt/myflow/templates/KERNELS.md` 为准（分两层、任务划分表、流程图、

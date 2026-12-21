@@ -38,7 +38,8 @@ examples/toy/demo.sh                          # 可选：约 18 秒的 CPU 演�
 
 其余只在例外时问你：触及访存、layout、通信方式或对外接口的方案卡（见下）、偏离已推送承诺或换方向的计划、单例慢过约定上限且调不回来、输出语义变了、用例改动违反测试原则、超预算、覆盖远端。
 每个问题都带默认答案：agent 问完先按默认做可逆的部分；30 分钟（`ask.default_min`）没答复，mf 按默认记下决定并推送给你，之后只继续可撤回的工作。
-推送、冻结后再冻结、删分支、结束任务、改目标或度量契约、放宽验收照样等你确认，推送目标也只认你亲自批准的需求；你之后的答复就是确认，与默认不同时 agent 撤回按默认做的部分。
+在你确认之前，mf 拒绝不可撤回的操作：推送（`ms close` 照常收尾，只扣下推送）、冻结后再冻结、撤回里程碑、结束任务、改目标或度量契约、放宽验收与容差（你自己 `mf set --by user` 不受限）；
+mf 自己挂的门（方案卡等点头、推送确认）不会超时生效，推送目标也只认你亲自批准的需求。你之后的答复就是确认，与默认不同时 agent 撤回按默认做的部分。
 
 **3. 里程碑按需：小任务 1 个，至多 3 个（超出要你同意）。** 例如一个新算子：
 - **M0 功能版**：实现者在 bootstrap worktree 做出功能正确的版本，带用例和 bench，须过支持范围两端的用例。收尾后 `mf freeze` 等整机空闲（含别的容器的作业），
@@ -92,7 +93,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | 情况 | 你说 / 做 | mf 里的记录 |
 |---|---|---|
 | agent 问你问题（每问带默认答案） | 回答；30 分钟不回就按默认生效、只做可撤回的部分，之后再答即确认或改 | `mf decide <任务> --gate <key> "<决定>" --quote "<你的原话>"` |
-| 触及访存、layout、通信或对外接口的方案卡（≤15 行） | 点头，或说改哪里 | `mf decide <任务> --gate approach:<lane> "<决定>" --quote "<你的原话>"`；批准前这条 lane 不能 `mf try` |
+| 触及访存、layout、通信或对外接口的方案卡（≤15 行） | 点头，或说改哪里 | `mf decide <任务> --gate approach:<lane> "<决定>" --quote "<你的原话>"`；批准前这条 lane 不能 `mf try`、`mf ab` |
 | 想知道现在怎样 | 问「状态」 | agent 直接用最新的简报（`mf digest`）作答，不打断正在干活的子 agent |
 | 补充要求或纠正方向 | 直接告诉 agent，或 `mf steer <任务> "…"` | agent 处理后回执 `mf note <任务> --ack N "…"` |
 | 已推送的里程碑做错了（试点：“M0 移植方式错误，按 … 重做”） | 告诉 agent | `mf ms revoke` 撤回最近一个里程碑，同一编号重做；覆盖远端前问你 |
@@ -115,9 +116,9 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `digest <任务> [--since-h H]` | ≤5 行简报：数字的变化、新方案卡、违反禁忌、回退，以及超时按默认生效、待你确认的决定；默认从上次汇报（不带 `--lane` 的 brief 或 `mf watch` 推送的简报）算起，`--since-h` 改为只看最近 H 小时 |
 | | `watch [--interval-s 60] [--repeat-h 2] [--digest-h 2] [--once]` · `notify "…"` | 把需要人处理的告警（含编排者空转）推到 webhook（飞书、企业微信、Slack、ntfy……），`--digest-h` 每 H 小时推一次简报；`notify` 试发一条（见下） |
 | 编排者 | `new` · `set key=value [--why]` | 建任务；改 task.json（目标、预算、范围、推送目标……，改动显示在看板） |
-| | `brief ["…"] [--digest] [--ask --default "…"] [--gate KEY]` | 向你汇报；`--digest` 用 `mf digest` 作正文（引号里的是补充）；`--ask` 提问，`--default` 给默认答案（`ask.default_min` 分钟没答复就按它生效）；`--gate`：已把 mf 挂起的问题转达给你 |
+| | `brief ["…"] [--digest] [--ask --default "…"] [--gate KEY]` | 向你汇报；`--digest` 用 `mf digest` 作正文（引号里的是补充）；`--ask` 提问，`--default` 给默认答案（只能跟 `--ask`；`ask.default_min` 分钟没答复就按它生效）；`--gate`：已把 mf 挂起的问题转达给你 |
 | | `decide "…" [--gate KEY\|auto] [--quote] [--default] [--delegate H]` | 记录你的答复；授权期内按默认值代决；记录授权 |
-| | `freeze [--base C] [--add-cases]` | 冻结基线：等整机空闲，跑基本用例并录金标，bench 跑 `freeze.repeats`（1）遍，有指纹工具时录路径指纹；改 bench 后在新提交上重冻，lane 从它开工、不单独发布里程碑；运行时代码不变、只加了 case 时 `--add-cases` 只测新增或指纹变了的 case |
+| | `freeze [--base C] [--add-cases]` | 冻结基线：等整机空闲，跑基本用例并录金标，bench 跑 `freeze.repeats`（1）遍，有指纹工具时录路径指纹；改 bench 后在新提交上重冻，lane 从它开工、不单独发布里程碑；运行时代码不变、只加了 case 时 `--add-cases` 只测新增或指纹变了的 case（新 case 要有 `commands.fingerprint` 打印的 MF_FP） |
 | | `ms plan\|bootstrap\|prep\|review\|close\|push\|drop\|revoke` | 里程碑：计划（`--final` 标最后一个，`--docs` 表示要写入口文档与 kernels.md；`--ask --default "…"` 带默认答案问你；超过 `milestone.max_count` 要 `--over-limit`）→ 收线验收（`prep`，lane 自己发起）→ 卡片记录 → 提交推送；放弃 / 撤回 |
 | | `await [--max-min N]` | 后台等到需要编排者处理（问题待转达、留言、该汇报、卡住、默认答案超时生效），最多等 N 分钟（默认 180） |
 | | `teachback prep\|check <任务> [--tag T] [--rev R] [--questions F]` | 设计文档的听讲测试（可选，`doc.teachback`）：`prep` 生成全文版、展开层版与三级派发 prompt，`check` 判定并留档（状态信号「听讲」） |
@@ -125,7 +126,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `report [--done]` | 报告 + 审计；`--done` 结束任务 |
 | 实现者 | `lane new\|set\|approach` | 开 / 关一条实现线（独立 worktree；同时活跃的超过 `lanes.max_active` 要 `--over-limit`）；`approach <任务> <lane> --file F --touches <类别,…>` 交方案卡（≤15 行；瓶颈类型、三层上限、访存方式三行必填；`--touches` 必填，都不触及写 `none`，触及 `lanes.approach_gate` 的类别等你批准；`--new-kernel` 是 `--touches new-kernel` 的别名） |
 | | `try --lane L --idea "…" [--extra] [--golden-why "…"]` | 提交一次尝试：基本用例（比金标）+ 禁忌检查（不过判 `forbidden`）+ 资源告警（设了 `commands.resources`）+ bench（路径指纹没变的 case 不跑）；`--idea` 写成「假设：…；改动：…」，进卡片的尝试记录；`--extra` 再跑其他覆盖用例（可选）；`--golden-why` 认可误差涨幅超限但合理的数值变化 |
-| | `ab --lane L [--ref C] [--cases a,b] [--rounds N] --idea "…"` | 快速 A/B（设了 `commands.ab`）：参照（默认 lane 起点）与候选各一个干净 worktree，脚本在同一进程里交替跑 N（24）轮，按配对比值中位数与 IQR 判快 / 持平 / 慢；不算尝试、不进验收值 |
+| | `ab --lane L [--ref C] [--cases a,b] [--rounds N] --idea "…"` | 快速 A/B（设了 `commands.ab`）：参照（默认 lane 起点）与候选各一个干净 worktree，脚本在同一进程里交替跑 N（24）轮，按配对比值中位数与 IQR 判快 / 持平 / 慢；默认只测路径指纹变了的 case（没有指纹工具时测全部）；改动碰了受保护的测试或 scope 外的文件时拒绝；不算尝试、不进验收值 |
 | | `run -- <cmd>` | 在任务里记录任意命令（profiling），带 GPU 租约 |
 | | `note "…" [--kind K] [--ack N]` | 不带 `--kind`：在做什么（证明活着）；`--kind finding\|deadend\|survey\|plan\|summary\|lesson`：进展；`--ack N`：处理了留言 #N |
 | 设置 | `kb search\|new\|check` · `config` · `install-skills` · `selftest` | 经验卡；数据位置；安装 skill；自测 |

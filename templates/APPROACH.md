@@ -3,7 +3,8 @@
      写到任务目录 notes/<lane>-approach.md，再 mf lane approach <任务> <lane> --file <它> --touches <类别,…>（必填，都不触及写 none）；首行是标题，进简报。
      类别：access（访存宽度 / 访存方式）、layout、comm（通信方式）、api（对外接口：函数签名、参数）、new-kernel、numerics（确定性 / 数值行为）；
      触及 lanes.approach_gate（默认 access,layout,comm,api）之一时等用户点头，其余只通知；访存方式或 layout 写了变化而 --touches 没写对应类别，mf 告警。
-     「瓶颈类型」「三层上限」「访存方式」三行必填（行首这几个字不要改），访存方式不是「不变」「不涉及」时写每 lane 每次访存的字节数，缺了 mf 拒绝。
+     「瓶颈类型」「三层上限」「访存方式」三行必填（行首这几个字不要改，«…» 没换也算缺），缺了 mf 拒绝。访存方式、layout 没变时以「不变」或「不涉及」开头
+     （后面可注明现状），否则算有变化：访存方式要写每 lane 每次访存的字节数（如 16 B），--touches 要含 access / layout，不含 mf 告警。
      正文 ≤15 个非空行（注释不计，超了 mf 拒绝）：每项一行，«…» 换成具体的数和名字；没变的写「不变」，不涉及的写「不涉及」，细节放实现报告。
      瓶颈类型与三层上限的意思、例子见 skills/myflow-kernel-opt/memory-bound.md 第 1 节；访存与 layout 的偏好见偏好档案第 11 条（每 lane 16 B）。 -->
 - 做法：«改什么、为什么能更快»

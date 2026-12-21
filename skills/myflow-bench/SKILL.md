@@ -25,12 +25,12 @@ description: >-
   没有这个 impl 的 case 对照列显示“—”。所以要进表的对照，每个 case 都第一个打印、全程同名；多个对照时其余的只留在日志里。
 - 对比数据的来源写进 SPEC 第 3 节（基线与开工时列全的参照实现，见 kernel-opt 第 14 条）：参照实现 bench 都打印 MF_REF、冻结时一起测，写明哪个是进 mf 表的那个 impl。
 - 每个 kernel 的数（用户 12-21）：可打印 `MF_KERNEL case=<case> path=<路径> kernel=<名> us=<µs> [tflops=<x>] [tbps=<x>] [peak_pct=<x>]`（case 走的每个 kernel 各一行，path 用派发路径的名字，
-  us 是实测值，估算的不进这一行）；mf 在里程碑提交卡片与 `mf report` 里生成「路径→kernel 表」（按路径分组，基线 µs → 现在 µs，最多 12 行），冻结时 bench 没打印会提示一次。
+  us 是实测值，估算的不进这一行）；冻结时 bench 没打印会提示一次。mf 据此生成「路径→kernel 表」（按路径分组，最多 12 行；峰值占比先用 `peak_pct`，否则按 `perf.peak_tflops` / `perf.peak_tbps` 算）：
+  提交卡片里放在「性能」之后、「数值」之前，只列本次计时的 case（基线 µs → 现在 µs），表下写沿用与权重 0 的个数；`mf report` 的「## 路径→kernel 表」每个 case 取最近一次计时的数并标来源（如「冻结」「沿用 M3」），权重 0 的不进表。
 - 吞吐（用户 11-22：性能数据含对照一律带 TFLOPS 与带宽）：F = 每次调用的运算量（GEMM 计 2·M·N·K），
   B = 每次调用最少必须搬运的字节（用到的权重 / 输入各读一次、输出写一次，按各实现自己的数据格式算）。
   mf 据此在 STATUS.md 逐 case、REPORT.md、入口文档生成块和 try / prep 输出里给出每个实现的 TB/s、TFLOPS；
-  在 task 里设器件峰值 `perf.peak_tbps`、`perf.peak_tflops` 显示占峰值。已冻结、只在别处打印吞吐的 bench
-  不改，用 `perf.extract`（字段 tbps / tflops / ref_tbps / ref_tflops，正则命名组 case / value）读出。
+  在 task 里设器件峰值 `perf.peak_tbps`、`perf.peak_tflops` 显示占峰值。已冻结、只在别处打印吞吐的 bench 不改，用 `perf.extract`（字段 tbps / tflops / ref_tbps / ref_tflops，正则命名组 case / value）读出。
 - 正确性：exit 0 = 通过。两者都放进 `scope.protect`，`mf freeze` 后就不能再改。
 - 参考写法：`/opt/myflow/examples/torch-rmsnorm/make_repo.sh` 生成的 `test_rmsnorm.py`（一个文件：`-m basic` 基本功能、`-m "not basic"` 其他覆盖，
   用例写金标行；末尾 `__main__` 是性能测试：冷缓存计时，打印 MF_METRIC / MF_REF）。
@@ -65,7 +65,8 @@ description: >-
   `mf freeze` 对按 2 的幂不连续的档位报警（确实不需要时 `perf.sweep=false`）。
 - bench 在需求阶段一次定全（用户 12-18）：每档、eager 与 graph 都有，以后可能关注的点也放进去、`metric.weights` 设 0（`mf try` 照测照显示，不进总指标；
   验收测量不计时，显示「—（权重 0，未测）」，只靠功能用例与指纹，12-21）。冻结后再加例要重新冻结（见 kernel-opt 第 3 条）：运行时代码不变、只加了 case 时
-  用 `mf freeze --add-cases`，旧 case 指纹没变的沿用上次冻结的基线，只测新增或指纹变了的 case（要有指纹工具，否则 mf 拒绝并说明）。
+  用 `mf freeze --add-cases`，旧 case 指纹没变的沿用上次冻结的基线，只测新增或指纹变了的 case。新 case 只从指纹输出（`MF_FP`）认：要有 `commands.fingerprint`，
+  且它给新 case 也打印 MF_FP（没打印的新 case 不计时、不进基线）；新基线与上次冻结的运行时代码不同、或指纹算不出时 mf 拒绝。
 - 对独立参考（高精度或原实现）逐元素比较；容差写死。校验的必须是被计时的那条路径与那个输出。
 - 能断言时，断言新路径确实被执行（例如检查 dispatch 选中的 kernel 名），防止静默回退。
 
@@ -89,14 +90,14 @@ description: >-
   指纹已知且与比较对象相同、却测出超过门槛差异的 case 标「测量问题（指纹未变）」，不算收益或回退。
 
 ## 资源行（`commands.resources`，可选，只用 CPU，12-21）
-- 每个 kernel 一行 `MF_RES kernel=<名> vgpr=<n> sgpr=<n> lds=<字节> spill=<n> waves=<每 SIMD wave 数> vpk=<n> loop_vmcnt0=<n>`（字段可缺），从编译产物读出；可以和 `commands.static_check` 共用同一个工具（`mf try` 只取 MF_RES 行），要快。
-- `mf try` 在禁忌检查之后跑它，与 lane 起点比（按运行时树缓存）：出现 spill 或 spill 变多、waves 变少、vpk 从 0 变为非 0、循环内 vmcnt(0) 从 0 变为非 0 时，
-  在 try 输出与简报里告警，不判失败（这些不一定变慢，以测量为准；依据见 common-mistakes.md 第 1 节）。与 static_check 一样不在度量契约内，改了不用重冻。
+- 每个 kernel 一行 `MF_RES kernel=<名> vgpr=<n> sgpr=<n> lds=<字节> spill=<n> waves=<每 SIMD wave 数> vpk=<n> loop_vmcnt0=<n>`（字段可缺），从编译产物读出；可以和 `commands.static_check` 共用同一个工具（`mf try` 只取 MF_RES 行），要快（超时用 `budget.forbid_timeout_s`，300 秒）。
+- `mf try` 在禁忌检查之后跑它，与 lane 起点比（按运行时树缓存）：出现 spill 或 spill 变多、waves 变少、vpk 从 0 变为非 0、循环内 vmcnt(0) 从 0 变为非 0 时
+  （起点没有的 kernel 从 0 算起；waves 只和起点已知的值比），在 try 输出与简报里告警，不判失败（这些不一定变慢，以测量为准；依据见 common-mistakes.md 第 1 节）。与 static_check 一样不在度量契约内，改了不用重冻。
 
 ## 快速 A/B（`commands.ab`，可选，12-21）
-- 用途：小改动（调度、wait、指令顺序）先只测受影响的 kernel，有收益再 `mf try` 跑整套（user-preferences 第 16 行；moe_8x1.md 里三个版本只测 Down、24 轮共约 16 秒）。
-- `mf ab <task> --lane L [--ref <提交>] [--cases a,b] [--rounds N] --idea "…"`：mf 快照 lane 的改动（同 try），在两个干净 worktree 里放参照（默认 lane 起点）与候选，
-  设 `MF_AB_A`、`MF_AB_B`（参照 / 候选 worktree 的路径）、`MF_CASES`、`MF_AB_ROUNDS`（默认 24），按 bench 的方式独占租卡后运行 `commands.ab`。
+- `mf ab <task> --lane L [--ref <提交>] [--cases a,b] [--rounds N] --idea "…"`：小改动（调度、wait、指令顺序）先只测受影响的 kernel，有收益再 `mf try` 跑整套（user-preferences 第 16 行；moe_8x1.md 里三个版本只测 Down、24 轮共约 16 秒）。
+  mf 快照 lane 的改动（同 try），在两个干净 worktree 里放参照（默认 lane 起点）与候选，设 `MF_AB_A`、`MF_AB_B`（参照 / 候选 worktree 的路径）、`MF_CASES`、`MF_AB_ROUNDS`（默认 24），按 bench 的方式独占租卡后运行 `commands.ab`。
+  `MF_CASES` 默认是两版路径指纹不同的 case（全相同就报错），没有指纹工具时是全部冻结的 case，`--cases` 可指定；lane 的改动碰了受保护的测试或 scope 外的文件时拒绝，交给 `mf try` 记录。
 - 脚本在同一进程里交替跑两版（各从自己的 worktree 加载，模块名分开），每轮每个 case 打印一行 `MF_AB case=<名> a=<参照值> b=<候选值>`（单位同 MF_METRIC）。
 - mf 按 `metric.direction` 算每个 case 配对比值的中位数与 IQR，判「快 / 持平 / 慢」（IQR 跨过 1 记持平）；记事件 `ab`：算进展，不算尝试、不进验收值、不影响停滞计数。`commands.ab` 不在度量契约内，改了不用重冻。
 

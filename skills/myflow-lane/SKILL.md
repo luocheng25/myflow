@@ -15,11 +15,11 @@ description: >-
 ## 开工：方案卡（用户 12-20 / 12-21）
 动手改代码前按模板 `/opt/myflow/templates/APPROACH.md` 写方案卡（≤15 个非空行，放任务目录 `notes/<lane>-approach.md`）：做法、数据流、访存方式与每 lane 每次访存的字节数、寻址宽度、layout、
 tile 与同步、瓶颈类型（算力 / 带宽 / 延迟）、三层上限（架构峰值 / 指令模型上限 / 同读写量实测上限，见 `memory-bound.md` 第 1 节）、触及哪些实现禁忌（SPEC 第 5 节）、预期收益与依据。
-`瓶颈类型`、`三层上限`、`访存方式` 三行必填；访存方式不是「不变 / 不涉及」时写每 lane 每次访存的字节数（如「每 lane 每次 16 B」），缺了 mf 拒绝。
-然后 `mf lane approach <task> <lane> --file <方案卡.md> --touches <类别,…>`（必填，都不触及写 `none`）；没有方案卡不能 `mf try`（集成、探测 lane 除外）。方案大改时重写一份再提交。
+`瓶颈类型`、`三层上限`、`访存方式` 三行必填；访存方式不以「不变」「不涉及」开头就算有变化，要写每 lane 每次访存的字节数（如「每 lane 每次 16 B」），缺了 mf 拒绝。
+然后 `mf lane approach <task> <lane> --file <方案卡.md> --touches <类别,…>`（必填，都不触及写 `none`）；没有方案卡不能 `mf try` 与 `mf ab`（集成、探测 lane 除外）。方案大改时重写一份再提交。
 类别：`access`（访存宽度 / 访存方式）、`layout`、`comm`（通信方式）、`api`（对外接口：函数签名、参数）、`new-kernel`（新写一个 kernel，或给派发加一条新的 kernel 路径；
 `--new-kernel` 是它的别名）、`numerics`（确定性 / 数值行为）。触及 `lanes.approach_gate`（默认 `access,layout,comm,api`）之一时，mf 挂起 gate `approach:<lane>`，由编排者问用户；
-批准前本线的 `mf try` 被拒，期间只做剖析这类可逆的准备，`mf status <task> --lane <lane>` 看批准了没有；要结束本轮时把「需要用户确认」那段放在结果最前面。
+批准前本线的 `mf try`、`mf ab` 被拒（这个门不会超时生效），期间只做剖析这类可逆的准备，`mf status <task> --lane <lane>` 看批准了没有；要结束本轮时把「需要用户确认」那段放在结果最前面。
 其余类别只通知，交了就开工。照实写类别，不为免等点头而漏写：访存方式或 layout 写了变化而 `--touches` 没写对应类别时 mf 会告警，补上类别重交。
 
 ## 循环
@@ -28,7 +28,8 @@ tile 与同步、瓶颈类型（算力 / 带宽 / 延迟）、三层上限（架
 2. 只在你的 worktree 里改 `scope.allow` 内的文件。改完、上 GPU 前按 `common-mistakes.md` 第 1 节核对最终 ISA：wait 计数、指令顺序、VGPR / LDS 有没有跨 occupancy 台阶、
    spill、`v_pk_*`；不对就不上 GPU。
 3. 小改动（调度、wait、指令顺序）在设了 `commands.ab` 时先 `mf ab <task> --lane <lane> [--cases a,b] --idea "…"`：参照（默认本线起点，`--ref` 可换）与候选在同一进程里交替跑 24 轮，
-   只测受影响的 case，按配对比值的中位数与 IQR 判快 / 持平 / 慢（IQR 跨过 1 记持平）；不算尝试、不进验收值，有收益再 `mf try`（偏好档案第 14 条）。
+   默认只测两版路径指纹不同的 case（没有指纹工具时测全部，`--cases` 可指定），按配对比值的中位数与 IQR 判快 / 持平 / 慢（IQR 跨过 1 记持平）；
+   不算尝试、不进验收值，有收益再 `mf try`（偏好档案第 14 条）。改动碰了受保护的测试或 scope 外的文件时 `mf ab` 拒绝，交给 `mf try` 记录。
 4. `mf try <task> --lane <lane> --idea "…"`：自动快照提交 → 基本功能测试（`commands.correctness`；`tests.golden=true` 时同时比金标，不过就不跑 bench）→
    禁忌检查（`commands.forbid`，只用 CPU；不过判 `forbidden`：违反实现禁忌，再快也不能用）→ 冻结的 bench → 记录。设了路径指纹（`commands.fingerprint`）时，
    指纹与本线起点相同的 case 不跑、沿用起点的数；你的改动会影响的 case（例如改了主机侧派发代码）却显示沿用，说明指纹漏算了：告诉编排者，不拿沿用的数当证据。

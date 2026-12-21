@@ -56,11 +56,11 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 
 ### 2.4 方案卡与简报
 - **方案卡**：lane 动手前按 [APPROACH.md](../templates/APPROACH.md) 写 ≤15 个非空行（做法、数据流、访存方式与每 lane 每次访存的字节数、寻址宽度、layout、tile 与同步、
-  瓶颈类型、三层上限、触及哪些实现禁忌），`mf lane approach <任务> <lane> --file <md> --touches <类别,…>` 记下并进简报；没有方案卡的 lane 不能 `mf try`
+  瓶颈类型、三层上限、触及哪些实现禁忌），`mf lane approach <任务> <lane> --file <md> --touches <类别,…>` 记下并进简报；没有方案卡的 lane 不能 `mf try`、`mf ab`
   （集成、探测 lane 与 `lanes.approach=off` 例外）。`瓶颈类型`、`三层上限`、`访存方式` 三行必填，访存方式不是「不变 / 不涉及」时要写每 lane 每次访存的字节数，缺了拒绝（用户 12-21）。
 - **按触及类别等点头**（用户 12-21）：`--touches` 必填，都不触及写 `none`；类别是 `access`（访存宽度 / 访存方式）、`layout`、`comm`（通信方式）、`api`（对外接口：函数签名、参数）、
   `new-kernel`、`numerics`（确定性 / 数值行为）。触及 `lanes.approach_gate`（默认 `access,layout,comm,api`）之一时挂 gate `approach:<lane>`（编排者转达，你点头后 `mf decide`），
-  批准前该 lane 的 `mf try` 被拒；其余只通知。新 kernel 本身与确定性不再单独要点头，`--new-kernel` 保留为 `new-kernel` 的别名；访存方式或 layout 写了变化而 `--touches` 没写对应类别，mf 告警。
+  批准前该 lane 的 `mf try`、`mf ab` 被拒；其余只通知。新 kernel 本身与确定性不再单独要点头，`--new-kernel` 保留为 `new-kernel` 的别名；访存方式或 layout 写了变化而 `--touches` 没写对应类别，mf 告警。
 - 为什么按类别：框架或方向选错时后面的优化全作废，而且常是晚发现的（QSA 用 32 位 buffer 寻址，撑不到 1M 上下文，已优化的 kernel 得补 64 位路径或重做）。
   mynotebook 上 4 个方向性问题都在开工后才被拦下：权重每 lane 只读 8 B、按 EP 布局做了一夜后撤销、多加的逐位可复现、mxfp4 layout 最内层 8→16；只有按 EP 布局那次是新 kernel，
   12-20「新 kernel 才等点头」拦不住另外三次。按类别后，访存与 layout 的两次开工前就会问你，确定性那次你定为只通知。其余方案只通知，不拖慢开工；第一次计划也因此不再等批准。
@@ -72,12 +72,16 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - 你问「状态」时，编排者直接用 `mf digest`（或 STATUS.md）作答，不去中断正在跑的子 agent（12-21：mynotebook 上问进度占 8.5%，发「状态」还会打断子 agent）。
 
 ### 2.5 默认答案（用户 12-21）
-- 问你一律带默认答案：`mf brief <任务> --ask --default "<推荐答案>" "<问题>"`，计划卡 `mf ms plan … --ask --default "…"`；问完先按默认做可逆的部分。
-- `ask.default_min`（默认 30，0 = 不自动生效）分钟没答复：mf 记一条 `by="timeout"` 的决定并推送给你，`mf await` 返回，之后只继续可撤回的工作；
-  `mf status`、`mf digest` 列出还没确认的超时决定。
-- 不可撤回的照样等你确认：push（含 `ms close` 的推送）、已冻结后再冻结或 `--add-cases`、删分支、`mf report --done`、`mf set` 改目标 / 度量契约或放宽验收
-  （`core.REFREEZE_KEYS` 与 `core.GOALPOST_KEYS` 里的键，如 `metric.target`、`metric.min_improve`、`budget`、`scope.allow`、`gates`）；spec 按默认生效不算批准推送目标（3.6）。
-- 你之后的答复（`mf decide --gate <key>`）就是确认；与默认不同时，编排者撤回按默认做的部分。
+- 问你一律带默认答案：`mf brief <任务> --ask --default "<推荐答案>" "<问题>"`，计划卡 `mf ms plan … --ask --default "…"`（`--default` 只能跟 `--ask`）；问完先按默认做可逆的部分。
+  mf 自己挂的门（方案卡等点头的 `approach:<lane>`、推送确认 `push:…` 与 `push-replace:…`）不带默认答案，不会超时生效。
+- `ask.default_min`（默认 30，0 = 不自动生效）分钟没答复：mf 记一条 `by="timeout"` 的决定（门算通过）并推送给你（ask 级告警 `timeout_default`，你确认前一直在），
+  `mf await` 返回，之后只继续可撤回的工作；`mf status`、`mf digest` 列出还没确认的超时决定。补记的时机：`mf await`、`mf watch` 的循环里，
+  以及这个任务的其他命令执行前（`mf decide` 与 `mf status --json` 除外）；每条只记一次。
+- 有未确认的超时决定时，mf 拒绝不可撤回的操作：`mf ms push`；`mf ms close` 的推送（收尾照做，推送扣下）；冻结后再冻结（含 `--add-cases`）；
+  `mf ms revoke`（集成分支回退、删 tag）；`mf report --done`；`mf set` 改目标、度量契约或放宽验收（`core.REFREEZE_KEYS`、`core.GOALPOST_KEYS`，
+  以及容差 `tests.golden`、`tests.golden_growth`、`verify.max_case_regress`、`verify.max_noise`；你自己 `mf set --by user` 不受限）。
+  `mf ms drop` 与放弃 lane 不在其中：drop 只重置收尾 worktree，工作还在 lane 分支里；放弃的 lane 可以再激活。spec 按默认生效不算批准推送目标（3.6）。
+- 你之后的答复（`mf decide --gate <key>`）就是确认：同一个门的几条超时决定一次全部确认（mf 逐条列出）；与默认不同时，编排者撤回按默认做的部分。
 - 与授权代决（`mf decide --delegate H`）不同：代决是你说「接下来 H 小时按默认」，期间不问；默认答案是每个问题照问，你不在时到点按默认做可撤回的部分。
 - 为什么：mynotebook 上 64 次回合结尾在问你，之后共等约 110 小时，其中 41 次已经带了默认或推荐、仍等了约 90 小时；你也给过 8 次「接下来 N 小时按缺省」。
 
@@ -128,7 +132,8 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - 重新冻结开启新批次：旧验收值不进累计最佳，不能用于增量验收；prep 之后重新冻结过的里程碑不能收尾。在最后一个里程碑的后代上重冻、
   运行时代码相同（只差用例 / bench / 文档）时，新 lane 从冻结提交出发，prep 拿它当上一里程碑那一臂，不单独发布 bench 的里程碑。
 - **增量冻结**（`mf freeze --add-cases`，12-21）：新的冻结提交与上次冻结的运行时代码相同、又有指纹工具时，旧 case 指纹没变的沿用上次冻结的基线值，
-  只计时新增或指纹变了的 case（经 `MF_CASES`）；条件不满足就拒绝并说明。为什么：v4pro 冻结了 7 次，例集中途改了两次，每次全部重测还要等空闲卡。
+  只计时新增或指纹变了的 case（经 `MF_CASES`）；条件不满足就拒绝并说明。新 case 只从指纹输出（`MF_FP`）认：指纹工具要给新 case 也打印一行，
+  没打印的新 case 不计时、不进基线（mf 提示）。为什么：v4pro 冻结了 7 次，例集中途改了两次，每次全部重测还要等空闲卡。
 
 ### 3.3 先成树，后验收
 - prep 固定候选的**运行时树**：文档（`doc.paths` 里的 .md / .rst）与受保护用例（`tests.paths` 且在 `scope.protect` 内、不是 bench）以外的全部文件。
@@ -147,8 +152,10 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - 卡片要看得懂（12-21）：实际怎么改写成 ≤20 行伪代码（变量名对齐代码），流水线、layout、多卡分工变了附一张时序图或布局图；里程碑写 `M<k>`、批大小写 `M=<k>`；
   mf 生成「尝试记录」：本里程碑各 lane 每次尝试一行（`--idea` 的「假设：…；改动：…」前 60 字 → 状态或自测加速），最多 15 行，失败的也在，不进入口文档。
   为什么：chat 里要伪代码的提问 90 条、要图的 31 条，myflow 任务结束后还连着追问路径、layout 与分工；「M3是指batch3还是milestone3？」也被问过。
-- **路径→kernel 表**（用户 12-21）：bench 打印 `MF_KERNEL case=<case> path=<路径> kernel=<名> us=<µs> [tflops=<x>] [tbps=<x>] [peak_pct=<x>]` 时，mf 在提交卡片与 `mf report` 里
-  按路径分组列出每个 kernel 的基线 µs → 现在 µs（最多 12 行）；冻结时 bench 没打印会提示一次。为什么：用户在任务结束后专门要过这张表（每条路径调哪些 kernel、各自多快）；
+- **路径→kernel 表**（用户 12-21）：bench 打印 `MF_KERNEL case=<case> path=<路径> kernel=<名> us=<µs> [tflops=<x>] [tbps=<x>] [peak_pct=<x>]` 时，mf 按路径分组生成（最多 12 行；
+  峰值占比先用 `peak_pct`，否则按 `perf.peak_tflops` / `perf.peak_tbps` 算）。提交卡片里放在「性能」之后、「数值」之前，只列本次计时的 case（基线 µs → 现在 µs），
+  表下写沿用与权重 0 的个数；`mf report` 的「## 路径→kernel 表」每个 case 取最近一次计时的数（冻结或某次验收测量）并标来源，如「冻结」「沿用 M3」，权重 0 的不进表、只在表下写个数。
+  冻结时 bench 没打印会提示一次。为什么：用户在任务结束后专门要过这张表（每条路径调哪些 kernel、各自多快）；
   12-20 定了不做事实卡，这里只要这一张，其他事实卡仍不做。最后一个里程碑的入口文档路径表可直接引用它。
 - 自检清单与复核都按 skill 目录的 common-mistakes.md 查（改完先看最终 ISA、收益对得上 ISA 或源码的变化、校验覆盖被计时的调用……）。
 - 不只写在提示词里：mf 按路径限制写卡片的人的改动（只能改文档与受保护用例，不含 bench）；
@@ -263,11 +270,14 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - **bench 契约**（12-21）：校验被计时的那次输出、用随机权重、单次计时 ≥100 µs、计时前先不计时跑一遍、每次运行打印 `MF_ENV`（3.2），可选每个 kernel 打印 `MF_KERNEL`（3.4）；写法在 skill `myflow-bench`。
   为什么：chat 里校验只查了预热输出、计时用的却是没 shuffle 的权重；全 1 权重比随机权重功耗低、频率高，528 T 对 422 T。
 - **资源告警**（`commands.resources`，12-21）：只用 CPU，每个 kernel 一行 `MF_RES`（vgpr、sgpr、lds、spill、waves、vpk、loop_vmcnt0，字段可缺）；`mf try` 在禁忌检查之后跑，
-  与 lane 起点比（按运行时树缓存），出现 spill 或变多、waves 变少、vpk 或循环内 vmcnt(0) 从无到有时在 try 输出与简报里告警，不判失败。
+  与 lane 起点比（按运行时树缓存；起点没有的 kernel 从 0 算起，waves 只和起点已知的值比），出现 spill 或变多、waves 变少、vpk 或循环内 vmcnt(0) 从无到有时
+  在 try 输出与简报里告警，不判失败；超时用 `budget.forbid_timeout_s`（300 秒）。
   与 static_check 一样不在度量契约内，改了不用重冻；可以和 static_check 共用同一个工具，`mf try` 只取 MF_RES 行，所以要快。
   为什么：改完先看最终 ISA 是 chat 里的固定动作（ping / pong 放同一数组，编译器插了 vmcnt(0)）；出事才报，不是 12-20 不做的事实卡。
 - **快速 A/B**（`commands.ab`、`mf ab`，12-21）：mf 快照 lane 的改动，在两个干净 worktree 里放参照（默认 lane 起点，`--ref` 可换）与候选，设 `MF_AB_A`、`MF_AB_B`、
   `MF_CASES`、`MF_AB_ROUNDS`（默认 24），按 bench 的方式独占租卡后运行任务自己的 A/B 脚本；脚本在同一进程里交替跑两版，每轮每 case 打印 `MF_AB case=<名> a=<值> b=<值>`。
+  `MF_CASES` 默认是两版路径指纹不同的 case（全相同就报错），没有指纹工具时是全部冻结的 case，`--cases` 可指定；lane 的改动碰了受保护的测试或 scope 外的文件时拒绝，
+  交给 `mf try` 记录；没交方案卡、或方案卡还在等点头的 lane 同样不能 `mf ab`。
   mf 按 `metric.direction` 算每个 case 配对比值的中位数与 IQR，判快 / 持平 / 慢（规则同 3.2 的收益判定），记事件 `ab`：算进展，不算尝试、不进验收值、不影响停滞计数；`commands.ab` 不在度量契约内。
   为什么：小的调度改动先只测受影响的 kernel 是 chat 的做法（三个版本只测 Down、24 轮共约 16 秒），整套 `mf try` 每次 3–6 分钟。
 - **默认判定**（编排者 skill 第 17 条）：数值有变化而误差没涨超上限 → 通过并列进卡片与报告；ISA 变了而 bench 或同窗 A/B 不慢 → 接受。不逐个问你。

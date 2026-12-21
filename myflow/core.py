@@ -79,8 +79,9 @@ DEFAULTS = {
         "timeout_s": 1800,
     },
     # idle_machine: mf freeze first waits (up to gpu.wait_s) until every GPU of the machine is idle, not only the
-    # pool: jobs of other containers are visible only in rocm-smi (用户 12-18)
-    "freeze": {"repeats": 3, "idle_machine": True},
+    # pool: jobs of other containers are visible only in rocm-smi (用户 12-18); repeats (用户 12-20): one bench run,
+    # its noise is then unknown (None) and taken from the first acceptance measurement (State.base_noise)
+    "freeze": {"repeats": 1, "idle_machine": True},
     # pairs_maint: ABBA rounds of prep's verify for a maint milestone without --pairs (用户 12-18: a maintenance
     # milestone only has to show it is not slower)
     "verify": {"pairs": 4, "pairs_maint": 2, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03,
@@ -679,6 +680,18 @@ class State:
         """Was this verify measured under the current freeze? (records without the field predate epochs)"""
         cur = (self.freeze or {}).get("seq")
         return v.get("freeze_seq", cur) == cur
+
+    def base_noise(self) -> tuple:
+        """(noise, where) of the frozen base: the freeze's own (where = "freeze") when it ran the bench more than once,
+        else (用户 12-20: the freeze runs it once) the noise of the first valid acceptance measurement under this freeze
+        (where = "V<n>"); (None, None) until there is one."""
+        fz = self.freeze or {}
+        if fz.get("noise") is not None:
+            return fz["noise"], "freeze"
+        for v in self.verifies:
+            if v.get("noise") is not None and verify_valid(v, self.task) and self.same_epoch(v):
+                return v["noise"], f"V{v.get('n')}"
+        return None, None
 
     def ms_commit(self, mid: str):
         m = self.milestones.get(mid)

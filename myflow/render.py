@@ -243,6 +243,20 @@ def pctg(x) -> str:
     return f"{float(x or 0) * 100:g}%"
 
 
+def base_noise_txt(st: State) -> str:
+    """The frozen base's noise for the views: 用户 12-20, a freeze that ran the bench once has none of its own; it is
+    taken from the first acceptance measurement (State.base_noise)."""
+    noise, src = st.base_noise()
+    if noise is None:
+        return "—（待第一次验收测量）"
+    return pct(noise) if src == "freeze" else f"{pct(noise)}（取自第一次验收测量 {src}）"
+
+
+def runs_txt(n) -> str:
+    """How the freeze's bench runs make its numbers: '3 次中位', '1 次'."""
+    return "1 次" if n == 1 else f"{n or '—'} 次中位"
+
+
 def gpu_txt(g, gpus=None) -> str:
     if gpus and len(gpus) > 1:  # a multi-GPU lease (gpu.count > 1)
         return "GPU" + ",".join(map(str, gpus))
@@ -528,7 +542,7 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
         perf = [f"最近的性能里程碑 {latest['id']}：相对当时的冻结基线 {fx(latest['prep']['cum'].get('speedup'))}"
                 f"（mf 验收测量 V{latest['prep']['cum'].get('v')}，旧 bench）。之后 bench 改了（重新冻结于 `{fz['base'][:10]}`，"
                 f"含 {latest['id']} 的代码）：下表是当前代码在新 bench 上的逐 case 数据。", "",
-                f"<details><summary>逐 case（{len(cases)} 个，mf 冻结 {fz.get('repeats') or '—'} 次中位，当前代码）</summary>", "",
+                f"<details><summary>逐 case（{len(cases)} 个，mf 冻结 {runs_txt(fz.get('repeats'))}，当前代码）</summary>", "",
                 "| case | 当前 µs |" + "".join(f" {h} |" for h in heads), "|---" * (2 + len(heads)) + "|"]
         perf += [f"| {c} | {_num(fz['baseline'][c])} |" + "".join(f" {x} |" for x in extra[c]) for c in cases]
         perf += (["", legend] if legend else []) + ["", "</details>"]
@@ -571,8 +585,9 @@ def baseline_source(st: State) -> str:
     who = f"（里程碑 {owner['id']}，tag `{owner['close']['tag']}`）" if owner else ""
     bench = " ".join(str(st.task["commands"].get("bench") or "").split())
     bench = bench if len(bench) <= 160 else bench[:157] + "…"
-    return (f"基线来源（mf 记录）：{hm(fz.get('t'))} 冻结于提交 `{base[:10]}`{who}，bench 跑 {fz.get('repeats') or '—'} 次取中位数，"
-            f"{gpu_txt(fz.get('gpu'), fz.get('gpus'))}，噪声 {pct(fz.get('noise'))}；bench 命令 `{bench}`。"
+    runs = "1 次" if fz.get("repeats") == 1 else f"{fz.get('repeats') or '—'} 次取中位数"
+    return (f"基线来源（mf 记录）：{hm(fz.get('t'))} 冻结于提交 `{base[:10]}`{who}，bench 跑 {runs}，"
+            f"{gpu_txt(fz.get('gpu'), fz.get('gpus'))}，噪声 {base_noise_txt(st)}；bench 命令 `{bench}`。"
             "对照实现与精度参考的来源见本节手写部分。")
 
 
@@ -799,7 +814,7 @@ def status_md(st: State) -> str:
     if dfl:
         L += [f"## {dfl[0]}"] + [f"- {x}" for x in dfl[1:]] + [""]
     fz = st.freeze or {}
-    base = f"{len(fz.get('baseline', {}))} cases {pct(fz.get('noise'))} · {gpu_txt(fz.get('gpu'), fz.get('gpus'))} · " \
+    base = f"{len(fz.get('baseline', {}))} cases {base_noise_txt(st)} · {gpu_txt(fz.get('gpu'), fz.get('gpus'))} · " \
            f"{str(fz.get('base', ''))[:9]}" if fz else "未冻结"
     bv, bs = st.best_verified, st.best_self
     bv_who = f"A{bv.get('attempt')} {bv.get('lane')}" if bv else ""
@@ -1164,7 +1179,7 @@ def html_task(st: State, served: bool = False) -> str:
     bv, bs = st.best_verified, st.best_self
     b = t["budget"]
     kp = [("基线", f"{len(fz.get('baseline', {}))} cases" if fz else "未冻结",
-           f"噪声 {pct(fz.get('noise'))} · {gpu_txt(fz.get('gpu'), fz.get('gpus'))}" if fz else ""),
+           f"噪声 {base_noise_txt(st)} · {gpu_txt(fz.get('gpu'), fz.get('gpus'))}" if fz else ""),
           ("最佳·验收值", fx(bv and bv["speedup"]), f"A{bv.get('attempt')} {bv.get('lane')} · {how_measured(bv)}" if bv else "尚无验收测量"),
           ("最佳·自测", fx(bs and bs["speedup"]), f"A{bs.get('n')} {bs.get('lane')} · 未配对" if bs else ""),
           ("目标", f"{st.target:g}×", _pbar(s["progress"])),

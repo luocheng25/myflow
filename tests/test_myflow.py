@@ -210,6 +210,40 @@ class FlowTest(Base):
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.6")
         self.assertAlmostEqual(self.st().attempt(2)["speedup"], 1.6, delta=0.05)
 
+    def test_freeze_runs_the_bench_once_and_takes_the_noise_from_the_first_acceptance_measurement(self):
+        """用户 12-20: freeze.repeats defaults to 1: the freeze has no noise of its own (None); the views say it waits for
+        the first acceptance measurement and then show that one's; a freeze with more runs keeps its own."""
+        self.ok("new", "t1", "--repo", self.repo, "--goal", "toy", "--target", "1.5")
+        self.ok("set", "t1", "commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
+                'scope.allow=["kernel.py"]', 'scope.protect=["bench.py","test_kernel.py"]', "gpu.pool=none",
+                "verify.pairs=2")
+        self.ok("brief", "t1", "--ask", "understood?")
+        self.ok("decide", "t1", "--gate", "spec", "yes")
+        out = self.ok("freeze", "t1")
+        self.assertIn("noise —（bench 只跑 1 遍：噪声取第一次验收测量）", out)
+        fz = self.st().freeze
+        self.assertEqual((fz["repeats"], len(fz["runs"]), fz["noise"]), (1, 1, None))
+        tdir = task_dir_of("t1")
+        self.ok("report", "t1")
+        self.assertIn("（bench 1 次，CPU，噪声 —（待第一次验收测量））", (tdir / "REPORT.md").read_text())
+        self.assertIn("3 cases —（待第一次验收测量）", (tdir / "STATUS.md").read_text())
+        self.assertIn("噪声 —（待第一次验收测量）", (tdir / "dashboard.html").read_text())
+        self.ok("brief", "t1", "--ask", "plan R1")
+        self.ok("decide", "t1", "--gate", "auto", "go")
+        self.ok("lane", "new", "t1", "L1", "--direction", "raise SPEED")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.verify("L1")
+        st = self.st()
+        v = st.verifies[-1]
+        self.assertEqual(st.base_noise(), (v["noise"], f"V{v['n']}"))
+        self.assertIn(f"3 cases {render.pct(v['noise'])}（取自第一次验收测量 V{v['n']}）", render.status_md(st))
+        self.ok("set", "t1", "freeze.repeats=2")
+        self.ok("freeze", "t1")
+        st = self.st()
+        self.assertEqual(st.base_noise(), (st.freeze["noise"], "freeze"))  # its own; the old verify is another epoch
+        self.assertIsNotNone(st.freeze["noise"])
+
     def test_freeze_waits_until_the_whole_machine_is_idle(self):
         """用户 12-18: the baseline is measured on an idle machine: every GPU rocm-smi shows, not only the pool (jobs of
         other containers are visible only there); busy GPUs are listed and re-read up to gpu.wait_s, then refused;

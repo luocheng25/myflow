@@ -605,7 +605,8 @@ def cmd_freeze(a):
     med, noise = combine_runs(runs)
     if gold:
         gold = dict(golden.promote(gold, tdir / "golden" / "base.jsonl"), of="base")
-    append_event(tdir, "freeze", f"基线 {base[:10]}：{len(med)} cases，噪声 {render.pct(noise)}", by="mf",
+    noise_txt = render.pct(noise) if noise is not None else "—（bench 只跑 1 遍：噪声取第一次验收测量）"
+    append_event(tdir, "freeze", f"基线 {base[:10]}：{len(med)} cases，噪声 {noise_txt}", by="mf",
                  base=base, protect=protect, contract=contract_hash(t), goalposts=goalposts(t), t0=t0, baseline=med,
                  parse=t["parse"], metric={k: t["metric"][k] for k in ("direction", "aggregate", "weights") if k in t["metric"]},
                  baseline_quick=quick, noise=noise, runs=runs, **where, repeats=a.repeats, run=str(run_dir),
@@ -614,7 +615,7 @@ def cmd_freeze(a):
     if st.phase in ("spec", "bootstrap") and st.gate_ok("spec", 1):
         append_event(tdir, "phase", "基线已冻结", by="mf", phase="freeze", round=1)
     print(f"frozen {st.id} @ {base[:10]} on {render.gpu_txt(where['gpu'], where.get('gpus'))}: {len(med)} cases, "
-          f"noise {render.pct(noise)}")
+          f"noise {noise_txt}")
     for c_, v in list(med.items())[:12]:
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
     if gold:
@@ -1486,7 +1487,7 @@ def cmd_report(a):
         cs = render.case_order(fz["baseline"])
         heads, extra, legend = render.perf_cols(st, cs, {}, render.freeze_perf(st), ("基线", "当前"))
         L += [f"本冻结轮次（`{fz['base'][:10]}`）还没有做过验收测量的候选；下表是冻结基线（当前代码）的逐 case 数据"
-              f"（bench {fz.get('repeats') or '—'} 次中位，{render.gpu_txt(fz.get('gpu'), fz.get('gpus'))}，噪声 {render.pct(fz.get('noise'))}）。", "",
+              f"（bench {render.runs_txt(fz.get('repeats'))}，{render.gpu_txt(fz.get('gpu'), fz.get('gpus'))}，噪声 {render.base_noise_txt(st)}）。", "",
               "| case | 当前 µs |" + "".join(f" {h} |" for h in heads), "|---" * (2 + len(heads)) + "|"]
         L += [f"| {c} | {fz['baseline'][c]:g} |" + "".join(f" {x} |" for x in extra[c]) for c in cs]
         L += (["", legend] if legend else []) + [""]
@@ -1942,7 +1943,7 @@ def main(argv=None) -> int:
     if tail is not None:
         args.cmd = tail
     if getattr(args, "cmd", None) == "freeze" and args.repeats is None:
-        args.repeats = int(State(task_dir_of(args.task)).task["freeze"].get("repeats", 3))
+        args.repeats = int(State(task_dir_of(args.task)).task["freeze"].get("repeats", 1))
     try:
         return args.func(args) or 0
     except BrokenPipeError:  # e.g. `mf status | head`

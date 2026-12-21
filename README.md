@@ -4,7 +4,7 @@
 纯 Python 标准库（≥3.8）、零依赖；不改你的仓库（每条实现线一个 git worktree）。
 
 你只需要看三样东西：
-1. **GitHub 上的里程碑提交**：一个里程碑 = 一个提交 + tag，提交信息就是它的提交卡片：做了什么（附 ≤20 行伪代码，流水线、layout 或多卡分工变了再附一张图）、为什么、与计划的差异、覆盖、已知问题、性能、数值、尝试记录、下一步。中间里程碑看卡片就够了。
+1. **GitHub 上的里程碑提交**：一个里程碑 = 一个提交 + tag，提交信息就是它的提交卡片：做了什么（附 ≤20 行伪代码，流水线、layout 或多卡分工变了再附一张图）、为什么、与计划的差异、覆盖、已知问题、性能、路径→kernel 表、数值、尝试记录、下一步。中间里程碑看卡片就够了。
 2. **入口文档**（`doc.entry`，如算子目录下的 README.md）：总入口，读它决定能不能用、怎么用、性能与测试到什么程度；10 分钟答得出做什么、整体怎么做、为什么、做到什么程度、风险在哪。
    每个 kernel 怎么做写在同目录的 kernel 设计说明 `kernels.md`（两者合称设计文档）。只写当前设计，正文 ≤150 行；按需写：有新 kernel、流水线或派发结构变化时，
    在最后一个里程碑由复核子 agent 写一次，其余任务只有提交卡片。
@@ -100,7 +100,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | 停止 | `mf steer <任务> --stop "…"` | 不再开始新尝试，编排者收尾并出报告 |
 
 **6. 结束。** agent 写 ≤3 行摘要，然后：
-1. 运行 `mf report` 生成 REPORT.md：最终数字、里程碑、数值有变化的形状、ISA 变了的 kernel、死路与经验、决策与代决事项。报告附审计：所有数字从原始日志重算，并检查哈希链完整。
+1. 运行 `mf report` 生成 REPORT.md：最终数字、路径→kernel 表、里程碑、数值有变化的形状、ISA 变了的 kernel、死路与经验、决策与代决事项。报告附审计：所有数字从原始日志重算，并检查哈希链完整。
 2. 有新发现才用 skill `myflow-learn` 沉淀经验卡（≤3 张）。
 3. 你同意后，`mf report <任务> --done`。
 
@@ -181,6 +181,7 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "commands": {"correctness": "pytest <测试文件> -m basic", "verify_extra": "pytest <测试文件> -m \"not basic\"", "bench": "python <测试文件>",
              "bench_quick": "", "static_check": "", "forbid": "", "fingerprint": "", "resources": "", "ab": "", "gate": "", "setup": ""}
              // bench 每个 case 打印一行 MF_METRIC case=<c> value=<v>，认 MF_CASES（只跑这些 case），每次运行打印 MF_ENV <键>=<值> …（ptl、sclk_mhz、power_cap_w……）；
+             // 每个 kernel 可打印 MF_KERNEL case=<c> path=<p> kernel=<k> us=<µs> [tflops=] [tbps=] [peak_pct=]，mf 据此在卡片与报告里生成路径→kernel 表；
              // forbid 禁忌检查，exit 0 = 过；fingerprint 每个 case 打印 MF_FP case=<c> fp=<h>；
              // resources（只用 CPU）每个 kernel 打印 MF_RES kernel=<k> vgpr= sgpr= lds= spill= waves= vpk= loop_vmcnt0=；
              // ab 读 MF_AB_A / MF_AB_B（参照 / 候选 worktree）、MF_CASES、MF_AB_ROUNDS（24），同进程交替，每轮每 case 打印 MF_AB case=<c> a=<v> b=<v>

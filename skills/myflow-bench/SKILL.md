@@ -2,7 +2,7 @@
 name: myflow-bench
 description: >-
   编写或审查 myflow 冻结的正确性测试和 bench（MF_METRIC 输出、计时协议与接近部署的冷缓存口径、金标、防作弊检查、机器门禁），
-  以及只用 CPU 的禁忌检查（commands.forbid）、路径指纹（commands.fingerprint、MF_CASES）与资源行（commands.resources、MF_RES），测量环境行 MF_ENV，快速 A/B（commands.ab、mf ab）。
+  以及只用 CPU 的禁忌检查（commands.forbid）、路径指纹（commands.fingerprint、MF_CASES）与资源行（commands.resources、MF_RES），测量环境行 MF_ENV，路径→kernel 表（MF_KERNEL），快速 A/B（commands.ab、mf ab）。
   Use when setting up commands.correctness / commands.verify_extra / commands.bench / commands.forbid / commands.fingerprint / commands.resources / commands.ab (or golden output hashes) for a myflow task, when benchmark numbers look
   suspicious (too good, unstable, not reproduced by the acceptance measurement in mf ms prep), or when asked how to benchmark a GPU kernel
   reliably on AMD (HIP, FlyDSL, Triton, torch). Not for root-causing performance with profilers.
@@ -23,8 +23,9 @@ description: >-
 - 对照实现（同进程、同协议计时）：每个 case 打印 `MF_REF case=<名字> impl=<名字> value=<数字> [unit=us] [flops=] [bytes=]`，
   只进表格不进指标。mf 在**整次运行**里只认第一个出现的 impl 名（不是每个 case 各自的第一个）：其余 impl 的行全部丢弃，
   没有这个 impl 的 case 对照列显示“—”。所以要进表的对照，每个 case 都第一个打印、全程同名；多个对照时其余的只留在日志里。
-- 对比数据的来源写进 SPEC（用户 12-03，见 kernel-opt 第 14 条）：基线必须写明是哪份冻结代码；参照实现开工时列全（实现、仓库与提交号、调用方式），
-  bench 都打印 MF_REF、冻结时一起测，并写明哪个是进 mf 表的那个 MF_REF impl（12-21）。
+- 对比数据的来源写进 SPEC 第 3 节（基线与开工时列全的参照实现，见 kernel-opt 第 14 条）：参照实现 bench 都打印 MF_REF、冻结时一起测，写明哪个是进 mf 表的那个 impl。
+- 每个 kernel 的数（用户 12-21）：可打印 `MF_KERNEL case=<case> path=<路径> kernel=<名> us=<µs> [tflops=<x>] [tbps=<x>] [peak_pct=<x>]`（case 走的每个 kernel 各一行，path 用派发路径的名字，
+  us 是实测值，估算的不进这一行）；mf 在里程碑提交卡片与 `mf report` 里生成「路径→kernel 表」（按路径分组，基线 µs → 现在 µs，最多 12 行），冻结时 bench 没打印会提示一次。
 - 吞吐（用户 11-22：性能数据含对照一律带 TFLOPS 与带宽）：F = 每次调用的运算量（GEMM 计 2·M·N·K），
   B = 每次调用最少必须搬运的字节（用到的权重 / 输入各读一次、输出写一次，按各实现自己的数据格式算）。
   mf 据此在 STATUS.md 逐 case、REPORT.md、入口文档生成块和 try / prep 输出里给出每个实现的 TB/s、TFLOPS；

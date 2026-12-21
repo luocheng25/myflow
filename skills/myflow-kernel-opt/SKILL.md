@@ -19,7 +19,7 @@ description: >-
 
 ## 铁律
 1. 性能数字只来自 `mf try`（自测、未配对）、`mf ab`（快速 A/B，只用来决定要不要 try）和 `mf ms prep` 的验收测量（验收值：干净 worktree + 同卡交替）。向用户汇报时引用 `mf status` 的表；
-   性能数据（含与对照的比较）每个实现都带耗时、TB/s 与 TFLOPS（括号内占峰值），用 mf 表格的列，不另算（用户 11-22）。
+   性能数据（含与对照的比较）每个实现都带耗时、TB/s 与 TFLOPS（括号内占峰值），用 mf 表格的列，不另算（用户 11-22）；每个 kernel 的数看 mf 生成的路径→kernel 表（bench 打印 `MF_KERNEL`，用户 12-21）。
 2. gate=ask 的阶段：按第 11 条带默认答案问用户（`mf brief <id> --ask --default "<推荐答案>" "<问题>"`，≤600 字）；得到回复再 `mf decide <id> --gate <key> "…" --quote "<用户原话>"`。绝不替用户批准：超时按默认生效的决定由 mf 记录（`by="timeout"`），不可撤回的操作照样等用户。
 3. 冻结后 lane 不改 oracle（`scope.protect` 下的用例与 bench），也不改度量契约（bench / 正确性命令、非空的 `commands.forbid`、`scope.protect` 等）；必须改契约时先问用户，再 `mf set` + `mf freeze`；改 bench（如加例）时在最新里程碑之上提交 bench → `mf freeze --base <该提交>`（只加了 case、运行时代码不变时加 `--add-cases`，只测新增或指纹变了的 case）：lane 默认从这个提交开工，下一个 prep 以它当上一里程碑那一臂，不再单独发布 bench 的里程碑（用户 12-18；bench 尽量在需求阶段一次定全）。写提交卡片的人（中间里程碑是实现者，最后一个是复核）可按第 13 条补 / 改用例（bench 除外）。里程碑有意改变用例看得到的行为（例如删一条派发路径，字面路径表要变）：lane 用 `mf lane new … --tests "<哪些期望会变、为什么>"` 建立，它可以改受保护用例里的期望、不能改 bench 运行的部分（mf 按 AST 核对），写卡片时逐条核对后 `--tests-why`。
 4. 遇到 REFUSED（exit 3）或 crit 预警：停止派发，向用户汇报现状并给出选项。
@@ -76,7 +76,7 @@ description: >-
 
 | # | 步骤 | 做什么 | 命令 |
 |---|---|---|---|
-| 1 | 需求 | 读需求和代码，写 `SPEC.md`，一张表单问齐（第 7 节理解与假设、第 8 节问题，每问带默认答案）：目标与参照实现（第 14 条，含提交号）、精度参考、测试文件（第 13 条）、bench（一次定全：每档、eager 与 graph，以后要关注的点也放进去、权重 0（不进验收测量）；计时接近部署，见 skill `myflow-bench`）、推送目标（URL + 分支，批准需求即批准推送）、实现禁忌与支持范围（第 5 节：按模型配置与部署脚本预填，可以空着）；偏好档案自动适用。`mf set` 填 commands（`correctness` 基本功能、`verify_extra` 其他覆盖、`forbid` 禁忌检查、`static_check` 静态核对、`fingerprint` 路径指纹，可选 `resources` 资源行、`ab` 快速 A/B）、parse / scope / metric / perf（器件峰值）、`doc.*`、`tests.paths`、`git.url`、`git.branch`（`tests.golden` 由 `mf new` 设为 true）。新的算子类别先查经验卡（`mf kb search`），需要时每个 `survey.repos` 派一个只读 explore 写 `survey.md` | `mf new <id> --repo R --goal G --target X`（示例契约：`--from /opt/myflow/templates/task.example.json`）→ `mf brief <id> --ask --default "<推荐>" "…"` → `mf decide <id> --gate spec "…" --quote "<原话>"` |
+| 1 | 需求 | 读需求和代码，写 `SPEC.md`，一张表单问齐（第 7 节理解与假设、第 8 节问题，每问带默认答案）：目标与参照实现（第 14 条，含提交号）、精度参考、测试文件（第 13 条）、bench（一次定全：每档、eager 与 graph，以后要关注的点也放进去、权重 0（不进验收测量）；每个 kernel 打印 `MF_KERNEL`；计时接近部署，见 skill `myflow-bench`）、推送目标（URL + 分支，批准需求即批准推送）、实现禁忌与支持范围（第 5 节：按模型配置与部署脚本预填，可以空着）；偏好档案自动适用。`mf set` 填 commands（`correctness` 基本功能、`verify_extra` 其他覆盖、`forbid` 禁忌检查、`static_check` 静态核对、`fingerprint` 路径指纹，可选 `resources` 资源行、`ab` 快速 A/B）、parse / scope / metric / perf（器件峰值）、`doc.*`、`tests.paths`、`git.url`、`git.branch`（`tests.golden` 由 `mf new` 设为 true）。新的算子类别先查经验卡（`mf kb search`），需要时每个 `survey.repos` 派一个只读 explore 写 `survey.md` | `mf new <id> --repo R --goal G --target X`（示例契约：`--from /opt/myflow/templates/task.example.json`）→ `mf brief <id> --ask --default "<推荐>" "…"` → `mf decide <id> --gate spec "…" --quote "<原话>"` |
 | 2 | 冻结 | bench 写好就冻结，与确认需求并行（需求有改再重冻；只加了 case 用 `--add-cases`）：mf 等整机空闲 → 基本用例 + 录金标 → bench 跑 1 遍（`freeze.repeats`）得基线，噪声取第一次验收测量。冻结前做完：用例与 bench 已有的复用，没有就写，缺金标就补；禁忌检查（脚本放受保护路径或任务目录）与支持范围两端的用例（只用 CPU 写）；有 CPU 工具时设 `commands.fingerprint`，冻结时录路径指纹。新算子先做 bootstrap M0（见「里程碑」）再以 M0 冻结 | `mf freeze <id>` |
 | 3 | 计划 | 计划卡（上限估计；按“收益×把握÷成本”排序）只通知、不等批准；偏离已推送的承诺时 mf 开 plan gate 问用户。里程碑按需：小任务 1 个，直接 `--final`；有新 kernel、流水线或派发结构变化再加 `--docs` | `mf ms plan <id> M<k> --title … --type perf --goal "<服务的目标>" --expect 1.10 --basis "…" --ceiling X [--final [--docs]] [--ask --default "…"]` |
 | 4 | 方案卡 | 每条 lane 动手前按 `/opt/myflow/templates/APPROACH.md` 写 ≤15 行（瓶颈类型、三层上限、访存方式三行必填，访存方式有变时写每 lane 每次访存的字节数；另有寻址宽度、layout、tile 与同步、触及哪些实现禁忌），`--touches` 写明触及的类别（`access`、`layout`、`comm`、`api`、`new-kernel`、`numerics`，都不触及写 `none`）：触及 `lanes.approach_gate`（默认 `access,layout,comm,api`）之一时 mf 开 gate `approach:<lane>`，按第 6 条问用户，批准前该 lane 的 `mf try` 被拒；其余只通知、进简报，lane 直接开工（用户 12-21） | `mf lane new <id> L1 --direction "…"`（prompt 用它打印的那句，附第 13 条原文；改 kernel 再附第 16 条的对应清单）→ lane 跑 `mf lane approach <id> L1 --file <方案卡.md> --touches <类别,…>` |
@@ -86,7 +86,7 @@ description: >-
 | 8 | 复核 | 中间里程碑：实现者按自检清单写提交卡片（第 11 条），你过目。最后一个里程碑：复核子 agent（不是实现者的会话）读收线验收的三份结果（功能含金标摘要、性能、静态核对），按第 17 条与计划卡判定、写卡片、补用例；带 `--docs` 才写入口文档与 kernels.md | `mf ms review <id> M<k> --session … --card …`；复核的 prompt 用 prep 打印的那句，附第 13 条原文 |
 | 9 | 推送 | 提交（提交卡片即提交信息）、tag、推送；收线验收之后就派下一个里程碑的实现者（流水线） | `mf ms close <id> M<k> --next M<k+1>` |
 | 10 | 听讲 | 可选，默认不做（`doc.teachback=true` 时）：最后一个里程碑的复核记录后、close 前测一次，没过补写一轮、重新记录，不重测 | `mf teachback prep` → 三个子 agent → `mf teachback check` |
-| 11 | 报告 | mf 生成报告（性能表、数值有变化的形状与原因、ISA 变了的 kernel 与证据、代决事项），摘要 ≤3 行；经验卡有新发现才写（skill `myflow-learn`） | `mf note <id> --kind summary "…"` → `mf report <id>` → 用户确认后 `mf report <id> --done` |
+| 11 | 报告 | mf 生成报告（性能表、路径→kernel 表、数值有变化的形状与原因、ISA 变了的 kernel 与证据、代决事项），摘要 ≤3 行；经验卡有新发现才写（skill `myflow-learn`） | `mf note <id> --kind summary "…"` → `mf report <id>` → 用户确认后 `mf report <id> --done` |
 
 阶段由动作自动推进：`ms plan` → 计划，`lane new` → 实现，`ms prep` → 收尾，`ms close --next report` → 报告；收尾后再计划性能里程碑会开下一轮（R2…）。结束时 `mf report <id> --done`。
 
@@ -126,4 +126,4 @@ description: >-
 
 ## 给用户的汇报
 用中文（用户 11-29），先一句结论（验收值 vs 目标）＋ 逐 case 性能表（基线 / 新 / 对照的耗时、TB/s、TFLOPS 与占峰值，取自 STATUS.md 或 REPORT.md）＋ `mf status <id>` 的路线图与方向检查
-＋ 刚完成里程碑的提交卡片要点（含数值有变化的形状与原因、ISA 变了的 kernel）＋ 下一步 / 需要你做的决定（带默认答案；先列超时按默认生效、待你确认的）。平时用简报（第 7 条）。看板：`mf serve`。
+＋ 刚完成里程碑的提交卡片要点（含路径→kernel 表、数值有变化的形状与原因、ISA 变了的 kernel）＋ 下一步 / 需要你做的决定（带默认答案；先列超时按默认生效、待你确认的）。平时用简报（第 7 条）。看板：`mf serve`。

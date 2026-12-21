@@ -30,6 +30,17 @@ def _age(sec: float) -> str:
     return f"{sec / 3600:.1f}h"
 
 
+def run_alive(r: dict, now: float) -> bool:
+    """A recorded mf run (run.start without run.end) still inside its timeout window (+5 min): it explains silence."""
+    return not (r.get("timeout") and now - r["t"] > r["timeout"] + 300)
+
+
+def job_running(st, now=None) -> bool:
+    """An mf job of the task (try, verify, freeze, run ...) is still running."""
+    now = now or time.time()
+    return any(run_alive(r, now) for r in st.runs_open.values())
+
+
 _EVIDENCE = {}  # (task dir, last event seq) -> (computed at, evidence): one scan per task per process / 30 s
 WORKED_WT = ("_bootstrap", "_ms")  # mf-managed worktrees (_baseline, _verify-*, _against-*, _ms-check) see no agent work
 
@@ -230,8 +241,7 @@ def alerts(st, now=None) -> list:
         idle = now - st.last_agent_t
         waiting = False  # a command still inside its timeout window explains the silence
         for rid, r in st.runs_open.items():
-            lim = (r.get("timeout") or 0) + 300
-            if r.get("timeout") and now - r["t"] > lim:
+            if not run_alive(r, now):
                 add("warn", "run_lost", f"运行 {rid} 已 {_age(now - r['t'])} 无结束记录（mf 进程可能被强杀）")
             else:
                 waiting = True

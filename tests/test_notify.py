@@ -102,7 +102,7 @@ class WatchTest(NotifyBase):
         stale = t0 + 3 * 3600  # 3 h without any activity: crit
         with mock.patch.object(notify, "send", push):
             self.assertEqual(notify.scan(cfg, 7200, t0), [])  # nothing needs a person
-            self.assertEqual(notify.scan(cfg, 7200, t0 + 45 * 60), [])  # 45 min idle is only a warning
+            self.assertEqual(notify.scan(cfg, 7200, t0 + 20 * 60), [])  # 20 min idle: below budget.heartbeat_min
             self.assertEqual([al["code"] for _, al, _ in notify.scan(cfg, 7200, stale)], ["stale"])
             self.assertTrue(sent[-1].startswith("mf t1：agent 3.0h 无任何活动"), sent[-1])
             self.assertIn("mf status t1", sent[-1])
@@ -121,6 +121,46 @@ class WatchTest(NotifyBase):
             append_event(tdir, "phase", "完成", by="agent", phase="done")
             self.assertEqual(notify.scan(cfg, 7200, stale + 99999), [])  # finished tasks are left alone
         self.assertEqual(json.loads(notify.state_path().read_text()), {})
+
+    def test_an_idle_orchestrator_is_pushed_before_it_turns_crit(self):
+        """用户 12-21 (A2): guard's stale (no event for budget.heartbeat_min) is pushed already at warn level, once per
+        window like the others, but not while an mf job runs or the task waits for the user (a question pending, or the
+        latest milestone closed with --next await-user and nothing moved since)."""
+        tdir = self.ready()
+        sent = []
+
+        def push(text, cfg=None):
+            sent.append(text)
+            return True
+
+        def codes(at):
+            with mock.patch.object(notify, "send", push):
+                return sorted((al["code"], al["level"]) for _, al, _ in notify.scan(cfg, 7200, at))
+
+        cfg, t0 = {"url": URL, "format": "json"}, time.time()
+        self.assertEqual(codes(t0 + 45 * 60), [("stale", "warn")])
+        self.assertTrue(sent[-1].startswith("mf t1：agent 45m 无任何活动"), sent[-1])
+        self.assertIn("\n空转 · 状态：mf status t1", sent[-1])
+        self.assertEqual(codes(t0 + 50 * 60), [])  # the same alert within --repeat-h
+        self.assertEqual(codes(t0 + 95 * 60), [("stale", "crit")])  # ... but turning crit is pushed at once
+        self.assertEqual(codes(t0 + 100 * 60), [])
+        append_event(tdir, "run.start", "try L1", lane="L1", by="mf", run="r1", timeout=7200)
+        t1 = time.time()
+        self.assertEqual(codes(t1 + 45 * 60), [])  # an mf job is running
+        append_event(tdir, "run.end", "", lane="L1", by="mf", run="r1")
+        append_event(tdir, "brief", "confirm the push target", by="mf", phase="push:x", round=1, ask=True)
+        t2 = time.time()
+        self.assertEqual(codes(t2 + 45 * 60), [("gate", "ask"), ("gate_unasked", "crit")])  # no stale: a question
+        append_event(tdir, "gate.clear", "", by="mf", gate="push:x")
+        append_event(tdir, "ms.plan", "M1", by="agent", id="M1", type="perf")
+        append_event(tdir, "ms.close", "M1", by="mf", id="M1", commit="c1", tag="t1-M1", next=["await-user"])
+        t3 = time.time()
+        self.assertEqual(codes(t3 + 45 * 60), [])  # M1 closed waiting for the user's decision
+        append_event(tdir, "ms.push", "", by="mf", ids=["M1"], ok=True)  # its push is no move
+        self.assertTrue(notify.waiting_user(self.st()))
+        self.ok("note", "t1", "--kind", "finding", "the user answered: go on")
+        self.assertFalse(notify.waiting_user(self.st()))
+        self.assertEqual(codes(time.time() + 45 * 60), [("stale", "warn")])
 
     def test_digest_every_few_hours_not_again_when_the_same(self):
         """用户 12-20: mf watch pushes each unfinished task's digest every --digest-h hours (since the last report or

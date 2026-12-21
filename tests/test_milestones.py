@@ -1239,8 +1239,39 @@ class MilestoneTest(MilestoneBase):
                           "| p_xl | k | xl | 5000（冻结） | — | — |"])
         self.assertIn("\n1 个 case 权重 0，不进表\n", rep)
 
+    def test_card_starts_with_the_judgement(self):
+        """用户 12-21 (K5): the card skeleton opens with 「## 判断卡」: 瓶颈类型 «…»; 占可达峰值 and ÷参考 filled by mf from the
+        candidate arm of the milestone's acceptance measurement (median, lowest / slowest); ATT from the latest mf note
+        --kind att of each lane of the milestone (else «…»); 下一步 / 结论 «…». The commit message opens with it."""
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", "git.lang=zh", "perf.peak_tbps=1")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("note", "t1", "--lane", "L1", "--kind", "att", "预期 0.2 TB/s；实测 0.26 TB/s；差距去向 无；结论：继续")
+        self.ok("note", "t1", "--lane", "L1", "--kind", "att", "预期 0.3 TB/s；实测 0.26 TB/s；差距去向 VMEM 等待；结论：接受")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "more", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        card = (tdir / "milestones" / "M1" / "card.md").read_text()
+        head = card.split("\n\n### M1 · ", 1)[0].splitlines()
+        self.assertEqual(head[0], "## 判断卡")
+        self.assertEqual(len(head), 6)
+        self.assertEqual(head[1], "- 瓶颈类型：«算力 / 带宽 / 延迟受限，依据»")
+        self.assertRegex(head[2], r"^- 占可达峰值：中位 2[5-7]%（最低 2\d% \w+）$")  # 0.26 TB/s of 1 TB/s
+        self.assertRegex(head[3], r"^- ÷参考：中位 1\.5\d×（最慢 1\.5\d× \w+）$")  # the reference 1.2 × base, 1.3× faster
+        self.assertEqual(head[4], "- ATT：L1：预期 0.3 TB/s；实测 0.26 TB/s；差距去向 VMEM 等待；结论：接受")  # the latest
+        self.assertEqual(head[5], "- 下一步 / 结论：«…»")
+        p = tdir / "milestones" / "M1" / "card.md"
+        p.write_text(card.replace("«算力 / 带宽 / 延迟受限，依据»", "带宽受限").replace("- 下一步 / 结论：«…»", "- 下一步 / 结论：接受")
+                     .replace("**做了什么**: «", "**做了什么**: x«").split("**做了什么**")[0] + "**做了什么**: 向量 load\n")
+        self.ok("ms", "review", "t1", "M1", "--session", "w1", "--card", p, "-m", "x")
+        self.ok("ms", "close", "t1", "M1", "--next", "M2")
+        msg = git("log", "-1", "--format=%B", self.st().milestones["M1"]["close"]["commit"], cwd=self.repo)
+        self.assertTrue(msg.split("\n\n", 1)[1].startswith("判断卡\n- 瓶颈类型：带宽受限\n- 占可达峰值：中位 2"), msg)
+
     def test_card_length_counts_what_the_writer_wrote(self):
-        """12-21: the card's 60-line reminder counts what a person wrote, not mf's own 尝试记录 and 路径→kernel 表; the
+        """12-21: the card's 60-line reminder counts what a person wrote, not the 判断卡 nor mf's 尝试记录 and 路径→kernel 表; the
         self-check prompt of a milestone that is not the last one points to the approach card template and the common
         mistakes."""
         tdir = self.ready()
@@ -1253,7 +1284,10 @@ class MilestoneTest(MilestoneBase):
         self.assertIn("按自检清单（对照方案卡：模板 templates/APPROACH.md，常见错误 skills/myflow-kernel-opt/common-mistakes.md）",
                       out)
         card = tdir / "milestones" / "M1" / "card.md"
-        mine = "### M1\n**What**: raise SPEED\n" + "detail\n" * 56
+        self.assertIn("\n- Share of the reachable peak: — (no reference / perf.peak_* not set)\n", card.read_text())  # K5
+        self.assertIn("\n- ATT: «", card.read_text())  # no mf note --kind att yet
+        judged = "## 判断卡\n- 瓶颈类型：带宽\n- 占可达峰值：—\n- ÷参考：—\n- ATT：—\n- 下一步 / 结论：接受\n\n"
+        mine = judged + "### M1\n**What**: raise SPEED\n" + "detail\n" * 56
         theirs = ("**尝试记录**（mf 生成）：\n" + "- A1 x → 1.3×\n" * 15 + "**路径→kernel 表**（mf 生成）：\n\n"
                   + "| p | k | c | 1 → 1 | — | — |\n" * 13 + "…另有 2 行\n")
         card.write_text(mine + theirs)
@@ -1261,7 +1295,7 @@ class MilestoneTest(MilestoneBase):
         self.assertNotIn("卡片人写的部分", out)  # 58 lines of 91
         card.write_text(mine + "more\n" * 3 + theirs)
         out = self.ok("ms", "review", "t1", "M1", "--session", "w1", "--card", card, "-m", "x")
-        self.assertIn("卡片人写的部分 61 行 > 60（不算 mf 生成的尝试记录与路径→kernel 表）", out)
+        self.assertIn("卡片人写的部分 61 行 > 60（不算判断卡与 mf 生成的尝试记录、路径→kernel 表）", out)
 
     def test_irreversible_steps_wait_for_the_user_to_confirm_a_default(self):
         """用户 12-21 (A1): while a decision taken by a default answer is unconfirmed, the irreversible steps wait: any push
@@ -2162,6 +2196,12 @@ class ToyDemoTest(Base):
         self.assertIn("尝试记录（mf 生成", msg["M1"])
         self.assertIn("- A5 buffer_load 快路径 → 违反实现禁忌", msg["M1"])
         self.assertIn("| vector | scale_x2 | large | 1000 → ", msg["M1"])  # MF_KERNEL: the path→kernel table
+        # 用户 12-21 (K2, K3, K5): a quick test of one case; the card opens with its 判断卡, ATT from the lane's note
+        self.assertEqual([a["kind"] for a in st.attempts].count("cases"), 1)
+        self.assertTrue(msg["M1"].split("\n\n", 1)[1].startswith("判断卡\n- 瓶颈类型：带宽受限"), msg["M1"])
+        self.assertIn("\n- 占可达峰值：中位 ", msg["M1"])  # perf.peak_tbps
+        self.assertIn("\n- ÷参考：中位 ", msg["M1"])
+        self.assertIn("\n- ATT：vec：预期 large 受带宽限制", msg["M1"])
         self.assertIn("## 路径→kernel 表（mf 生成", (st.dir / "REPORT.md").read_text())
 
 class OldLogReplayTest(MilestoneBase):

@@ -5,9 +5,9 @@
 # approach card first (templates/APPROACH.md; touching the access width, a layout, the communication or an interface
 # waits for the user's nod, a new kernel is only notified); at most two lanes at a time (a bug, a broken
 # implementation rule, a resource warning, a quick A/B before a full try, a timeout, a stall, an overclaim the
-# acceptance measurement in prep catches); digests as the reports; prep's forbid and static checks; M1's card by its
-# implementer (self-check, with mf's attempt log and path→kernel table), M2 (the last one) by an independent review
-# that writes the entry document too.
+# acceptance measurement in prep catches, a quick test of named cases, an ATT note); digests as the reports; prep's
+# forbid and static checks; every card opens with its 判断卡; M1's card by its implementer (self-check, with mf's attempt
+# log and path→kernel table), M2 (the last one) by an independent review that writes the entry document too.
 # Usage: examples/toy/demo.sh [workdir]     then: MYFLOW_HOME=<workdir>/home mf serve   (or open the printed html)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -45,7 +45,8 @@ import sys
 p, fill = sys.argv[1], dict(zip(sys.argv[2::2], sys.argv[3::2]))
 s = open(p, encoding="utf-8").read()
 for label, text in fill.items():
-    s = re.sub(rf"^(\*\*{label}\*\*: )«[^»]*»", lambda m: m.group(1) + text, s, count=1, flags=re.M)
+    s = re.sub(rf"^(\*\*{re.escape(label)}\*\*: |- {re.escape(label)}：)«[^»]*»", lambda m: m.group(1) + text, s, count=1,
+               flags=re.M)
 assert "«" not in s, s
 open(p, "w", encoding="utf-8").write(s)
 PY
@@ -56,14 +57,15 @@ q new demo --repo "$W/repo" --title "toy kernel 提速演示" --goal "toy kernel
 cp "$here/ab.py" "$here/resources.py" "$T/tools/"  # the task's own tools: in-process A/B, resources (用户 12-21)
 # forbid: the implementation rule (no buffer_load); fingerprint: every case runs kernel.run, its path = the SPEED / HANG
 # lines (a real task prints each case's kernels, their ISA hashes and launch parameters); resources: per kernel VGPR /
-# spills / waves / v_pk / loop vmcnt(0) (a real task reads the ISA); all three CPU only. ab: mf ab's A/B script
+# spills / waves / v_pk / loop vmcnt(0) (a real task reads the ISA); all three CPU only. ab: mf ab's A/B script.
+# perf.peak_tbps: the reachable bandwidth (a real task: the mf set line skills/myflow-kernel-opt/peak.py prints)
 q set demo commands.correctness="python3 test_kernel.py" commands.bench="python3 bench.py" \
   commands.static_check='python3 -m py_compile kernel.py && git diff --stat {base} -- kernel.py' \
   commands.forbid='! grep -Hn buffer_load kernel.py' \
   commands.fingerprint='h=$(grep -E "^(SPEED|HANG) = " kernel.py | sha256sum | cut -c1-12); for c in small medium large; do echo "MF_FP case=$c fp=$h"; done' \
   commands.resources='python3 {task_dir}/tools/resources.py' commands.ab='python3 {task_dir}/tools/ab.py' \
   'scope.allow=["kernel.py"]' 'scope.protect=["bench.py","test_kernel.py"]' gpu.pool=none budget.max_no_improve=6 \
-  freeze.idle_machine=false doc.entry=docs/ENTRY.md 'tests.paths=["test_kernel.py"]' \
+  freeze.idle_machine=false perf.peak_tbps=0.36 doc.entry=docs/ENTRY.md 'tests.paths=["test_kernel.py"]' \
   git.url="$W/remote.git" git.branch=mf/demo git.lang=zh --why "demo 配置（只用 CPU：冻结前不等整机 GPU 空闲）"
 q brief demo --ask --default "不允许：输出逐位不变" "我理解：只改 kernel.py，用例与 bench 冻结；目标 1.5×，最多两个里程碑。问题：是否允许改数值顺序？"
 q decide demo --gate spec "确认；数值必须逐位不变；推送目标同意" --quote "可以，但必须逐位一致"
@@ -108,9 +110,11 @@ sed -i 's/^HANG = .*/HANG = 30/' "$T/wt/tile/kernel.py"
 q try demo --lane tile --idea "tile 256 + 双缓冲（卡住）" --timeout 3
 sed -i 's/^HANG = .*/HANG = 0/' "$T/wt/tile/kernel.py"
 speed tile 1.06; q try demo --lane tile --idea "tile 96"
-speed vec 1.44  # a quick A/B first (the cases whose path changed, same process, 8 rounds); then the full try
-q ab demo --lane vec --idea "软件流水：假设 load 与计算能重叠" --rounds 8
+speed vec 1.44  # a quick A/B first (the cases whose path changed, same process, 8 rounds), a quick test of one case
+q ab demo --lane vec --idea "软件流水：假设 load 与计算能重叠" --rounds 8  # per size tier (mf try --cases), then the full try
+q try demo --lane vec --cases large --idea "软件流水（快测 large）"
 q try demo --lane vec --idea "修复重排 + 软件流水"
+q note demo --lane vec --kind att "预期 large 受带宽限制、读写占满；实测 VMEM 等待占 70%；差距去向 load 发射；结论：接受"
 speed tile 1.05; q try demo --lane tile --idea "tile 80"
 q note demo --lane vec --kind finding "unroll x4 后 large case 受带宽限制，继续 unroll 无益（A4：unroll x8 溢出寄存器）"
 q steer demo --lane tile "tile 方向收益太小，停掉，名额给本地缓存的探索"
@@ -132,7 +136,8 @@ q lane set demo vec --status done --reason "并入 M1"
 # ---- 5 M1's card, simulated: not the last milestone, so no independent review: the implementer (lane vec) writes it by
 #      the self-check list (each change needed? the rules kept? why tests changed? why numbers changed?), the
 #      orchestrator looks it over; mf commits it as the message, tags and pushes (the target came with the requirements)
-card M1 "做了什么" "kernel.run 每次处理 4 个元素（unroll x4 + 向量 load），load 与上一组的写回重叠。" \
+card M1 "瓶颈类型" "带宽受限（逐元素访存受指令发射限制）" "下一步 / 结论" "接受；large case 的访存延迟留给 M2" \
+  "做了什么" "kernel.run 每次处理 4 个元素（unroll x4 + 向量 load），load 与上一组的写回重叠。" \
   "为什么" "逐元素访存受指令发射限制 → 向量 load 把访存指令减为 1/4，软件流水让 load 与计算重叠；输出逐位不变（同样的 2·x）。" \
   "与计划的差异" "无。另两条线：分块四次只到 1.04–1.06×，停掉；本地缓存的收益来自 git 忽略的本地文件，验收测量不复现，放弃。" \
   "覆盖" "主路径由基本用例 test_kernel.py 覆盖（small、large 两行金标逐位不变），性能由 bench 三个 case 覆盖；全表在最后一个里程碑写。" \
@@ -219,7 +224,9 @@ ys = kernel.run([1, 2, 3])  # [2, 4, 6]
 """
 open(p, "w", encoding="utf-8").write(doc)
 PY
-card M2 "做了什么" "向量 load 之外，提前发出下一组的 load（prefetch），隐藏 large case 的访存延迟。" \
+card M2 "瓶颈类型" "延迟受限（large case）" "ATT" "pf：预期 load 与计算重叠；实测 VMEM 等待降到 30%；差距去向 写回；结论：接受" \
+  "下一步 / 结论" "达标，写报告" \
+  "做了什么" "向量 load 之外，提前发出下一组的 load（prefetch），隐藏 large case 的访存延迟。" \
   "为什么" "M1 之后 large case 受带宽限制 → 让下一组的访存与本组计算重叠；输出逐位不变。" \
   "与计划的差异" "无。" \
   "覆盖" "沿用基本用例与 bench；全表见入口文档的测试覆盖一节。" \

@@ -1082,13 +1082,48 @@ def _card_skeleton(st: State, m: dict, prep: dict) -> str:
     num = [f"**{L['num']}**: {golden.card_line(prep['golden'], zh)}"] if prep.get("golden") else []  # 用户 12-18
     att = attempts_block(st, m, time.time())  # 用户 12-21 (D3)
     kern = kernels_block(st, prep)  # 用户 12-21 (D1)
-    return "\n".join([f"### {m['id']} · {m.get('title', '')} · {kind}"]
+    return "\n".join([judge_block(st, m, prep, time.time()), ""]  # 用户 12-21 (K5): the judgement first
+                     + [f"### {m['id']} · {m.get('title', '')} · {kind}"]
                      + [f"**{L[k]}**: {P[k]}" for k in ("what", "why", "dev", "cov", "known")]
                      + [f"**{L['perf']}**: {perf}"] + ([kern] if kern else []) + num + ([att] if att else [])
                      + [f"**{L['next']}**: {P['next']}", ""])
 
 
 KERNELS_RE = re.compile(r"^\*\*(?:路径→kernel 表|Path → kernel)\*\*.*?(?=^\*\*|^```|\Z)", re.M | re.S)
+JUDGE_RE = re.compile(r"^## (?:判断卡|Judgement)[^\n]*\n.*?(?=^#|^\*\*|^```|\Z)", re.M | re.S)
+
+
+def ms_atts(st: State, m: dict, until=None) -> list:
+    """用户 12-21 (K5): the latest mf note --kind att of each lane in milestone m's window (as ms_attempts)."""
+    t1 = (m.get("prep") or {}).get("t") or until or time.time()
+    t0 = max(((x.get("prep") or {}).get("t") or 0 for x in st.closed_ms
+              if x["id"] != m["id"] and ((x.get("prep") or {}).get("t") or 0) < t1), default=0)
+    latest = {}
+    for n in st.notes:
+        if n["kind"] == "att" and t0 < n["t"] <= t1:
+            latest[n.get("lane") or "—"] = n
+    return list(latest.values())
+
+
+def judge_block(st: State, m: dict, prep: dict, until=None) -> str:
+    """用户 12-21 (K5): the card's 「## 判断卡」, first in the skeleton: 瓶颈类型 «…»; 占可达峰值 and ÷参考 filled by mf from
+    the candidate arm of the milestone's cumulative acceptance measurement (median, lowest / slowest); ATT from the
+    latest mf note --kind att of each of the milestone's lanes, else «…»; 下一步 / 结论 «…». A line without data:
+    JUDGE_NONE. Not counted in the card's 60 written lines."""
+    zh = _zh(st)
+    n = (prep.get("cum") or {}).get("v")
+    v = render._verify_n(st, n) if n is not None else None
+    peak, ref = render.judge_texts(render.judge(st, render.verify_perf(st, v)[1] if v else {}), zh)
+    atts = "；".join(f"{x.get('lane') or '—'}：{x['title'][:120]}" for x in ms_atts(st, m, until))
+    if zh:
+        return "\n".join(["## 判断卡", "- 瓶颈类型：«算力 / 带宽 / 延迟受限，依据»", f"- 占可达峰值：{peak or render.JUDGE_NONE}",
+                          f"- ÷参考：{ref or render.JUDGE_NONE}", f"- ATT：{atts or '«时间去向、能否解释离可达峰值的差距»'}",
+                          "- 下一步 / 结论：«…»"])
+    return "\n".join(["## Judgement", "- Bottleneck: «compute / bandwidth / latency bound, evidence»",
+                      f"- Share of the reachable peak: {peak or render.JUDGE_NONE_EN}",
+                      f"- ÷ reference: {ref or render.JUDGE_NONE_EN}",
+                      f"- ATT: {atts or '«where the time goes; does it explain the gap to the reachable peak»'}",
+                      "- Next / conclusion: «…»"])
 
 
 def kernels_block(st: State, prep: dict) -> str:
@@ -1894,9 +1929,9 @@ def cmd_review(a):
         if wrong:
             raise MfRefused(f"规则：推送到 {rule[0]} 的文档、提交信息、PR 描述一律用中文，但{'、'.join(wrong)}"
                             "看起来不是中文（代码与标识符可以保留原文）：改成中文后再记录")
-    n = len(KERNELS_RE.sub("", ATTEMPTS_RE.sub("", text)).strip().splitlines())  # mf's own sections do not count
+    n = len(JUDGE_RE.sub("", KERNELS_RE.sub("", ATTEMPTS_RE.sub("", text))).strip().splitlines())  # nor 判断卡 (K5)
     if n > CARD_MAX_LINES:
-        print(f"[mf] ⚠ 卡片人写的部分 {n} 行 > {CARD_MAX_LINES}（不算 mf 生成的尝试记录与路径→kernel 表）："
+        print(f"[mf] ⚠ 卡片人写的部分 {n} 行 > {CARD_MAX_LINES}（不算判断卡与 mf 生成的尝试记录、路径→kernel 表）："
               "卡片要一屏读完，细节放入口文档或深度参考", file=sys.stderr)
     final = writes_docs(m)  # 用户 12-20: the design documents are written and checked at the last milestone with --docs
     for p in (doc_problems(st, entry_text) if entry_text and final else []):

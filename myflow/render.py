@@ -788,6 +788,7 @@ def perf_of(st: State, logs, fill: bool = False) -> dict:
 
 REF_KEYS = ("ref_us", "ref_tbps", "ref_tflops", "ref_impl")
 JUDGE_NONE = "—（无参照 / 未设 perf.peak_*）"  # 用户 12-21 (K5): a judgement line without data
+JUDGE_NONE_EN = "— (no reference / perf.peak_* not set)"
 
 
 def judge(st: State, perf: dict) -> dict:
@@ -821,9 +822,12 @@ def _share(x) -> str:
     return f"{x:.0f}%" if x >= 10 else f"{x:.1f}%"
 
 
-def judge_texts(j: dict) -> tuple:
+def judge_texts(j: dict, zh: bool = True) -> tuple:
     """(占可达峰值, ÷参考) values of a judgement, "" where there is no data."""
     p, r = (j or {}).get("peak"), (j or {}).get("ref")
+    if not zh:
+        return ((f"median {_share(p['median'])} (lowest {_share(p['min'])} {p['case']})" if p else ""),
+                (f"median {r['median']:.2f}× (slowest {r['min']:.2f}× {r['case']})" if r else ""))
     return ((f"中位 {_share(p['median'])}（最低 {_share(p['min'])} {p['case']}）" if p else ""),
             (f"中位 {r['median']:.2f}×（最慢 {r['min']:.2f}× {r['case']}）" if r else ""))
 

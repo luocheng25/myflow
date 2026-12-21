@@ -9,19 +9,20 @@
 ## 2. 度量
 - 指标 / 方向：（例：latency_us，越低越好；聚合 geomean / sum）
 - case 集合：（与 bench 输出的 case 名一致；哪些是主要目标；主规模维度按 2 的幂细扫，如 batch 1、2、4…32768）
-  bench 在这里一次定全（用户 12-18）：每档、eager 与 graph 都有，以后可能关注的点也放进去、权重 0（`metric.weights`）；计时口径接近部署（冷缓存，见 skill myflow-bench）
+  bench 在这里一次定全（用户 12-18）：每档、eager 与 graph 都有，以后可能关注的点也放进去、权重 0（`metric.weights`，不进验收测量）；计时口径接近部署（冷缓存，见 skill myflow-bench）
 - 目标值：（相对基线 ×，例 1.25×；达到即停）
 
 ## 3. 基线与正确性
 - 代码仓库：{{repo}}，基线提交：（freeze 时自动记录）
 - 对比数据的来源（用户 12-03，必须写明）：
   - 基线：冻结哪份代码（分支 / 提交 / tag）、bench 怎么调用它（= mf 表“基线”列）；
-  - 额外对照（可选）：哪个实现、哪个版本或提交、怎么调用、是否同进程同协议；是否就是进 mf 表“对照”列的那个
-    MF_REF impl（mf 只认整次 bench 第一个出现的 impl 名）。
+  - 参照实现（12-21）：要比的实现（竞品、兄弟实现、旧版本）开工时列全，每个写实现名、仓库与提交号、怎么调用、是否同进程同协议；
+    bench 都打印 MF_REF，冻结时一起测；写明哪个进 mf 表“对照”列（mf 只认整次 bench 第一个出现的 MF_REF impl 名）。
+    中途新增参照实现算目标变更：`mf set` 改目标并用 `--why` 写明新参照，改 bench 后重新冻结（kernel-opt 第 3 条）。
 - 测试文件：（仓库里已有的用例与 bench 直接复用，写明是哪几个文件；没有就一个文件放三类用例：`-m basic` 基本功能、`-m "not basic"` 其他覆盖，末尾 `__main__` 是 bench；见 kernel-opt 第 13 条）
 - 正确性：（命令 + 容差；容差不得放宽；金标 `tests.golden=true`（`mf new` 默认），已有用例缺金标就在冻结前补写，写法见 skill myflow-bench）
 - 精度参考：（参考实现与容差；最后写进入口文档第 4 节）
-- bench：（命令 + 协议：warmup/重复/轮换 buffer；见 skill myflow-bench）
+- bench：（命令 + 协议：warmup/重复/轮换 buffer、随机权重、单次计时 ≥100 µs、校验被计时的那次输出、每次打印 `MF_ENV`；见 skill myflow-bench）
 
 ## 4. 范围
 - 允许改：（scope.allow）

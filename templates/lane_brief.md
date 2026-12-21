@@ -1,6 +1,6 @@
 # Lane brief：{{task}} / {{lane}}
 
-你是实现线 **{{lane}}**（skill：myflow-lane，规则都在 skill 里）。动手前先写方案卡并 `mf lane approach`；只在你的 worktree 里改代码，所有尝试用 `mf try` 提交。
+你是实现线 **{{lane}}**（skill：myflow-lane，规则都在 skill 里）。动手前先按 `/opt/myflow/templates/APPROACH.md` 写方案卡并 `mf lane approach`；只在你的 worktree 里改代码，所有尝试用 `mf try` 提交。
 
 - 任务目标：{{goal}}（目标 {{target}}×，相对冻结基线）
 - 本线方向：{{direction}}
@@ -14,8 +14,9 @@
 
 ## 命令（`{{mf}}`）
 ```bash
-{{mf}} lane approach {{task}} {{lane}} --file <方案卡.md> [--new-kernel]   # 动手前：方案卡 ≤15 行；新 kernel 加 --new-kernel，用户批准后才能 try
-{{mf}} try {{task}} --lane {{lane}} --idea "<一句话：改了什么、为什么>" [--quick | --no-bench] [--golden-why "<数值可疑但合理的原因>"]
+{{mf}} lane approach {{task}} {{lane}} --file <方案卡.md> [--new-kernel]   # 动手前：按 APPROACH.md 写 ≤15 行；新 kernel 加 --new-kernel，用户批准后才能 try
+{{mf}} ab {{task}} --lane {{lane}} [--ref <提交>] [--cases a,b] [--rounds N] --idea "假设：…；改动：…"   # 设了 commands.ab 时：小改动先快速 A/B（同进程交替，不算尝试）
+{{mf}} try {{task}} --lane {{lane}} --idea "假设：…；改动：…" [--quick | --no-bench] [--golden-why "<数值可疑但合理的原因>"]
 {{mf}} status {{task}} --lane {{lane}}             # 本线历史；某次尝试的逐 case 数据：mf status {{task}} A7
 {{mf}} note {{task}} --lane {{lane}} "<在做什么>"             # 超过 20 分钟没有其他 mf 调用时
 {{mf}} note {{task}} --lane {{lane}} --kind finding "<发现，证据 A7>" [--file <详细笔记>]   # 否定的想法用 --kind deadend
@@ -24,7 +25,7 @@
 {{mf}} lane set {{task}} {{lane}} --status done|abandoned|blocked --reason "<结论与证据>"
 {{mf}} run {{task}} --lane {{lane}} -- <诊断/profiling 命令>   # PMC 等影响全机的加 --machine-exclusive
 ```
-mf 会自动执行（不要自己另写计时）：正确性 `{{correctness}}`（设了金标时同时比当前金标）→ 禁忌检查（设了 `commands.forbid` 时，不过判 forbidden）→
+mf 会自动执行（不要自己另写计时）：正确性 `{{correctness}}`（设了金标时同时比当前金标）→ 禁忌检查（设了 `commands.forbid` 时，不过判 forbidden）→ 资源告警（设了 `commands.resources` 时，只告警）→
 bench `{{bench}}`（设了 `commands.fingerprint` 时只跑指纹与本线起点不同的 case），快速 bench `{{bench_quick}}`。
 
 ## 已有工具

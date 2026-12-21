@@ -1412,16 +1412,34 @@ def _verify_carry(st: State, wts: dict, ctx: dict, run_dir: Path, commit: str, p
     return {"cum": cum, "v": n, "same": len(cum), "changed": len(cases) - len(cum)}
 
 
-def _rounds3(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int, carried: dict, seed: int) -> tuple:
+def _unclear(st: State, arms: list, carried: dict, cases: list) -> list:
+    """用户 12-20: after the first two rounds, the cases a three-arm measurement cannot call yet: increment |Δ|
+    between verify.decide_lo and verify.decide_hi (around the min_improve / max_case_regress bars); every timed case
+    when the aggregate increment is within decide_lo of a verdict bar."""
+    t = st.task
+    lo, hi = float(t["verify"].get("decide_lo", 0.01)), float(t["verify"].get("decide_hi", 0.04))
+    res = analyze_rounds(arms, "P", "B", t["metric"], cases, carried_entries(carried, True))
+    timed = sorted(c for c, d in res["per_case"].items() if not d.get("carried"))
+    sp, noise, mi = res["speedup"], res["noise"] or 0.0, float(t["metric"].get("min_improve", 0.02))
+    if sp and min(abs(sp - 1 - max(mi, 2 * noise)), abs(sp - 1 + max(0.01, 2 * noise))) < lo:
+        return timed
+    return [c for c in timed if lo < abs(res["per_case"][c]["speedup"] - 1) < hi]
+
+
+def _rounds3(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int, carried: dict, seed: int,
+             fixed: bool = False) -> tuple:
     """The rounds of a three-arm measurement (A P B / B P A alternating); a round times only the cases that still need
-    one (MF_CASES when not all). 用户 12-20: carried cases (same path fingerprint as the previous milestone) are not
-    timed, except verify.sentinels of them in the first round: when one's increment is off by more than case_bar()
-    the fingerprints are not trusted and every case is timed. Returns (verdict, reason, arms, info)."""
+    one (MF_CASES when not all). 用户 12-20: every case 2 rounds first (one A P B, one B P A), then only the unclear
+    ones (_unclear) up to `pairs`; `fixed` (an explicit --pairs): every case `pairs` rounds. Carried cases (same path
+    fingerprint as the previous milestone) are not timed, except verify.sentinels of them in the first round: when
+    one's increment is off by more than case_bar() the fingerprints are not trusted and every case is timed.
+    Returns (verdict, reason, arms, info)."""
     t = st.task
     cases, carried = list(st.freeze["baseline"]), dict(carried)
     k = int(t["verify"].get("sentinels", 2) or 0)
     sentinels = sorted(random.Random(seed).sample(sorted(carried), min(k, len(carried)))) if k > 0 else []
-    need = {c: pairs for c in cases if c not in carried}
+    coarse = pairs if fixed else min(2, pairs)
+    need = {c: coarse for c in cases if c not in carried}
     have = {c: 0 for c in cases}
     arms, redone, info, ref0 = [], [], {}, _freeze_ref(st)
     r, verdict, reason = 0, None, ""
@@ -1429,7 +1447,14 @@ def _rounds3(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: in
         todo = [c for c in cases if have[c] < need.get(c, 0)]
         sent = sentinels if r == 0 else []
         if not todo and not sent:
-            break
+            if "refined" in info or pairs <= coarse or not need:
+                break
+            info["refined"] = _unclear(st, arms, carried, cases)
+            if info["refined"]:
+                print(f"[mf] 先粗后细：{coarse} 轮后看不清的 {len(info['refined'])} 个 case 补到 {pairs} 轮："
+                      f"{'、'.join(info['refined'][:6])}{' …' if len(info['refined']) > 6 else ''}", flush=True)
+            need.update({c: pairs for c in info["refined"]})
+            continue
         r += 1
         want = set(todo) | set(sent)
         req = None if want >= set(cases) else sorted(want)
@@ -1465,7 +1490,7 @@ def _rounds3(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: in
                 info["fp_distrust"] = (f"哨兵 {'、'.join(f'{c} {ratio[c]:.3f}×' for c in bad)} 的增量偏离超过 "
                                        f"{render.pctg(bar)}：不信指纹，全部计时")
                 print(f"[mf] {info['fp_distrust']}", flush=True)
-                need.update({c: pairs for c in carried})
+                need.update({c: coarse for c in carried})
                 have.update({c: 1 for c in sent})
                 carried = {}
     info.update(carried=carried, redone=redone)
@@ -1528,13 +1553,14 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
             with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "verify"), gpu_cfg=t["gpu"],
                        prefer=a.gpu if a.gpu is not None else st.freeze.get("gpu"), wait_s=t["gpu"].get("wait_s", 3600)) as L:
                 common.update(L.gpu_fields())
-                verdict, reason, arms, info = _rounds3(st, ctx, L, run_dir, timeout, pairs, carry.get("cum") or {}, seed)
+                verdict, reason, arms, info = _rounds3(st, ctx, L, run_dir, timeout, pairs, carry.get("cum") or {}, seed,
+                                                       fixed=bool(getattr(a, "fixed", False)))
             carried = info["carried"]
             if info["redone"]:
                 common["redone"] = info["redone"]
             if carried:
                 common.update(carried=sorted(carried), carried_v=carry["v"])
-            for key in ("sentinels", "fp_distrust"):
+            for key in ("sentinels", "fp_distrust", "refined"):
                 if info.get(key):
                     common[key] = info[key]
             atomic_write(run_dir / "abba.json", json.dumps(
@@ -1565,10 +1591,11 @@ def carried_entries(carried: dict, against) -> dict:
 
 
 def verify_commit(st: State, lane: str, at: dict, against=None, against_ms=None, both=False, pairs=None, gpu=None,
-                  timeout=None) -> None:
-    """Verify a candidate for `mf ms prep` (an attempt, or an integration lane's head that never ran `mf try`)."""
+                  timeout=None, fixed=False) -> None:
+    """Verify a candidate for `mf ms prep` (an attempt, or an integration lane's head that never ran `mf try`).
+    fixed: the rounds were given (--pairs), so a three-arm run times every case that many rounds."""
     ln = _lane(st, lane)
-    a = argparse.Namespace(lane=lane, pairs=pairs, gpu=gpu, timeout=timeout)
+    a = argparse.Namespace(lane=lane, pairs=pairs, gpu=gpu, timeout=timeout, fixed=fixed)
     with _lane_lock(st, f"_verify-{lane}"):
         if both:
             return _verify3_locked(a, st, ln, at, at["commit"], st.freeze["base"], against, against_ms)
@@ -2258,8 +2285,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--verify-why", help="user-approved reason to use the latest of disagreeing repeated measurements")
     s.add_argument("--golden-why", help="why golden rows whose error grew beyond tests.golden_growth are acceptable "
                                         "(goes on the card)")
-    s.add_argument("--pairs", type=int, help="rounds of the acceptance measurement (ABBA pairs or three-arm rounds; "
-                                             "default verify.pairs, maint milestones verify.pairs_maint)")
+    s.add_argument("--pairs", type=int, help="rounds of the acceptance measurement (ABBA pairs or three-arm rounds); "
+                                             "default verify.pairs, maint milestones verify.pairs_maint, and a three-arm "
+                                             "run times every case 2 rounds first and only the unclear ones up to that; "
+                                             "--pairs N: every case N rounds")
     s.add_argument("--gpu", type=int)
     s.add_argument("--timeout", type=int)
     s = ms_cmd("review", "record the closing review: missing tests and the card; at the --final milestone also the entry "

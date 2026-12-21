@@ -90,9 +90,12 @@ DEFAULTS = {
     "freeze": {"repeats": 1, "idle_machine": True},
     # pairs_maint: ABBA rounds of prep's verify for a maint milestone without --pairs (用户 12-18: a maintenance
     # milestone only has to show it is not slower); sentinels (用户 12-20): cases with an unchanged path fingerprint
-    # timed anyway in the first round of a three-arm measurement, to check that the fingerprints can be trusted
+    # timed anyway in the first round of a three-arm measurement, to check that the fingerprints can be trusted;
+    # decide_lo / decide_hi (用户 12-20): a three-arm measurement times every case 2 rounds, then only the unclear ones
+    # up to pairs (pairs_maint): increment |Δ| between the two, or the aggregate within decide_lo of a verdict bar
     "verify": {"pairs": 4, "pairs_maint": 2, "clean": "fd", "max_case_regress": 0.02, "max_noise": 0.03,
-               "max_regime": 0.02, "regime_retries": 8, "regime_wait_s": 300, "sentinels": 2},
+               "max_regime": 0.02, "regime_retries": 8, "regime_wait_s": 300, "sentinels": 2, "decide_lo": 0.01,
+               "decide_hi": 0.04},
     # only "ask" has an effect: that phase waits for the user's answer (mf brief --ask, then mf decide); any other
     # value (notify) is the same as leaving the key out
     "gates": {"spec": "ask", "plan": "ask", "integrate": "notify", "report": "notify"},

@@ -24,6 +24,24 @@ def git(*args, cwd=None) -> str:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
 
 
+def knob_repo(repo) -> None:
+    """The toy repo plus LARGE, a knob only the large case feels; the bench (noise 0.1%) prints the MF_CASES it got;
+    fp.py prints path fingerprints from the first SPEED line (not a later one) and LARGE."""
+    k, b = repo / "kernel.py", repo / "bench.py"
+    k.write_text(k.read_text() + "LARGE = 1.0\n")
+    b.write_text(b.read_text().replace("base_us / kernel.SPEED", "base_us / kernel.SPEED / (kernel.LARGE if case == "
+                                       "'large' else 1)").replace("for case,", "print('# MF_CASES=' + "
+                                                                  "os.environ.get('MF_CASES', ''))\nfor case,")
+                 .replace("rng.gauss(0, 0.005)", "rng.gauss(0, 0.001)"))
+    (repo / "fp.py").write_text(
+        "import hashlib, re\nsrc = open('kernel.py').read()\n"
+        "h = lambda *n: hashlib.sha256('|'.join(re.search('^%s = .*$' % x, src, re.M).group(0) for x in n).encode())"
+        ".hexdigest()[:12]\nprint('MF_FP case=small fp=' + h('SPEED'))\nprint('MF_FP case=medium fp=' + h('SPEED'))\n"
+        "print('MF_FP case=large fp=' + h('SPEED', 'LARGE'))\n")
+    git("add", "-A", cwd=repo)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "knob + fingerprint tool", cwd=repo)
+
+
 class MilestoneBase(Base):
     def setUp(self):
         super().setUp()
@@ -1018,18 +1036,7 @@ class MilestoneTest(MilestoneBase):
         (the frozen values, or the start milestone's candidate arm); the three-arm acceptance measurement does not time
         the cases whose fingerprint is the previous milestone's (increment 1.000, cumulative carried), except
         verify.sentinels of them in the first round: one off by more than the bar and every case is timed."""
-        k, b = self.repo / "kernel.py", self.repo / "bench.py"
-        k.write_text(k.read_text() + "LARGE = 1.0\n")  # a knob only the large case feels
-        b.write_text(b.read_text().replace("base_us / kernel.SPEED", "base_us / kernel.SPEED / (kernel.LARGE if case == "
-                                           "'large' else 1)").replace("for case,", "print('# MF_CASES=' + "
-                                                                      "os.environ.get('MF_CASES', ''))\nfor case,"))
-        (self.repo / "fp.py").write_text(  # sees the first SPEED line (not a later one) and LARGE
-            "import hashlib, re\nsrc = open('kernel.py').read()\n"
-            "h = lambda *n: hashlib.sha256('|'.join(re.search('^%s = .*$' % x, src, re.M).group(0) for x in n).encode())"
-            ".hexdigest()[:12]\nprint('MF_FP case=small fp=' + h('SPEED'))\nprint('MF_FP case=medium fp=' + h('SPEED'))\n"
-            "print('MF_FP case=large fp=' + h('SPEED', 'LARGE'))\n")
-        git("add", "-A", cwd=self.repo)
-        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "knob + fingerprint tool", cwd=self.repo)
+        knob_repo(self.repo)
         tdir = self.ready()
         self.configure()
         self.ok("set", "t1", "commands.fingerprint=python3 fp.py")
@@ -1090,6 +1097,43 @@ class MilestoneTest(MilestoneBase):
         arms = json.loads((Path(inc["run"]) / "abba.json").read_text())["arms"]
         self.assertEqual([(x["round"], x["cases"]) for x in arms][3:], [(2, ["large"])] * 3)  # round 1 had everything
         self.assertIn("2 个 case 指纹未变、沿用 V", render.how_measured(inc))
+        self.assertIn("审计通过", self.ok("report", "t1"))
+
+    def test_acceptance_measurement_refines_only_the_unclear_cases(self):
+        """用户 12-20: the three-arm measurement times every case 2 rounds (one A P B, one B P A), then only the cases it
+        cannot call yet (increment |Δ| between verify.decide_lo and decide_hi, MF_CASES) up to verify.pairs; each case
+        keeps its own rounds; an explicit --pairs N times every case N rounds."""
+        knob_repo(self.repo)
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", "verify.pairs=4")
+        self.edit(tdir, "L1", r"^LARGE = .*", "LARGE = 1.5")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "large 1.5")
+        self.ok("ms", "plan", "t1", "M1", "--title", "large", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "large a bit", "--type", "perf", "--expect", "1.01", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")
+        self.ok("ms", "close", "t1", "M1", "--next", "M2")
+        self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "M1")
+        self.ok("lane", "new", "t1", "L2", "--direction", "large +2.5%")
+        self.edit(tdir, "L2", r"^LARGE = .*", "LARGE = 1.5375")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "large +2.5%")
+        rc, out = mf("ms", "prep", "t1", "M2", "--lane", "L2")
+        self.assertEqual(rc, 3, out)  # +0.8% overall is no gain for a perf milestone; the measurement is what we look at
+        self.assertIn("先粗后细：2 轮后看不清的 1 个 case 补到 4 轮：large", out)
+        cum, inc = self.st().verifies[-2:]
+        self.assertEqual((inc["refined"], inc["rounds"], inc["pairs"]), (["large"], {"min": 2, "max": 4}, 4))
+        self.assertEqual({c: d["rounds"] for c, d in inc["per_case"].items()}, {"large": 4, "medium": 2, "small": 2})
+        self.assertEqual(len(cum["per_case"]["large"]["ratios"]), 4)
+        arms = json.loads((Path(inc["run"]) / "abba.json").read_text())["arms"]
+        self.assertEqual([x["cases"] for x in arms], [None] * 6 + [["large"]] * 6)
+        self.assertIn("三方交替 2–4 轮（先粗后细）", render.how_measured(inc))
+        p = tdir / "wt" / "L2" / "kernel.py"
+        p.write_text(p.read_text() + "# again\n")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "same, other code")
+        mf("ms", "prep", "t1", "M2", "--lane", "L2", "--attempt", self.st().attempts[-1]["n"], "--pairs", "3")
+        inc = self.st().verifies[-1]
+        self.assertEqual((inc["rounds"], inc.get("refined")), ({"min": 3, "max": 3}, None))
         self.assertIn("审计通过", self.ok("report", "t1"))
 
     def test_bootstrap_new_operator_then_freeze_at_m0(self):
@@ -1724,7 +1768,7 @@ class ToyDemoTest(Base):
         msg = {m["id"]: git("log", "-1", "--format=%B", m["close"]["commit"], cwd=w / "repo") for m in st.closed_ms}
         self.assertNotIn("入口文档", msg["M1"])  # the card only: the entry document is written at the last milestone
         self.assertIn("入口文档（渲染版", msg["M2"])
-        self.assertIn("三方交替 4 轮", msg["M2"])
+        self.assertIn("三方交替 2 轮", msg["M2"])  # 用户 12-20: a clear +10% needs no more than the first two rounds
         self.assertEqual(st.milestones["M2"]["close"]["golden"]["rows"], 2)
         self.assertEqual(st.milestones["M2"]["prep"]["static"]["rc"], 0)
         self.assertIn("- 通过：事件日志未被改动", (st.dir / "REPORT.md").read_text())

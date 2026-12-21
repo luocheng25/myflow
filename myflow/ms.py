@@ -1507,7 +1507,7 @@ def cmd_prep(a):
                 pairs = a.pairs
                 if pairs is None and m["type"] == "maint":  # 用户 12-18: a maintenance milestone only shows it is not slower
                     pairs = int(t["verify"].get("pairs_maint") or 0) or None
-                kw = dict(pairs=pairs, gpu=a.gpu, timeout=a.timeout)
+                kw = dict(pairs=pairs, gpu=a.gpu, timeout=a.timeout, fixed=a.pairs is not None)
                 if not cumv and need_inc:
                     print(f"[mf] 验收：一次三方交替测量（冻结基线 / {prev_label(st)} / 候选），同时得到累计与增量 …", flush=True)
                     cli.verify_commit(st, lane, at, against=parent, against_ms=prev_ms, both=True, **kw)

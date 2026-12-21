@@ -29,9 +29,9 @@
     "mode": "mf"
   },
   "perf": {
-    "_doc": "Display only (not the contract). Tables show TB/s and TFLOPS of every implementation compared when the bench prints flops= / bytes= (per call) on MF_METRIC and MF_REF lines; peaks give the share of peak (here MI308X: HBM 5.3 TB/s, FP8 dense ~606 TFLOPS). A frozen bench that prints throughput elsewhere: extract = {tbps|tflops|ref_tbps|ref_tflops: regex with named groups case and value}.",
-    "peak_tbps": 5.3,
-    "peak_tflops": 606,
+    "_doc": "Display only (not the contract). Tables show TB/s and TFLOPS of every implementation compared when the bench prints flops= / bytes= (per call) on MF_METRIC and MF_REF lines; peaks give the share of peak. 用户 12-21: peak_tflops / peak_tbps are this machine's reachable peaks measured by skills/myflow-kernel-opt/peak.py (mf run <task> -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py, once per machine and dtype; its last line is the mf set to copy), not the datasheet: peak_tflops is the GEMM of the task's dtype (mm_bf16 / mm_fp16 / mm_fp8), peak_tbps is read (copy for a kernel that reads and writes about equally). Here MI300X: mm_fp8 1172 TFLOPS, read 3.88 TB/s. A frozen bench that prints throughput elsewhere: extract = {tbps|tflops|ref_tbps|ref_tflops: regex with named groups case and value}.",
+    "peak_tbps": 3.88,
+    "peak_tflops": 1172,
     "extract": {}
   },
   "env": {

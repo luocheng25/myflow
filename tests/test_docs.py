@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import subprocess
+import sys
 import unittest
 
 from test_milestones import MilestoneBase
@@ -340,6 +343,23 @@ class SkillCopyTest(unittest.TestCase):
         lines = "\n" + "\n".join(ln.strip() for ln in lane.splitlines()) + "\n"
         for rule in rules:
             self.assertIn("\n" + "\n".join(ln.strip() for ln in rule.splitlines()) + "\n", lines, rule[:40])
+
+    def test_peak_script_shows_its_usage_without_a_gpu(self):
+        """用户 12-21: skills/myflow-kernel-opt/peak.py measures the reachable peak on a GPU and ends with the mf set line
+        of perf.peak_tflops / perf.peak_tbps; its --help and that line need neither a GPU nor torch."""
+        r = subprocess.run([sys.executable, str(PKG_ROOT / "skills" / "myflow-kernel-opt" / "peak.py"), "--help"],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for needle in ("MF_PEAK name= value= unit= [shape=]", "mf run <task> -- python3", "--dtypes", "--mnk", "--gib",
+                       "--iters", "perf.peak_tflops"):
+            self.assertIn(needle, " ".join(r.stdout.split()))
+        spec = importlib.util.spec_from_file_location("peak", PKG_ROOT / "skills" / "myflow-kernel-opt" / "peak.py")
+        peak = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(peak)  # no torch: that is imported only to measure
+        line = peak.set_line({"mm_bf16": 669.4, "mm_fp8": 1172.1, "read": 3.88, "copy": 3.81}, ["fp8", "bf16"], "t1")
+        self.assertTrue(line.startswith("mf set t1 perf.peak_tflops=1172.1 perf.peak_tbps=3.88   # "), line)
+        self.assertIn("bf16 任务用 mm_bf16 669.4、fp8 任务用 mm_fp8 1172.1（这里填的是 mm_fp8）", line)
+        self.assertIn("peak_tbps 默认取 read，读写各半的 kernel 用 copy 3.81", line)
 
 
 if __name__ == "__main__":

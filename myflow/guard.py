@@ -451,7 +451,7 @@ def needs_you(al: list) -> list:
 def refusal(st, kind: str = "try", lane=None):
     """Reason to refuse starting new work, or None. Agents see this as exit code 3."""
     b = st.task["budget"]
-    if kind == "try" and st.stop:
+    if kind in ("try", "ab") and st.stop:
         return f"已请求停止：{st.stop['reason']}（进入集成/报告）"
     if not st.freeze:
         return "尚未冻结基线：先 mf freeze"

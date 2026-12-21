@@ -437,6 +437,50 @@ def parse_fp(text: str) -> dict:
 
 
 _REF_LINE = re.compile(r"^\s*MF_REF\s+(.*)$", re.M)
+_AB_LINE = re.compile(r"^\s*MF_AB\s+(.*)$", re.M)
+
+
+def parse_ab(text: str) -> dict:
+    """用户 12-21 (A4): the output of commands.ab, one `MF_AB case=<c> a=<reference> b=<candidate>` line per case per
+    round -> {case: [(a, b), ...]} in the order printed; lines without a positive finite a and b are skipped."""
+    out = {}
+    for m in _AB_LINE.finditer(text):
+        kv = {k: v.strip('"') for k, v in _KV.findall(m.group(1))}
+        try:
+            a, b = float(kv["a"]), float(kv["b"])
+        except (KeyError, ValueError):
+            continue
+        if kv.get("case") and math.isfinite(a) and math.isfinite(b) and a > 0 and b > 0:
+            out.setdefault(kv["case"], []).append((a, b))
+    return out
+
+
+def iqr(values) -> tuple:
+    """用户 12-21 (B3): (low, high) of paired ratios: the interquartile range (inclusive quartiles, as numpy's default
+    percentile), or min–max with fewer than 4 values."""
+    v = sorted(values)
+    if len(v) < 4:
+        return v[0], v[-1]
+    q = statistics.quantiles(v, n=4, method="inclusive")
+    return q[0], q[2]
+
+
+CALL_ZH = {"faster": "快", "flat": "持平", "slower": "慢"}
+
+
+def case_call(ratios, sp: float, up: float, down: float) -> str:
+    """用户 12-21 (B3): one case of a paired comparison (ratios > 1 = the candidate is better): "faster" when the
+    median paired ratio sp is at least 1 + up, "slower" when at most 1 - down, else "flat"; and "flat" whatever the
+    median when the ratios' IQR (min–max under 4 values) crosses 1.0: neither faster nor slower."""
+    if ratios:
+        lo, hi = iqr(ratios)
+        if lo <= 1.0 <= hi:
+            return "flat"
+    if sp >= 1 + up:
+        return "faster"
+    if sp <= 1 - down:
+        return "slower"
+    return "flat"
 _TO_US = {"ns": 1e-3, "us": 1.0, "ms": 1e3, "s": 1e6}
 PERF_EXTRACT = ("tbps", "tflops", "ref_tbps", "ref_tflops")
 

@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from myflow import cli, guard, kb, render  # noqa: E402
 from myflow.core import MfError, State, append_event, task_dir_of  # noqa: E402
-from myflow.runner import Lease, combine_perf, parse_metrics, parse_perf, speedup  # noqa: E402
+from myflow.runner import Lease, case_call, combine_perf, iqr, parse_ab, parse_metrics, parse_perf, speedup  # noqa: E402
 
 
 def mf(*args) -> tuple:
@@ -274,6 +274,53 @@ class FlowTest(Base):
         self.edit(tdir, "P", r"^SPEED = .*", "SPEED = 0.8")
         self.assertNotIn("慢超", self.ok("try", "t1", "--lane", "P", "--idea", "without x"))  # slower by design
         self.assertNotIn("回退", self.ok("digest", "t1"))
+
+    def test_quick_ab_compares_the_lane_change_in_one_process(self):
+        """用户 12-21 (A4): mf ab snapshots the lane's change as mf try does, puts it and the reference (default: the
+        lane's start) in two clean worktrees and runs commands.ab once with MF_AB_A / MF_AB_B, MF_CASES and
+        MF_AB_ROUNDS (default 24); per case the median paired ratio, its IQR and 快 / 持平 / 慢. Recorded as ab:
+        progress, never an attempt. Without --cases it compares the cases whose path fingerprint differs (all frozen
+        cases without commands.fingerprint). commands.ab is no part of the contract; unset, mf ab says how to write
+        it."""
+        tdir = self.ready()
+        rc, out = mf("ab", "t1", "--lane", "L1", "--idea", "x")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("MF_AB case=<名> a=<参照值> b=<候选值>", out)
+        out = self.ok("set", "t1", f"commands.ab=python3 {ROOT / 'examples' / 'toy' / 'ab.py'}")
+        self.assertNotIn("重新 mf freeze", out)
+        self.assertTrue(self.st().contract_ok)
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.25")
+        out = self.ok("ab", "t1", "--lane", "L1", "--idea", "speed 1.25", "--rounds", "6")
+        self.assertIn("AB1 [L1] 通过 快 3 · 持平 0 · 慢 0（对 lane 起点 ", out)
+        st = self.st()
+        ab, ln = st.abs[-1], st.lanes["L1"]
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ln["wt"], capture_output=True, text=True).stdout.strip()
+        self.assertEqual((ab["n"], ab["status"], ab["ref"]), (1, "pass", ln["start"]))
+        self.assertEqual(ab["commit"], head)  # the snapshot of the lane's change
+        self.assertEqual(ab["cases"], ["large", "medium", "small"])  # no commands.fingerprint: every frozen case
+        self.assertEqual({c: (d["n"], d["call"]) for c, d in ab["per_case"].items()},
+                         {c: (6, "faster") for c in ("small", "medium", "large")})
+        self.assertAlmostEqual(ab["per_case"]["large"]["speedup"], 1.25, delta=0.02)
+        log = Path(ab["log"]).read_text()
+        self.assertIn(f"# A={tdir / 'wt' / '_ab-L1-a'} B={tdir / 'wt' / '_ab-L1-b'} cases=large,medium,small", log)
+        self.assertIn("SPEED = 1.0", (tdir / "wt" / "_ab-L1-a" / "kernel.py").read_text())
+        self.assertEqual((st.attempts, ln["abs"][-1]["n"], ab["t"] in st.progress_ts), ([], 1, True))
+        self.assertIn("AB1 通过 快3 持平0 慢0 对 lane 起点 speed 1.25", self.ok("status", "t1", "--lane", "L1"))
+        out = self.ok("ab", "t1", "--lane", "L1", "--idea", "small only", "--cases", "small", "--ref", ln["start"])
+        self.assertEqual((self.st().abs[-1]["cases"], self.st().abs[-1]["rounds"]), (["small"], 24))
+        self.assertIn(f"（对 {ln['start'][:10]}，每个 case 24 轮", out)
+        # the path fingerprints pick the cases: only small runs the code SPEED is in
+        self.ok("set", "t1", "commands.fingerprint=h=$(grep -E '^SPEED = ' kernel.py | sha256sum | cut -c1-12); "
+                             "echo MF_FP case=small fp=$h; echo MF_FP case=medium fp=m0; echo MF_FP case=large fp=l0")
+        self.ok("freeze", "t1")
+        out = self.ok("ab", "t1", "--lane", "L1", "--idea", "by fingerprint", "--rounds", "4")
+        self.assertEqual(self.st().abs[-1]["cases"], ["small"])
+        self.assertIn("比哪些 case：路径指纹变了的 1 个 case（其余 2 个两版相同）", out)
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.0")
+        rc, out = mf("ab", "t1", "--lane", "L1", "--idea", "back to 1.0")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("路径指纹全部相同：没有受影响的 case", out)
+        self.assertEqual(self.st().attempts, [])
 
     def test_try_extra_runs_the_other_tests_too(self):
         """用户 12-18: `mf try --extra` also runs commands.verify_extra (the other coverage tests) after the basic ones,
@@ -686,6 +733,20 @@ class UnitTest(Base):
         self.assertEqual(render.tput(1.704, 5.3), "1.70 (32.2%)")
         with self.assertRaises(MfError):
             parse_perf("", {"extract": {"gbps": "x"}})
+
+    def test_ab_lines_iqr_and_the_call_of_a_case(self):
+        """用户 12-21 (A4 / B3): MF_AB lines per case; the IQR of paired ratios (min–max under 4 values); a case is
+        faster / slower beyond the bars only when its IQR stays on one side of 1.0, otherwise flat."""
+        text = "MF_AB case=a a=10 b=8\nnoise\n MF_AB case=a a=10 b=9 x=1\nMF_AB case=b a=0 b=1\nMF_AB case=c a=2\n"
+        self.assertEqual(parse_ab(text), {"a": [(10.0, 8.0), (10.0, 9.0)]})
+        self.assertEqual(iqr([1.2, 0.9, 1.0]), (0.9, 1.2))
+        self.assertEqual(iqr([1.0, 2.0, 3.0, 4.0]), (1.75, 3.25))
+        self.assertEqual(case_call([1.10, 1.08, 1.12, 1.09], 1.095, 0.02, 0.02), "faster")
+        self.assertEqual(case_call([0.90, 0.95, 0.93, 0.94], 0.935, 0.02, 0.02), "slower")
+        self.assertEqual(case_call([0.90, 1.04, 1.06, 1.08, 1.30], 1.06, 0.02, 0.02), "faster")  # IQR 1.04–1.08
+        self.assertEqual(case_call([0.90, 0.97, 1.06, 1.08, 1.30], 1.06, 0.02, 0.02), "flat")  # IQR across 1.0
+        self.assertEqual(case_call([0.97, 1.05], 1.01, 0.02, 0.02), "flat")  # min–max across 1.0
+        self.assertEqual(case_call([1.01, 1.012, 1.011, 1.013], 1.0115, 0.02, 0.02), "flat")  # below the bar
 
     def test_exclusive_lease_serializes(self):
         order = []

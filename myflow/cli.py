@@ -25,15 +25,15 @@ from pathlib import Path
 
 from myflow import __version__, golden, guard, kb, render
 from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, MfError, MfRefused, State,
-                         append_event, atomic_write, audit_chain, contract_hash, file_hash, flocked, gate_key, get_key,
-                         goalposts, lang_rule, refreezes, register, registry, save_task, set_key, sha16, task_dir_of,
-                         CONFIG_KEYS, config_path, load_config, setting, tasks_root)
+                         append_event, atomic_write, audit_chain, contract_hash, file_hash, flocked, gate_key, geomean,
+                         get_key, goalposts, lang_rule, refreezes, register, registry, save_task, set_key, sha16,
+                         task_dir_of, CONFIG_KEYS, config_path, load_config, setting, tasks_root)
 from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_worktree, git, is_ancestor, is_repo, merge,
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
                            tree_blobs, write_patch)
-from myflow.runner import (Lease, analyze_abba, analyze_rounds, build_env, combine_runs, expand, gate_passes,
-                           gate_snapshot, install_signal_handlers, lease_holders, parse_fp, parse_metrics, parse_perf,
-                           parse_pool, run_cmd, smi_snapshot, speedup, tail)
+from myflow.runner import (CALL_ZH, Lease, analyze_abba, analyze_rounds, build_env, case_call, combine_runs, expand,
+                           gate_passes, gate_snapshot, install_signal_handlers, iqr, lease_holders, parse_ab, parse_fp,
+                           parse_metrics, parse_perf, parse_pool, purge_pycache, run_cmd, smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
 # user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
@@ -1228,6 +1228,184 @@ def _try_locked(a, st: State, ln: dict, kind: str):
     _after(tdir, a.lane)
 
 
+AB_ROUNDS = 24  # 用户 12-21 (A4): rounds per case of mf ab without --rounds (MF_AB_ROUNDS)
+AB_HOWTO = ("commands.ab 没有设置。mf ab 跑任务自己写的同进程交替 A/B 脚本，只比受影响的 case（几十秒；有收益再 mf try）。"
+            "写法：{mf} set {task} commands.ab='python3 {{task_dir}}/tools/ab.py'（不进度量契约，设了不用重新冻结）。"
+            "脚本从 MF_AB_A（参照）与 MF_AB_B（候选）两个 worktree 各加载一份实现，在同一进程里对 MF_CASES 的每个 case "
+            "交替计时 MF_AB_ROUNDS 轮，每轮每个 case 打印一行 MF_AB case=<名> a=<参照值> b=<候选值>（与 bench 的 MF_METRIC "
+            "同一指标）；占卡，mf 按 bench 的方式租卡")
+
+
+def cmd_ab(a):
+    """用户 12-21 (A4): a quick A/B before a full mf try. The lane's current change is snapshotted as mf try does; the
+    reference (--ref, default the lane's start) and that snapshot go into two clean worktrees; commands.ab, the
+    task's own in-process alternating A/B script, runs on GPUs leased as for the bench with MF_AB_A / MF_AB_B (the two
+    worktrees), MF_CASES and MF_AB_ROUNDS. Per case the median paired ratio, its IQR and 快 / 持平 / 慢 (case_call).
+    Recorded as event ab: progress, never an attempt (budget, stall count, best self-test) nor an acceptance number."""
+    tdir = task_dir_of(a.task)
+    st = State(tdir)
+    ln = _lane(st, a.lane)
+    if not (st.task["commands"].get("ab") or "").strip():
+        raise MfError(AB_HOWTO.format(mf=MF, task=st.id))
+    why = guard.refusal(st, "ab", a.lane)
+    if why:
+        raise MfRefused(why)
+    if ln["status"] != "active":
+        raise MfRefused(f"lane {a.lane} is {ln['status']}; reactivate with mf lane set --status active")
+    why = approach_refusal(st, ln)
+    if why:
+        raise MfRefused(why)
+    if a.rounds < 1:
+        raise MfError("--rounds must be at least 1")
+    with _lane_lock(st, a.lane):
+        return _ab_locked(a, st, ln)
+
+
+def _ab_cases(st: State, a, wts: dict, ctx: dict, run_dir: Path, ref: str, commit: str) -> tuple:
+    """The cases mf ab compares and why: --cases; else (commands.fingerprint) those whose path fingerprint differs
+    between the reference and the candidate; else every frozen case."""
+    given = [c.strip() for c in (a.cases or "").split(",") if c.strip()]
+    if given:
+        return list(dict.fromkeys(given)), "--cases"
+    frozen = render.case_order(st.freeze["baseline"])
+    if not fp_cmd(st):
+        return frozen, "全部冻结的 case（没有 commands.fingerprint）"
+    fa, how_a = fp_of(st, ref, wt=wts["A"], ctx=ctx["A"], out_dir=run_dir / "fingerprint-A")
+    fb, how_b = fp_of(st, commit, wt=wts["B"], ctx=ctx["B"], out_dir=run_dir / "fingerprint-B") if fa is not None else \
+        (None, "")
+    if fa is None or fb is None:
+        return frozen, f"全部冻结的 case（指纹算不出：{how_a if fa is None else how_b}）"
+    changed = [c for c in frozen if not (fa.get(c) and fa[c] == fb.get(c))]
+    if not changed:
+        raise MfError("参照与候选的路径指纹全部相同：没有受影响的 case（同样的 kernel、ISA 与 launch 参数不会变快或变慢）；"
+                      "确实要比就用 --cases a,b 指定")
+    return changed, f"路径指纹变了的 {len(changed)} 个 case（其余 {len(frozen) - len(changed)} 个两版相同）"
+
+
+def _ab_locked(a, st: State, ln: dict):
+    tdir, t = st.dir, st.task
+    wt = Path(ln["wt"])
+    ignore = DEFAULT_IGNORE + list(t["scope"].get("ignore") or [])
+    oracle, scope, tests = _oracle_check(st, ln, wt, _scope_base(st, ln), ignore)
+    if oracle or scope:
+        raise MfRefused(f"lane {a.lane} 的改动碰了受保护 / 范围外的文件（{'; '.join((oracle + scope)[:5])}）：mf ab 不比这样的代码，"
+                        "先撤销")
+    commit = snapshot(wt, t["scope"]["allow"], ignore, f"mf {st.id}/{a.lane}: ab {a.idea[:100]}", t["scope"]["protect"],
+                      also=tests)
+    ref = _resolve_commit(st, a.ref) if a.ref else ln["start"]
+    ref_label = a.ref or "lane 起点"
+    if ref == commit:
+        raise MfError(f"参照与候选是同一个提交 {commit[:10]}：lane 还没有改动（或 --ref 指向了它）")
+    repo, timeout = Path(t["repo"]), _timeout(st, a)
+    run_dir = _run_dir(st, a.lane, "ab")
+    wts = {k: tdir / "wt" / f"_ab-{a.lane}-{k.lower()}" for k in "AB"}
+    for k, c in (("A", ref), ("B", commit)):  # git-ignored build output stays: the A/B reuses what was compiled
+        ensure_worktree(repo, wts[k], c)
+        if git(["rev-parse", "HEAD"], wts[k]) != c or git(["status", "--porcelain"], wts[k]):
+            reset_detached(wts[k], c, "fd")
+    ctx = {k: _ctx(st, f"_ab-{a.lane}", wts[k], run_dir) for k in "AB"}
+    data = {"idea": a.idea, "ref": ref, "ref_label": ref_label, "commit": commit, "rounds": a.rounds,
+            "run": str(run_dir)}
+    append_event(tdir, "run.start", f"ab {a.lane}: {a.idea[:80]}", lane=a.lane, by="mf", run=run_dir.name,
+                 timeout=timeout * 2 + (timeout if fp_cmd(st) else 0))
+    try:
+        if t["commands"].get("setup"):
+            for k in "AB":
+                r = run_cmd(expand(t["commands"]["setup"], ctx[k]), wts[k], build_env(t, ctx[k]),
+                            run_dir / f"setup-{k}" / "out.log", timeout)
+                if r["rc"] != 0:
+                    raise MfError(f"setup 在 {wts[k].name} 失败（rc={r['rc']}）：{r['log']}\n{tail(r['log'])}")
+        cases, data["selected"] = _ab_cases(st, a, wts, ctx, run_dir, ref, commit)
+        data["cases"] = cases
+        with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "ab"), gpu_cfg=t["gpu"],
+                   wait_s=t["gpu"].get("wait_s", 3600)) as L:
+            r = _ab_run(st, dict(ctx["B"], **L.gpu_fields()), L, wts, cases, a.rounds, run_dir, timeout)
+    finally:
+        append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
+    data.update(_slim(r))
+    per, missing = _ab_compare(st, parse_ab(Path(r["log"]).read_text(encoding="utf-8", errors="replace")), cases)
+    status = "timeout" if r["timeout"] else "error" if r["rc"] != 0 else PASS
+    if status == PASS and not per:
+        status, data["problems"] = "error", ["没有解析到 MF_AB 行（每轮每个 case 一行 MF_AB case=<名> a=<参照值> b=<候选值>）"]
+    elif status == PASS and not r["gate_ok"]:
+        status = "gate_failed"
+    elif status == PASS and missing:
+        status = "incomplete"
+    sp = {c: d["speedup"] for c, d in per.items()}
+    data.update(per_case=per, missing=missing, geomean=round(geomean(sp.values()), 6) if sp else None,
+                calls={k: sum(1 for d in per.values() if d["call"] == k) for k in CALL_ZH})
+    ev = append_event(tdir, "ab", a.idea[:200], lane=a.lane, by="mf", counter="ab", status=status, **data)
+    _ab_print(st, ev["data"], a.lane)
+    _after(tdir, a.lane)
+    return 0 if status == PASS else 1
+
+
+def _ab_run(st: State, ctx: dict, lease: Lease, wts: dict, cases: list, rounds: int, out_dir: Path,
+            timeout: int) -> dict:
+    """commands.ab once, with the idle gates (and commands.gate) around it as for a bench run."""
+    t = st.task
+    env = build_env(t, ctx)
+    env.update(MF_AB_A=str(wts["A"]), MF_AB_B=str(wts["B"]), MF_CASES=",".join(cases), MF_AB_ROUNDS=str(rounds))
+    target = lease.gpus if len(lease.gpus) > 1 else lease.gpu
+    before = gate_snapshot(target, t["gpu"], settle_s=float(t["gpu"].get("settle_s", 30)))
+    hook_rc = None
+    if t["commands"].get("gate"):
+        hook_rc = run_cmd(expand(t["commands"]["gate"], ctx), ctx["wt"], env, out_dir / "gate.log", 120)["rc"]
+    purge_pycache(wts["A"])  # the reference's stale bytecode too (run_cmd purges the candidate, its cwd)
+    res = run_cmd(expand(t["commands"]["ab"], ctx), wts["B"], env, out_dir / "out.log", timeout, purge=True)
+    after = gate_snapshot(target, t["gpu"], after=True)
+    res.update(**lease.gpu_fields(), gate_before=before, gate_after=after, gate_hook_rc=hook_rc,
+               gate_ok=gate_passes(before) and gate_passes(after) and hook_rc in (None, 0))
+    return res
+
+
+def _ab_compare(st: State, pairs: dict, cases: list) -> tuple:
+    """Per case of mf ab: the median paired ratio (> 1 = the candidate is better, by metric.direction), its IQR (min–max
+    under 4 values), the medians of both sides and 快 / 持平 / 慢 (case_call: at least metric.min_improve faster, at
+    least verify.max_case_regress slower, and an IQR not across 1.0). ({case: entry}, missing cases)."""
+    t = st.task
+    d = t["metric"].get("direction", "min")
+    up, down = float(t["metric"].get("min_improve", 0.02)), float(t["verify"].get("max_case_regress", 0.02))
+    per = {}
+    for c in cases:
+        vals = pairs.get(c)
+        if not vals:
+            continue
+        ratios = [x / y if d == "min" else y / x for x, y in vals]
+        sp = statistics.median(ratios)
+        lo, hi = iqr(ratios)
+        per[c] = {"speedup": round(sp, 6), "iqr": [round(lo, 4), round(hi, 4)], "n": len(ratios),
+                  "a": statistics.median(x for x, _ in vals), "b": statistics.median(y for _, y in vals),
+                  "call": case_call(ratios, sp, up, down)}
+    return per, [c for c in cases if c not in per]
+
+
+def _ab_print(st: State, d: dict, lane: str) -> None:
+    calls = d.get("calls") or {}
+    head = " · ".join(f"{CALL_ZH[k]} {calls.get(k, 0)}" for k in CALL_ZH)
+    lbl, ref = d["ref_label"], d["ref"]
+    where = ref[:10] if ref.startswith(lbl) else f"{lbl} {ref[:10]}"
+    print(f"AB{d['n']} [{lane}] {render.STATUS_ZH.get(d['status'], d['status'])} {head}（对 {where}，每个 case "
+          f"{d['rounds']} 轮，{render.gpu_txt(d.get('gpu'), d.get('gpus'))}，{d.get('dur')}s；快速 A/B：不计尝试，不是验收测量）")
+    print(f"  比哪些 case：{d.get('selected')}")
+    w = max([render.dw(c) for c in d.get("per_case") or {}] + [8])
+    for c, x in (d.get("per_case") or {}).items():
+        print(f"  {render.pad(c, w)} {render.fx(x['speedup'])}  IQR {x['iqr'][0]:.3f}–{x['iqr'][1]:.3f}（{x['n']} 轮）  "
+              f"{CALL_ZH.get(x['call'], x['call'])}")
+    if d.get("missing"):
+        print(f"  ⚠ 没有 MF_AB 输出的 case：{'、'.join(d['missing'][:8])}{' …' if len(d['missing']) > 8 else ''}")
+    if d.get("geomean"):
+        print(f"  几何平均 {render.fx(d['geomean'])}（只供参考；有收益再 mf try 跑整套 bench）")
+    if not d.get("gate_ok", True):
+        print(f"  ⚠ 门禁没过（{render._gate_txt(d.get('gate_before'))}/{render._gate_txt(d.get('gate_after'))}）："
+              "卡上有别的作业，结果只供参考")
+    if d.get("problems"):
+        print("  问题: " + "; ".join(d["problems"]))
+    if d["status"] in ("timeout", "error"):
+        print("  ---- tail ----\n" + "\n".join("  " + x for x in tail(d["log"], 12).splitlines()))
+    print(f"  候选 {d['commit'][:10]} · run {d['run']}")
+
+
 def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, against=None, against_ms=None):
     tdir, t = st.dir, st.task
     pairs = a.pairs or int(t["verify"].get("pairs", 4))
@@ -1795,6 +1973,11 @@ def cmd_status(a):
             for at in ln["attempts"]:
                 print(f"  A{at.get('n')} {render.STATUS_ZH.get(at.get('status'), at.get('status'))} "
                       f"{render.fx(at.get('speedup'))} {at.get('idea', '')[:80]}")
+            for x in ln.get("abs") or []:  # 用户 12-21 (A4)
+                calls = x.get("calls") or {}
+                print(f"  AB{x.get('n')} {render.STATUS_ZH.get(x.get('status'), x.get('status'))} "
+                      + " ".join(f"{CALL_ZH[k]}{calls.get(k, 0)}" for k in CALL_ZH)
+                      + f" 对 {str(x.get('ref_label'))[:12]} {x.get('idea', '')[:80]}")
         else:
             print(render.status_md(st))
             if st.milestones:
@@ -2209,7 +2392,7 @@ def build_parser() -> argparse.ArgumentParser:
     """Only the commands used in practice (user request 11-22). Who uses what:
     you: status, serve, steer, revive, watch, notify ·
     orchestrator: new, set, brief, decide, freeze, ms, await, teachback, doc, report ·
-    implementers: lane, try, run, note · setup: config, install-skills, selftest · knowledge: kb"""
+    implementers: lane, try, ab, run, note · setup: config, install-skills, selftest · knowledge: kb"""
     p = argparse.ArgumentParser(prog="mf", description="myflow: visible, verifiable, budgeted kernel optimization")
     p.add_argument("--version", action="version", version=f"myflow {__version__}")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="<command>")
@@ -2427,6 +2610,19 @@ def build_parser() -> argparse.ArgumentParser:
                                                        "correctness, e.g. once before handing the lane in")
     s.add_argument("--golden-why", help="why rows whose error grew beyond tests.golden_growth are acceptable (recorded)")
     s.add_argument("--force", action="store_true", help="override budget guard (logged and shown to the user)")
+    s.add_argument("--timeout", type=int)
+
+    s = cmd("ab", cmd_ab, "quick A/B (用户 12-21): snapshot the lane's change as mf try does, put it and --ref (default: "
+                          "the lane's start) in two clean worktrees and run the task's in-process A/B script "
+                          "(commands.ab) on GPUs leased as for the bench; per case the median paired ratio, its IQR "
+                          "and 快 / 持平 / 慢. Progress only: not an attempt, never an acceptance number")
+    s.add_argument("task")
+    s.add_argument("--lane", required=True)
+    s.add_argument("--idea", required=True, help="what changed and what you expect (recorded)")
+    s.add_argument("--ref", help="the reference: a commit or M<k> (default: the lane's start)")
+    s.add_argument("--cases", help="a,b,... (MF_CASES; default: the cases whose path fingerprint differs between the "
+                                   "two, or every frozen case without commands.fingerprint)")
+    s.add_argument("--rounds", type=int, default=AB_ROUNDS, help=f"rounds per case (MF_AB_ROUNDS, default {AB_ROUNDS})")
     s.add_argument("--timeout", type=int)
 
     s = cmd("run", cmd_run, "run any command logged into the task, with a GPU lease (profiling: --machine-exclusive)")

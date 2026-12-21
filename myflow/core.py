@@ -27,7 +27,7 @@ LOOP_PHASES = ("plan", "implement", "verify", "integrate")
 # what counts as moving forward (vs. only being alive) and as telling the user (mf can only see what is recorded)
 PROGRESS_KINDS = ("attempt", "verify", "freeze", "lane.new", "lane.set", "lane.approach", "ceiling", "ms.plan",
                   "ms.bootstrap", "ms.prep", "ms.role", "ms.close", "ms.push", "oracle.accept", "phase",
-                  "teachback.prep", "teachback")
+                  "teachback.prep", "teachback", "ab")
 PROGRESS_NOTES = ("finding", "survey", "plan", "summary", "deadend", "lesson")
 PASS = "pass"
 VALID_VERDICTS = ("improved", "no_gain", "regression")
@@ -61,9 +61,12 @@ DEFAULTS = {
     # buffer_load in a kernel's ISA); mf try runs it after the basic tests, mf ms prep on the candidate. fingerprint
     # (用户 12-20): optional, no GPU, prints one `MF_FP case=<c> fp=<hash>` line per case (the kernels a case runs, their
     # ISA hashes and launch parameters); a case whose fingerprint did not change is not timed again (mf try, the
-    # three-arm acceptance measurement). Both part of the contract once set (CONTRACT_OPTIONAL)
+    # three-arm acceptance measurement). Both part of the contract once set (CONTRACT_OPTIONAL). ab (用户 12-21, A4):
+    # optional, the task's own in-process A/B script for mf ab (MF_AB_A / MF_AB_B: the reference and candidate
+    # worktrees, MF_CASES, MF_AB_ROUNDS; one `MF_AB case=<c> a=<ref> b=<cand>` line per case per round), on GPUs
+    # leased as for the bench; it gives no acceptance number, so it is not part of the contract (CONTRACT_EXEMPT)
     "commands": {"setup": "", "correctness": "", "bench": "", "bench_quick": "", "verify_extra": "", "gate": "",
-                 "static_check": "", "forbid": "", "fingerprint": ""},
+                 "static_check": "", "forbid": "", "fingerprint": "", "ab": ""},
     "parse": {"mode": "mf"},
     "env": {},
     # ignore: globs of files a lane may leave around (build output ...): never committed, never a scope violation
@@ -151,7 +154,7 @@ REFREEZE_KEYS = ["repo", "base", "commands", "parse", "env", "scope.protect",
                  "metric.direction", "metric.aggregate", "metric.weights"]
 # ... except these: they measure nothing, so changing them after mf freeze needs no re-freeze (用户 12-18); a task
 # without them hashes exactly as before they existed
-CONTRACT_EXEMPT = ("commands.static_check",)
+CONTRACT_EXEMPT = ("commands.static_check", "commands.ab")
 # ... and these count only when set (用户 12-20): a task that never set them hashes exactly as before they existed;
 # once set, changing them changes the contract (refreezes() is true for them)
 CONTRACT_OPTIONAL = ("commands.forbid", "commands.fingerprint")
@@ -477,6 +480,7 @@ class State:
         self.phase_hist = []
         self.lanes, self.steers, self.gates, self.runs_open = {}, {}, {}, {}
         self.attempts, self.verifies, self.decisions, self.briefs, self.notes, self.changes = [], [], [], [], [], []
+        self.abs = []  # 用户 12-21 (A4): mf ab runs (progress, not attempts)
         self.freeze = self.ceiling = self.stop = None
         self.milestones = {}
         self.revoked = []  # closed milestones taken back (mf ms revoke); their ids can be planned again
@@ -541,7 +545,7 @@ class State:
                                 "wt": d.get("wt"), "branch": d.get("branch"),
                                 "start": d.get("start"), "attempts": [], "merge": d.get("merge"),
                                 "conflict": d.get("conflict"), "tests": d.get("tests"), "probe": bool(d.get("probe")),
-                                "approach": None, "approaches": []}
+                                "approach": None, "approaches": [], "abs": []}
         elif k == "lane.approach" and lane in self.lanes:  # 用户 12-20: the lane's approach card; the latest one counts
             card = {"n": d.get("n"), "title": ev.get("title", ""), "text": d.get("text", ""), "file": d.get("file"),
                     "new_kernel": bool(d.get("new_kernel")), "t": ev["t"], "seq": ev["seq"]}
@@ -558,6 +562,11 @@ class State:
                 self.lanes[lane]["attempts"].append(a)
         elif k == "verify":
             self.verifies.append(dict(d, t=ev["t"], lane=lane, seq=ev["seq"], by=ev["by"]))
+        elif k == "ab":  # 用户 12-21 (A4): a quick A/B is progress, never an attempt (budget, stall, best self-test)
+            item = dict(d, t=ev["t"], lane=lane, seq=ev["seq"])
+            self.abs.append(item)
+            if lane in self.lanes:
+                self.lanes[lane]["abs"].append(item)
         elif k == "ceiling":
             self.ceiling = {"value": d.get("value"), "basis": ev.get("title", ""), "t": ev["t"]}
         elif k == "note":
@@ -589,7 +598,7 @@ class State:
         elif (k or "").startswith("ms."):
             self._apply_ms(k, d, ev)
         if k in ("ping", "brief", "attempt", "verify", "run.start", "phase", "lane.new", "lane.approach", "ms.plan",
-                 "ms.prep", "ms.role", "ms.close") and ev.get("title"):
+                 "ms.prep", "ms.role", "ms.close", "ab") and ev.get("title"):
             who = f"[{lane}] " if lane else ""
             self.now = {"t": ev["t"], "text": f"{who}{k}: {ev['title']}"}
         if (k in PROGRESS_KINDS and not (k == "phase" and len(self.phase_hist) == 1)) or \

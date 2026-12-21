@@ -77,7 +77,7 @@ DEFAULTS = {
         "max_no_improve": 10,
         "max_fail_streak": 4,
         "heartbeat_min": 30,
-        "report_min": 60,  # recorded progress not yet reported to the user (task-level mf brief) for longer -> warn
+        "report_min": 120,  # recorded progress not yet reported to the user (task-level mf brief) for longer -> warn
         "spin_min": 120,  # agent alive but no recorded progress and no file changes for longer -> "spinning"
         "timeout_s": 1800,
         "forbid_timeout_s": 300,  # commands.forbid (CPU only, seconds)

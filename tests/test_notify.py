@@ -122,6 +122,38 @@ class WatchTest(NotifyBase):
             self.assertEqual(notify.scan(cfg, 7200, stale + 99999), [])  # finished tasks are left alone
         self.assertEqual(json.loads(notify.state_path().read_text()), {})
 
+    def test_digest_every_few_hours_not_again_when_the_same(self):
+        """用户 12-20: mf watch pushes each unfinished task's digest every --digest-h hours (since the last report or
+        pushed digest), not again while its text is the last one pushed; mf digest then starts from that push."""
+        tdir = self.ready()
+        sent = []
+
+        def push(text, cfg=None):
+            sent.append(text)
+            return True
+
+        cfg, t0 = {"url": URL, "format": "json"}, time.time()
+        with mock.patch.object(notify, "send", push):
+            self.assertEqual([tid for tid, _, ok in notify.scan_digests(cfg, 7200, t0) if ok], ["t1"])
+            self.assertTrue(sent[-1].startswith("mf t1 简报（"), sent[-1])
+            self.assertIn("\n无新进展\n状态：mf status t1", sent[-1])
+            self.assertEqual(notify.scan_digests(cfg, 7200, t0 + 600), [])  # not due yet
+            self.assertEqual(notify.scan_digests(cfg, 7200, t0 + 7300), [])  # due, but the same text
+            self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+            self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+            self.assertEqual(notify.scan_digests(cfg, 7200, t0 + 7400), [])  # looked at 100 s ago
+            self.assertEqual(len(notify.scan_digests(cfg, 7200, t0 + 14600)), 1)
+            self.assertIn("\n自测：L1 —→1.", sent[-1])
+            self.assertEqual(len(sent), 2)
+            self.assertEqual(self.ok("digest", "t1").strip(), "无新进展")  # the user has seen it
+            rc, out = mf("watch", "--once", "--digest-h", "0")
+            self.assertEqual(rc, 2, out)  # no webhook configured
+            os.environ["MF_NOTIFY_URL"] = URL
+            self.assertIn("每 2 小时推一次各任务的简报", self.ok("watch", "--once"))
+            self.assertNotIn("简报", self.ok("watch", "--once", "--digest-h", "0"))
+            append_event(tdir, "phase", "完成", by="agent", phase="done")
+            self.assertEqual(notify.scan_digests(cfg, 7200, t0 + 99999), [])  # finished tasks are left alone
+
     def test_commands_need_a_webhook(self):
         self.ready()
         rc, out = mf("watch", "--once")

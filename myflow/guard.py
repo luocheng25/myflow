@@ -216,7 +216,7 @@ def alerts(st, now=None) -> list:
             add("info", "phase_long", f"已在 {st.phase} 阶段 {_age(now - t0)}（建议 ≤{ph}h），{tail}")
     # -- reporting: recorded progress the user has not been told about (mf only sees task-level mf brief)
     unreported = [x for x in st.progress_ts if x > (st.last_report_t or 0)]
-    rm = float(b.get("report_min") or 60) * 60
+    rm = float(b.get("report_min") or 120) * 60
     if unreported and now - unreported[0] > rm and not st.done():
         last = f"上次汇报在 {_age(now - st.last_report_t)} 前" if st.last_report_t else "还从没汇报过"
         add("warn", "no_report", f"有 {len(unreported)} 次进展没向你汇报（最早一次已过 {_age(now - unreported[0])}，{last}）："

@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from myflow import cli, guard, kb, render  # noqa: E402
-from myflow.core import MfError, State, task_dir_of  # noqa: E402
+from myflow.core import MfError, State, append_event, task_dir_of  # noqa: E402
 from myflow.runner import Lease, combine_perf, parse_metrics, parse_perf, speedup  # noqa: E402
 
 
@@ -230,6 +230,54 @@ class FlowTest(Base):
         self.ok("lane", "approach", "t1", "L3", "--file", card, "--new-kernel")  # a question for the user ...
         self.ok("lane", "set", "t1", "L3", "--status", "abandoned", "--reason", "not worth it")
         self.assertEqual(self.st().gates["approach:L3"]["state"], "superseded")  # ... that ends with its lane
+
+    def test_digest_tells_what_happened_since_the_last_report(self):
+        """用户 12-20: mf digest prints at most 5 lines on what happened since the last report (mf brief without --lane):
+        the lanes' best self-test, new approach cards, rules broken, regressions (attempts against where the lane
+        started, acceptance measurements), milestones, and the questions waiting for the user; mf brief --digest is
+        that report; nothing new: 无新进展."""
+        tdir = self.ready()
+        self.ok("brief", "t1", "starting L1")
+        self.assertEqual(self.ok("digest", "t1").strip(), "无新进展")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.assertEqual(self.ok("digest", "t1").strip(), f"自测：L1 —→{render.fx(self.st().attempts[-1]['speedup'])}（A1）")
+        now = time.time()  # budget.report_min is 120: a report is due every two hours
+        self.assertNotIn("no_report", {a["code"] for a in guard.alerts(self.st(), now + 90 * 60)})
+        self.assertIn("no_report", {a["code"] for a in guard.alerts(self.st(), now + 125 * 60)})
+        self.ok("set", "t1", "lanes.approach=on")
+        card = self.tmp / "card.md"
+        card.write_text("# 只调参数\n- 风险：无\n")
+        self.ok("lane", "approach", "t1", "L1", "--file", card)
+        append_event(tdir, "attempt", "x", lane="L1", by="mf", counter="attempt", status="forbidden", kind="full",
+                     problems=["违反实现禁忌（commands.forbid rc=1）：kernel k1 has buffer_load"])
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 0.8")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "slower")
+        self.assertIn("⚠ 比冻结基线慢超 2% 的 case：", out)
+        self.assertEqual(sorted(self.st().attempts[-1]["slower"]), ["large", "medium", "small"])
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", "1")
+        self.ok("lane", "new", "t1", "L2", "--direction", "a new kernel")
+        self.ok("lane", "approach", "t1", "L2", "--file", card, "--new-kernel")
+        body = self.ok("digest", "t1").splitlines()
+        self.assertEqual(len(body), 5, body)
+        for i, head in enumerate(("自测：L1 —→", "方案卡：L1 #1「只调参数」；L2 #1「只调参数」（新 kernel，等你点头）",
+                                  "⚠ 违反禁忌：A2 [L1] kernel k1 has buffer_load", "⚠ 回退：A3 [L1] 自测比冻结基线慢：",
+                                  "里程碑：M1 收尾开始（累计 1.")):
+            self.assertTrue(body[i].startswith(head), (i, body))
+        self.assertIn(" ｜ 等你决定：【approach:L2】", body[4])  # six kinds: the last two share the fifth line
+        out = self.ok("brief", "t1", "--digest", "下一步：L2 等你点头")
+        self.assertEqual(out.splitlines()[:6], body + ["补充：下一步：L2 等你点头"])
+        st = self.st()
+        self.assertTrue(st.briefs[-1]["text"].startswith(body[0] + " ｜ "))
+        self.assertEqual(st.last_report_t, st.briefs[-1]["t"])  # it is a report
+        self.assertEqual(self.ok("digest", "t1").splitlines()[0], "无新进展")
+        self.assertIn("等你决定：【approach:L2】", self.ok("digest", "t1"))  # still waiting: still shown
+        self.assertEqual(self.ok("digest", "t1", "--since-h", "1").splitlines(), body)
+        self.ok("lane", "new", "t1", "P", "--direction", "cost of x", "--probe", "--from", "base", "--over-limit", "探测")
+        self.edit(tdir, "P", r"^SPEED = .*", "SPEED = 0.8")
+        self.assertNotIn("慢超", self.ok("try", "t1", "--lane", "P", "--idea", "without x"))  # slower by design
+        self.assertNotIn("回退", self.ok("digest", "t1"))
 
     def test_try_extra_runs_the_other_tests_too(self):
         """用户 12-18: `mf try --extra` also runs commands.verify_extra (the other coverage tests) after the basic ones,

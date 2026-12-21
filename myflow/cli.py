@@ -162,6 +162,48 @@ def _oracle_check(st: State, ln: dict, wt, sbase: str, ignore) -> tuple:
     return oracle, scope, tests
 
 
+def lane_reference(st: State, ln: dict):
+    """用户 12-20: the numbers a lane starts from, per case. Its start is the frozen base: the freeze's values; the
+    candidate or close commit of a milestone (closed, or being closed) measured under this freeze: that milestone's
+    cumulative acceptance measurement, the candidate arm (per case "b"). {"label", "values", "src"} or None."""
+    fz, start = st.freeze or {}, ln.get("start")
+    if not (fz and start):
+        return None
+    if start == fz.get("base"):
+        return {"label": "冻结基线", "values": dict(fz.get("baseline") or {}), "src": {"freeze_seq": fz.get("seq")}}
+    for m in ([st.open_ms] if st.open_ms else []) + list(reversed(st.closed_ms)):
+        prep = m.get("prep") or {}
+        if start not in ((m.get("close") or {}).get("commit"), prep.get("candidate")):
+            continue
+        n = (prep.get("cum") or {}).get("v")
+        v = next((x for x in st.verifies if x.get("n") == n), None) if n is not None else None
+        if not v or not st.same_epoch(v) or prep.get("freeze_seq") != fz.get("seq"):
+            return None
+        vals = {c: d["b"] for c, d in (v.get("per_case") or {}).items() if isinstance(d.get("b"), (int, float))}
+        return {"label": m["id"], "values": vals, "src": {"verify": n}}
+    return None
+
+
+def case_bar(st: State) -> float:
+    """How much slower a case may look before it is called slower: max(verify.max_case_regress, 2×the frozen base's
+    noise); the noise unknown (用户 12-20: a freeze that ran the bench once): verify.max_case_regress."""
+    mcr = float(st.task["verify"].get("max_case_regress", 0.02))
+    noise = st.base_noise()[0]
+    return max(mcr, 2 * noise) if noise is not None else mcr
+
+
+def slower_cases(st: State, metrics: dict, ref: dict) -> list:
+    """Cases of `metrics` slower than `ref` by more than case_bar(st), slowest first."""
+    d, bar, out = st.task["metric"].get("direction", "min"), case_bar(st), []
+    for c, v in metrics.items():
+        r = ref.get(c)
+        if r and v and r > 0 and v > 0:
+            sp = r / v if d == "min" else v / r
+            if sp < 1 - bar:
+                out.append((sp, c))
+    return [c for _, c in sorted(out)]
+
+
 def _cases_line(per_case: dict) -> str:
     items = sorted(per_case.items(), key=lambda kv: kv[1])
     if len(items) > 6:
@@ -278,6 +320,15 @@ def cmd_brief(a):
     tdir = task_dir_of(a.task)
     st = State(tdir)
     text = " ".join(a.text).strip()
+    if getattr(a, "digest", False):  # 用户 12-20: the digest is the report (and what to relay to the user)
+        if a.ask or a.gate or a.lane:
+            raise MfError("--digest is a task-level report: drop --ask / --gate / --lane")
+        from myflow import digest
+        body = digest.lines(st, digest.since(st))
+        print("\n".join(body + ([f"补充：{text}"] if text else [])))
+        text = " ｜ ".join(body) + (f" ｜ 补充：{text}" if text else "")
+    elif not text:
+        raise MfError("mf brief <task> \"<text>\" (or --digest [\"<one more sentence>\"])")
     if len(text) > 600:
         print("[mf] brief 超过 600 字已截断：brief 是给人一眼看的，细节请写文件并用 mf note --file", file=sys.stderr)
         text = text[:600] + "…"
@@ -1003,6 +1054,12 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                     data.update(speedup=agg, per_case=per)
                     if missing:
                         status, data["problems"] = "incomplete", [f"missing cases: {', '.join(missing[:10])}"]
+                    elif kind == "full" and not ln.get("probe"):  # 用户 12-20: regressions against where the lane
+                        # started, for mf digest (a probe lane is slower by design)
+                        start = lane_reference(st, ln) or {"label": "冻结基线", "values": ref}
+                        slower = slower_cases(st, b["metrics"], start["values"])
+                        if slower:
+                            data.update(slower=slower, slower_ref=start["label"])
         finally:
             append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
         # the run used the live worktree, the record is the snapshot: an edit while it waited or ran breaks the link
@@ -1042,6 +1099,9 @@ def _try_locked(a, st: State, ln: dict, kind: str):
         line = render.perf_line(st, render.perf_of(st, [data["bench"]["log"]]))
         if line:
             print(f"  对照 / 吞吐: {line}")
+    if data.get("slower"):
+        print(f"  ⚠ 比{data['slower_ref']}慢超 {render.pctg(case_bar(st))} 的 case：{'、'.join(data['slower'][:8])}"
+              f"{' …' if len(data['slower']) > 8 else ''}（自测未配对，仅供参考；会进 mf digest 的「回退」）")
     print(f"  commit {commit[:10]} +{diff['ins']}/-{diff['del']} {diff['files']} files · run {run_dir}")
     b = t["budget"]
     ln = st.lanes[a.lane]
@@ -1409,6 +1469,14 @@ def cmd_await(a):
                   f"{render.age(time.time() - st.last_agent_t)} 前，最后向用户汇报 {last}）")
             return 0
         time.sleep(max(0.05, min(a.poll_s, end - time.time())))
+
+
+def cmd_digest(a):
+    """用户 12-20: at most 5 lines on what happened since the user last heard from the task (read only)."""
+    from myflow import digest
+    st = State(task_dir_of(a.task))
+    t0 = time.time() - a.since_h * 3600 if a.since_h is not None else digest.since(st)
+    print("\n".join(digest.lines(st, t0)))
 
 
 def cmd_steer(a):
@@ -1872,9 +1940,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--why")
     s.add_argument("--by", default="agent", choices=["agent", "user"])
 
-    s = cmd("brief", cmd_brief, "report to the user (<=600 chars); --ask asks a question (gate); --gate KEY: you relayed mf's question")
+    s = cmd("brief", cmd_brief, "report to the user (<=600 chars); --ask asks a question (gate); --gate KEY: you relayed "
+                                "mf's question; --digest: the report is mf digest (+ the text, if any)")
     s.add_argument("task")
-    s.add_argument("text", nargs="+")
+    s.add_argument("text", nargs="*")
+    s.add_argument("--digest", action="store_true", help="report what mf digest shows (printed for relaying to the user)")
     s.add_argument("--ask", action="store_true")
     s.add_argument("--gate", action="append", metavar="KEY", help="a pending question opened by mf that you just asked the user")
     s.add_argument("--lane")
@@ -1967,6 +2037,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("id")
     s.add_argument("--why", required=True, help="why it is taken back (shown on the dashboard)")
     s.add_argument("--discard", action="store_true", help="reset the bootstrap worktree even if it has uncommitted changes")
+
+    s = cmd("digest", cmd_digest, "at most 5 lines since the last report (mf brief without --lane) or pushed digest: "
+                                  "self-test changes, approach cards, rules broken, regressions, milestones, questions")
+    s.add_argument("task")
+    s.add_argument("--since-h", type=float, help="from this many hours ago instead")
 
     s = cmd("await", cmd_await, "block (in the background) until something needs the orchestrator, or --max-min passes")
     s.add_argument("task")
@@ -2082,7 +2157,15 @@ def main(argv=None) -> int:
     if argv and argv[0] == "run" and "--" in argv:  # `mf run <task> [opts] -- <cmd...>`: options stay options
         i = argv.index("--")
         argv, tail = argv[:i], argv[i + 1:]
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    if argv and argv[0] == "brief":  # text is optional with --digest; nargs="*" alone would drop it after an option
+        args, extra = parser.parse_known_args(argv)
+        bad = [x for x in extra if x.startswith("-")]
+        if bad:
+            parser.error(f"unrecognized arguments: {' '.join(bad)}")
+        args.text = list(args.text or []) + extra
+    else:
+        args = parser.parse_args(argv)
     if tail is not None:
         args.cmd = tail
     if getattr(args, "cmd", None) == "freeze" and args.repeats is None:

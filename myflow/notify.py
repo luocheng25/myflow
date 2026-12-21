@@ -2,8 +2,9 @@
 
 mf's alerts are pulled: someone has to run `mf status` / `mf await` or open the dashboard, so an orchestrator that is
 stuck itself goes unnoticed. `mf watch` scans every unfinished task and pushes each crit / ask alert once per
---repeat-h hours while it lasts, and again when it comes back after it cleared. Where to: MF_NOTIFY_URL /
-MF_NOTIFY_FORMAT, else <home>/notify.json {"url": ..., "format": ...}.
+--repeat-h hours while it lasts, and again when it comes back after it cleared; 用户 12-20: and every --digest-h hours
+each task's digest (mf digest), unless it is the text pushed last time. Where to: MF_NOTIFY_URL / MF_NOTIFY_FORMAT, else
+<home>/notify.json {"url": ..., "format": ...}.
 """
 
 from __future__ import annotations
@@ -17,8 +18,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-from myflow import guard
-from myflow.core import State, all_task_dirs, atomic_write, flocked, home
+from myflow import digest, guard
+from myflow.core import State, all_task_dirs, atomic_write, flocked, home, sha16
 
 FORMATS = ("json", "slack", "feishu", "wecom", "ntfy")
 PUSHED = {"crit": "严重", "ask": "需要你"}  # the alert levels that need a person
@@ -150,26 +151,72 @@ def scan(cfg: dict, repeat_s: float, now=None) -> list:
     return out
 
 
+def scan_digests(cfg: dict, every_s: float, now=None) -> list:
+    """用户 12-20: each unfinished task's digest (mf digest: what happened since the last report or pushed digest)
+    every `every_s` seconds; not pushed again while its text is the one pushed last time. Returns [(task id, text,
+    pushed)]; a failed push is retried at the next pass."""
+    now = now or time.time()
+    with flocked(home() / ".notify.lock"):
+        state, out = digest.load_state(), []
+        for d in all_task_dirs():
+            try:
+                st = State(d)
+                rec = state.get(st.id) or {}
+                if st.done() or now - max(rec.get("t") or 0, rec.get("checked") or 0) < every_s:
+                    continue
+                t0 = digest.since(st, rec.get("t"))
+                body = digest.lines(st, t0)
+            except Exception as e:  # one unreadable task must not stop the watch over the others
+                print(f"[mf watch] {d}：读取失败，跳过（{e!r}）", file=sys.stderr, flush=True)
+                continue
+            sha = sha16("\n".join(body))
+            if sha == rec.get("sha"):
+                state[st.id] = dict(rec, checked=now)
+                continue
+            text = digest.message(st, body, t0)
+            ok = send(text, cfg)
+            out.append((st.id, text, ok))
+            if ok:
+                state[st.id] = {"t": now, "sha": sha, "checked": now}
+        atomic_write(digest.state_path(), json.dumps(state, ensure_ascii=False, indent=1))
+    return out
+
+
 def cmd_watch(a) -> int:
-    """Every --interval-s seconds, push the crit / ask alerts of all unfinished tasks (scan); --once: one pass."""
+    """Every --interval-s seconds, push the crit / ask alerts of all unfinished tasks (scan) and, every --digest-h
+    hours, their digests (scan_digests); --once: one pass."""
     cfg = config()
     if not _usable(cfg):
         return 2
     if not a.once:  # main() replaced nohup's SIG_IGN: closing the terminal it was started from must not end it
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
     print(f"mf watch：每 {a.interval_s:g} 秒检查所有未完成的任务，严重 / 需要你的告警推到 {cfg['format']} webhook"
-          f"（同一条 {a.repeat_h:g} 小时内只推一次，消失后再出现会重新推）", flush=True)
+          f"（同一条 {a.repeat_h:g} 小时内只推一次，消失后再出现会重新推）"
+          + (f"；每 {a.digest_h:g} 小时推一次各任务的简报（mf digest，与上次推送相同就不推）" if a.digest_h > 0 else ""),
+          flush=True)
     while True:
+        oks = []
         try:
             sent = scan(cfg, a.repeat_h * 3600)
         except Exception as e:  # the watcher outlives a bad pass (e.g. the registry being rewritten)
             print(f"[mf watch] 本轮检查失败：{e!r}", file=sys.stderr, flush=True)
-            sent = None
+            sent, oks = None, [False]
         for tid, al, ok in sent or []:
+            oks.append(ok)
             print(f"{time.strftime('%m-%d %H:%M:%S')} {'已推送' if ok else '推送失败'} {tid} [{al['code']}] "
                   f"{al['msg'][:100]}", flush=True)
+        if a.digest_h > 0:
+            try:
+                digests = scan_digests(cfg, a.digest_h * 3600)
+            except Exception as e:
+                print(f"[mf watch] 本轮简报失败：{e!r}", file=sys.stderr, flush=True)
+                digests, oks = [], oks + [False]
+            for tid, text, ok in digests:
+                oks.append(ok)
+                print(f"{time.strftime('%m-%d %H:%M:%S')} {'已推送' if ok else '推送失败'} {tid} [简报] "
+                      f"{' ｜ '.join(text.splitlines()[1:-1])[:100]}", flush=True)
         if a.once:
-            return 0 if sent is not None and all(ok for _, _, ok in sent) else 1
+            return 0 if all(oks) else 1
         time.sleep(max(1.0, a.interval_s))
 
 
@@ -188,6 +235,9 @@ def add_parser(cmd_factory) -> None:
     s.add_argument("--interval-s", type=float, default=60, help="seconds between scans (default 60)")
     s.add_argument("--repeat-h", type=float, default=2,
                    help="push an alert that lasts again after this many hours (default 2)")
+    s.add_argument("--digest-h", type=float, default=2,
+                   help="push each unfinished task's digest (mf digest) every this many hours, not again when it is "
+                        "the same text (default 2; 0 = off)")
     s.add_argument("--once", action="store_true", help="one scan, then exit (tests, cron); exit 1 if a push failed")
     s = cmd_factory("notify", cmd_notify, "send a test message to the webhook mf watch uses; exit 1 if it failed")
     s.add_argument("text", nargs="+")

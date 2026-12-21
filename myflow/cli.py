@@ -34,7 +34,8 @@ from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_workt
 from myflow.runner import (CALL_ZH, FP_PROBLEM, Lease, analyze_abba, analyze_rounds, build_env, case_call,
                            combine_runs, env_mismatch, env_txt, expand, gate_passes, gate_snapshot,
                            install_signal_handlers, iqr, lease_holders, parse_ab, parse_env, parse_fp, parse_metrics,
-                           parse_perf, parse_pool, purge_pycache, run_cmd, smi_snapshot, speedup, tail)
+                           parse_perf, parse_pool, parse_res, purge_pycache, res_alerts, run_cmd, smi_snapshot, speedup,
+                           tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
 # user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
@@ -589,12 +590,17 @@ def fp_cmd(st: State) -> str:
     return (st.task["commands"].get("fingerprint") or "").strip()
 
 
-def fp_key(st: State, commit: str) -> str:
-    """用户 12-20: fingerprints are cached by runtime tree (+ the command and env that compute them)."""
+def tree_key(st: State, commit: str, cmd: str) -> str:
+    """What a CPU-only tool's result depends on: the runtime tree of `commit` (+ the command and env)."""
     from myflow import ms
     repo, pins = Path(st.task["repo"]), ms.pins_now(st)
     pins["bench_split"] = ms.bench_split(repo, commit, pins)
-    return sha16(f"{ms.runtime_hash(repo, commit, pins)}|{fp_cmd(st)}|{json.dumps(st.task.get('env') or {}, sort_keys=True)}")
+    return sha16(f"{ms.runtime_hash(repo, commit, pins)}|{cmd}|{json.dumps(st.task.get('env') or {}, sort_keys=True)}")
+
+
+def fp_key(st: State, commit: str) -> str:
+    """用户 12-20: fingerprints are cached by runtime tree (+ the command and env that compute them)."""
+    return tree_key(st, commit, fp_cmd(st))
 
 
 def fp_cached(st: State, commit: str):
@@ -617,6 +623,25 @@ def fp_run(st: State, ctx: dict, wt, out_dir: Path) -> tuple:
     return parse_fp(Path(r["log"]).read_text(encoding="utf-8", errors="replace")), r
 
 
+@contextmanager
+def _cpu_tree(st: State, commit: str, out_dir=None, kind: str = "fp"):
+    """The task's own clean worktree wt/_fp at `commit`, one user at a time, after commands.setup, for CPU-only tools
+    whose results are cached by runtime tree: yields (wt, ctx, out_dir, why setup failed or "")."""
+    with flocked(st.dir / "wt" / ".fp.lock"):
+        wt = st.dir / "wt" / "_fp"
+        ensure_worktree(Path(st.task["repo"]), wt, commit)
+        reset_detached(wt, commit, "fd")
+        out_dir = out_dir or _run_dir(st, "_fp", kind)
+        ctx = _ctx(st, "_fp", wt, out_dir)
+        bad = ""
+        if st.task["commands"].get("setup"):
+            r = run_cmd(expand(st.task["commands"]["setup"], ctx), wt, build_env(st.task, ctx),
+                        out_dir / "setup" / "out.log", _timeout(st))
+            if r["rc"] != 0:
+                bad = f"setup rc={r['rc']}，{r['log']}"
+        yield wt, ctx, out_dir, bad
+
+
 def fp_of(st: State, commit: str, wt=None, ctx=None, out_dir=None) -> tuple:
     """(fingerprints of `commit` or None, how): from the cache, else computed in `wt` (a clean worktree at `commit`)
     or in the task's own worktree wt/_fp (one at a time), and cached."""
@@ -624,17 +649,9 @@ def fp_of(st: State, commit: str, wt=None, ctx=None, out_dir=None) -> tuple:
     if hit is not None:
         return hit, "缓存"
     if wt is None:
-        with flocked(st.dir / "wt" / ".fp.lock"):
-            wt = st.dir / "wt" / "_fp"
-            ensure_worktree(Path(st.task["repo"]), wt, commit)
-            reset_detached(wt, commit, "fd")
-            out_dir = out_dir or _run_dir(st, "_fp", "fp")
-            ctx = _ctx(st, "_fp", wt, out_dir)
-            if st.task["commands"].get("setup"):
-                r = run_cmd(expand(st.task["commands"]["setup"], ctx), wt, build_env(st.task, ctx),
-                            out_dir / "setup" / "out.log", _timeout(st))
-                if r["rc"] != 0:
-                    return None, f"setup rc={r['rc']}，{r['log']}"
+        with _cpu_tree(st, commit, out_dir) as (wt, ctx, out_dir, bad):
+            if bad:
+                return None, bad
             fps, r = fp_run(st, ctx, wt, out_dir)
     else:
         fps, r = fp_run(st, ctx, wt, out_dir)
@@ -642,6 +659,57 @@ def fp_of(st: State, commit: str, wt=None, ctx=None, out_dir=None) -> tuple:
         return None, f"rc={r['rc']}{'（超时）' if r.get('timeout') else ''}，{r['log']}"
     fp_store(st, commit, fps, r["log"])
     return fps, "现算"
+
+
+def res_cmd(st: State) -> str:
+    return (st.task["commands"].get("resources") or "").strip()
+
+
+def res_run(st: State, ctx: dict, wt, out_dir: Path) -> dict:
+    """用户 12-21 (B5): commands.resources in `wt`, CPU only, budget.forbid_timeout_s: {rc, dur, timeout, log, res}
+    with res = {kernel: {field: number}} (parse_res), or None when it failed."""
+    r = cpu_run(st, ctx, wt, res_cmd(st), out_dir / "out.log", int(st.task["budget"].get("forbid_timeout_s") or 300))
+    ok = r["rc"] == 0 and not r["timeout"]
+    return dict(r, res=parse_res(Path(r["log"]).read_text(encoding="utf-8", errors="replace")) if ok else None)
+
+
+def res_of(st: State, commit: str) -> tuple:
+    """(resources of `commit` or None, how): cached by runtime tree (+ the command and env), else computed in the
+    task's own clean worktree wt/_fp (as fp_of)."""
+    path = st.dir / "res" / f"{tree_key(st, commit, res_cmd(st))}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))["res"], "缓存"
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    with _cpu_tree(st, commit, kind="res") as (wt, ctx, out_dir, bad):
+        if bad:
+            return None, bad
+        r = res_run(st, ctx, wt, out_dir / "resources")
+    if r["res"] is None:
+        return None, f"rc={r['rc']}{'（超时）' if r.get('timeout') else ''}，{r['log']}"
+    atomic_write(path, json.dumps({"commit": commit, "res": r["res"], "log": r["log"], "t": time.time()}, indent=1,
+                                  ensure_ascii=False))
+    return r["res"], "现算"
+
+
+def try_resources(st: State, ln: dict, ctx: dict, wt, run_dir: Path) -> dict:
+    """用户 12-21 (B5): commands.resources on the attempt, compared with the lane's start: {rc, dur, log, kernels,
+    alerts: ["k1 spill 0→12", ...], note}. Warnings only: never changes the attempt's status."""
+    r = res_run(st, ctx, wt, run_dir / "resources")
+    out = {"rc": r["rc"], "dur": r["dur"], "log": r["log"], "ref": ln["start"]}
+    if r["res"] is None:
+        out["note"] = (f"资源检查出错（commands.resources rc={r['rc']}{'，超时' if r['timeout'] else ''}）：只提醒，"
+                       f"{out_tail(r['log'])}")
+        return out
+    try:
+        start, how = res_of(st, ln["start"])
+    except MfError as e:  # e.g. the start's worktree cannot be made: a warning tool never stops the attempt
+        start, how = None, str(e)[:200]
+    if start is None:
+        out["note"] = f"lane 起点的资源算不出（{how}）：只看新出现的 spill、v_pk 与循环内 vmcnt(0)"
+    out.update(kernels=len(r["res"]), alerts=res_alerts(start or {}, r["res"]))
+    return out
+
 
 
 def _try_carry(st: State, ln: dict, ctx: dict, wt, run_dir: Path) -> tuple:
@@ -1114,10 +1182,11 @@ def _try_locked(a, st: State, ln: dict, kind: str):
         status, data["problems"] = "scope_violation", scope
     else:
         ctx = _ctx(st, a.lane, wt, run_dir)
+        cpu_t = int(t["budget"].get("forbid_timeout_s") or 300)
         append_event(tdir, "run.start", f"try {a.lane}: {a.idea[:80]}", lane=a.lane, by="mf", run=run_dir.name,
                      timeout=timeout * ((3 if getattr(a, "extra", False) else 2) + (1 if fp_cmd(st) else 0))
-                     + (int(t["budget"].get("forbid_timeout_s") or 300) if (t["commands"].get("forbid") or "").strip()
-                        else 0))
+                     + (cpu_t if (t["commands"].get("forbid") or "").strip() else 0)
+                     + (timeout + 2 * cpu_t if res_cmd(st) else 0))
         try:
             c = _correctness(st, ctx, wt, run_dir / "correctness", timeout)
             data["correctness"] = _slim(c)
@@ -1151,6 +1220,8 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                     data["forbid"] = _slim(f)
                     if f["rc"] != 0 or f["timeout"]:
                         status, data["problems"] = ("timeout" if f["timeout"] else "forbidden"), [forbid_problem(f, st)]
+            if status == PASS and res_cmd(st):  # 用户 12-21 (B5): resources against the lane's start, warnings only
+                data["resources"] = try_resources(st, ln, ctx, wt, run_dir)
             carried = {}
             if status == PASS and kind == "full" and fp_cmd(st):  # 用户 12-20: unchanged paths are not timed again
                 carried, data["fp"] = _try_carry(st, ln, ctx, wt, run_dir)
@@ -1220,6 +1291,8 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                   f"{' …' if g['n_missing'] > 6 else ''}（只提醒）")
     if data.get("problems"):
         print("  问题: " + "; ".join(data["problems"][:8]))
+    if data.get("resources"):
+        print(f"  {render.res_line(data['resources'])}  log: {data['resources']['log']}")
     fpi = data.get("fp") or {}
     if fpi.get("note"):
         print(f"  路径指纹：{fpi['note']}" + (f"（{fpi['log']}）" if fpi.get("log") else ""))

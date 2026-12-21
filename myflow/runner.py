@@ -450,6 +450,48 @@ def parse_env(text: str) -> dict:
     return out
 
 
+_RES_LINE = re.compile(r"^\s*MF_RES\s+(.*)$", re.M)
+RES_FIELDS = ("vgpr", "sgpr", "lds", "spill", "waves", "vpk", "loop_vmcnt0")
+
+
+def parse_res(text: str) -> dict:
+    """用户 12-21 (B5): the output of commands.resources, one `MF_RES kernel=<k> vgpr=<n> sgpr=<n> lds=<bytes>
+    spill=<n> waves=<per SIMD> vpk=<n> loop_vmcnt0=<n>` line per kernel (any field may be missing) -> {kernel:
+    {field: number}}; a kernel printed twice: the later values win."""
+    out = {}
+    for m in _RES_LINE.finditer(text):
+        kv = {k: v.strip('"') for k, v in _KV.findall(m.group(1))}
+        if not kv.get("kernel"):
+            continue
+        row = out.setdefault(kv["kernel"], {})
+        for f in RES_FIELDS:
+            try:
+                x = float(kv[f])
+            except (KeyError, ValueError):
+                continue
+            if math.isfinite(x):
+                row[f] = int(x) if x.is_integer() else x
+    return out
+
+
+def res_alerts(start: dict, now: dict) -> list:
+    """用户 12-21 (B5): what got worse per kernel against the lane's start: a spill appearing or growing, fewer waves,
+    v_pk going from 0 to some, a vmcnt(0) inside a loop going from 0 to some. A kernel or count the start does not
+    have counts as 0 (a new kernel's spills, v_pk and loop vmcnt(0) are reported); waves only against a known value."""
+    out = []
+    for k in sorted(now):
+        cur, old = now[k], start.get(k) or {}
+        if cur.get("spill", 0) > max(old.get("spill", 0), 0):
+            out.append(f"{k} spill {old.get('spill', 0)}→{cur['spill']}")
+        if "waves" in cur and "waves" in old and cur["waves"] < old["waves"]:
+            out.append(f"{k} waves {old['waves']}→{cur['waves']}")
+        if cur.get("vpk", 0) > 0 and not old.get("vpk", 0):
+            out.append(f"{k} v_pk 0→{cur['vpk']}")
+        if cur.get("loop_vmcnt0", 0) > 0 and not old.get("loop_vmcnt0", 0):
+            out.append(f"{k} 循环内 vmcnt(0) 0→{cur['loop_vmcnt0']}")
+    return out
+
+
 def env_txt(env: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in sorted((env or {}).items()))
 

@@ -64,9 +64,14 @@ DEFAULTS = {
     # three-arm acceptance measurement). Both part of the contract once set (CONTRACT_OPTIONAL). ab (用户 12-21, A4):
     # optional, the task's own in-process A/B script for mf ab (MF_AB_A / MF_AB_B: the reference and candidate
     # worktrees, MF_CASES, MF_AB_ROUNDS; one `MF_AB case=<c> a=<ref> b=<cand>` line per case per round), on GPUs
-    # leased as for the bench; it gives no acceptance number, so it is not part of the contract (CONTRACT_EXEMPT)
+    # leased as for the bench; it gives no acceptance number, so it is not part of the contract (CONTRACT_EXEMPT).
+    # resources (用户 12-21, B5): optional, CPU only and quick (budget.forbid_timeout_s), one `MF_RES kernel=<k>
+    # vgpr= sgpr= lds= spill= waves= vpk= loop_vmcnt0=` line per kernel (fields may be missing); mf try runs it after
+    # forbid and warns (never fails) on spills appearing or growing, fewer waves, v_pk or a vmcnt(0) inside a loop
+    # appearing, against the lane's start; it may be the static_check tool (mf try reads only its MF_RES lines); no
+    # official number comes from it, so it is not part of the contract either (CONTRACT_EXEMPT)
     "commands": {"setup": "", "correctness": "", "bench": "", "bench_quick": "", "verify_extra": "", "gate": "",
-                 "static_check": "", "forbid": "", "fingerprint": "", "ab": ""},
+                 "static_check": "", "forbid": "", "fingerprint": "", "ab": "", "resources": ""},
     "parse": {"mode": "mf"},
     "env": {},
     # ignore: globs of files a lane may leave around (build output ...): never committed, never a scope violation
@@ -85,7 +90,7 @@ DEFAULTS = {
         "report_min": 120,  # recorded progress not yet reported to the user (task-level mf brief) for longer -> warn
         "spin_min": 120,  # agent alive but no recorded progress and no file changes for longer -> "spinning"
         "timeout_s": 1800,
-        "forbid_timeout_s": 300,  # commands.forbid (CPU only, seconds)
+        "forbid_timeout_s": 300,  # commands.forbid and commands.resources (CPU only, seconds)
     },
     # idle_machine: mf freeze first waits (up to gpu.wait_s) until every GPU of the machine is idle, not only the
     # pool: jobs of other containers are visible only in rocm-smi (用户 12-18); repeats (用户 12-20): one bench run,
@@ -154,7 +159,7 @@ REFREEZE_KEYS = ["repo", "base", "commands", "parse", "env", "scope.protect",
                  "metric.direction", "metric.aggregate", "metric.weights"]
 # ... except these: they measure nothing, so changing them after mf freeze needs no re-freeze (用户 12-18); a task
 # without them hashes exactly as before they existed
-CONTRACT_EXEMPT = ("commands.static_check", "commands.ab")
+CONTRACT_EXEMPT = ("commands.static_check", "commands.ab", "commands.resources")
 # ... and these count only when set (用户 12-20): a task that never set them hashes exactly as before they existed;
 # once set, changing them changes the contract (refreezes() is true for them)
 CONTRACT_OPTIONAL = ("commands.forbid", "commands.fingerprint")

@@ -1,7 +1,8 @@
 """`mf digest` (用户 12-20): what happened since the user last heard from the task, in at most 5 lines: the lanes'
-best self-test, new approach cards, implementation rules broken, regressions (attempts and acceptance measurements),
-milestone prep / close, and the questions waiting for the user. `mf brief --digest` records it as a report;
-`mf watch --digest-h` pushes it to the webhook every few hours (not again when nothing changed).
+best self-test, new approach cards, implementation rules broken, resource warnings (用户 12-21, B5), regressions
+(attempts and acceptance measurements), milestone prep / close, and the questions waiting for the user.
+`mf brief --digest` records it as a report; `mf watch --digest-h` pushes it to the webhook every few hours (not again
+when nothing changed).
 
 Since when: the later of the orchestrator's last report (task-level mf brief) and the last digest mf watch pushed.
 """
@@ -74,6 +75,13 @@ def _forbidden(st: State, t0: float) -> list:
             for a in st.attempts if a.get("status") == "forbidden" and a["t"] > t0]
 
 
+def _resources(st: State, t0: float) -> list:
+    """用户 12-21 (B5): attempts whose resource check (commands.resources) got worse than the lane's start."""
+    return [f"A{a.get('n')} [{a.get('lane')}] " + "；".join(a["resources"]["alerts"][:3])
+            + ("…" if len(a["resources"]["alerts"]) > 3 else "")
+            for a in st.attempts if a["t"] > t0 and (a.get("resources") or {}).get("alerts")]
+
+
 def _regressions(st: State, t0: float) -> list:
     out = []
     for v in st.verifies:
@@ -112,7 +120,7 @@ def lines(st: State, t0: float) -> list:
     """At most MAX_LINES lines; ["无新进展"] (plus the questions still waiting) when nothing happened after t0."""
     items = [(label, xs) for label, xs in (
         ("自测", _self_tests(st, t0)), ("方案卡", _cards(st, t0)), ("⚠ 违反禁忌", _forbidden(st, t0)),
-        ("⚠ 回退", _regressions(st, t0)), ("里程碑", _milestones(st, t0))) if xs]
+        ("⚠ 资源", _resources(st, t0)), ("⚠ 回退", _regressions(st, t0)), ("里程碑", _milestones(st, t0))) if xs]
     out = [f"{label}：" + "；".join(xs) for label, xs in items] or ["无新进展"]
     gates = [f"【{g['key']}】{(g.get('brief') or '')[:60]}" for g in st.pending_gates()]
     if gates:

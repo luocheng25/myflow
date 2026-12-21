@@ -932,6 +932,8 @@ def text_attempt(st: State, n: int) -> str:
             L.append(f"    金标里有、这次没输出：{'、'.join(a['golden']['missing'][:10])}")
     if a.get("problems"):
         L.append("  问题: " + "; ".join(a["problems"][:8]))
+    if a.get("resources"):  # 用户 12-21 (B5)
+        L.append(f"  {res_line(a['resources'])}  log={_rel(st, a['resources'].get('log'))}")
     fpi = a.get("fp") or {}
     if fpi:  # 用户 12-20
         L.append(f"  路径指纹: {fpi['note']}" if fpi.get("note") else
@@ -955,6 +957,17 @@ def text_attempt(st: State, n: int) -> str:
         L.append(f"  备注: {a['note']}")
     L.append(f"  运行目录: {_rel(st, a.get('run'))}")
     return "\n".join(L)
+
+
+def res_line(x: dict) -> str:
+    """用户 12-21 (B5): one line on an attempt's resource check (commands.resources) for the try output and details."""
+    if x.get("alerts"):
+        return (f"⚠ 资源（对 lane 起点 {str(x.get('ref'))[:10]}，只提醒不判失败）：{'；'.join(x['alerts'][:8])}"
+                + (f" …（共 {len(x['alerts'])} 条）" if len(x["alerts"]) > 8 else "")
+                + (f"；{x['note']}" if x.get("note") else ""))
+    if x.get("kernels") is not None and not x.get("note"):
+        return f"资源：{x['kernels']} 个 kernel，没有新的 spill、waves 下降、v_pk 或循环内 vmcnt(0)"
+    return f"资源：{x.get('note', '')}"
 
 
 def verify_notes(v: dict) -> list:

@@ -21,7 +21,8 @@ sys.path.insert(0, str(ROOT))
 
 from myflow import cli, guard, kb, render  # noqa: E402
 from myflow.core import MfError, State, append_event, task_dir_of  # noqa: E402
-from myflow.runner import Lease, case_call, combine_perf, iqr, parse_ab, parse_metrics, parse_perf, speedup  # noqa: E402
+from myflow.runner import (Lease, case_call, combine_perf, iqr, parse_ab, parse_metrics, parse_perf,  # noqa: E402
+                           parse_res, res_alerts, speedup)
 
 
 def mf(*args) -> tuple:
@@ -361,6 +362,34 @@ class FlowTest(Base):
         out = self.ok("status", "t1", "A1")
         self.assertIn("测量环境（MF_ENV）：ptl=on sclk_mhz=1500", out)  # the attempt's bench
         self.assertIn("测量环境（MF_ENV）：A ptl=on sclk_mhz=2100 · B ptl=on sclk_mhz=1500", out)  # its verify
+
+    def test_resource_warnings_against_the_lane_start(self):
+        """用户 12-21 (B5): commands.resources (CPU only) prints one MF_RES line per kernel; mf try runs it after the
+        forbid check and compares it with the lane's start (cached by runtime tree): a spill appearing or growing, fewer
+        waves, v_pk or a vmcnt(0) inside a loop appearing is warned in the try output, the details and the digest, and
+        never fails the attempt. It gives no official number: no part of the contract, setting it needs no re-freeze."""
+        tdir = self.ready()
+        res = ("echo MF_RES kernel=run vgpr=64 spill=$(grep -c '^# spill' kernel.py) "
+               "waves=$((8 - $(grep -c '^# fat' kernel.py))) vpk=$(grep -c v_pk kernel.py); "
+               "echo MF_RES kernel=ref vgpr=32 waves=8")
+        self.assertNotIn("需重新 mf freeze", self.ok("set", "t1", f"commands.resources={res}"))
+        self.assertTrue(self.st().contract_ok)
+        self.ok("brief", "t1", "starting L1")
+        p = tdir / "wt" / "L1" / "kernel.py"
+        p.write_text(p.read_text().replace("SPEED = 1.0", "SPEED = 1.2") + "# spill x2\n# fat\n# v_pk_fma\n")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "unroll more")
+        a = self.st().attempts[-1]
+        self.assertEqual(a["status"], "pass")  # a warning, never a failure
+        self.assertEqual(a["resources"]["alerts"], ["run spill 0→1", "run waves 8→7", "run v_pk 0→1"])
+        self.assertIn("⚠ 资源（对 lane 起点", out)
+        self.assertIn("⚠ 资源：A1 [L1] run spill 0→1；run waves 8→7；run v_pk 0→1", self.ok("digest", "t1"))
+        self.assertIn("run spill 0→1；run waves 8→7；run v_pk 0→1", self.ok("status", "t1", "A1"))
+        self.assertEqual(len(list((tdir / "res").glob("*.json"))), 1)  # the start's, cached by runtime tree
+        p.write_text(p.read_text().replace("# fat\n", "").replace("# v_pk_fma\n", "").replace("# spill x2\n", ""))
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "back to the start's resources")
+        self.assertEqual(self.st().attempts[-1]["resources"]["alerts"], [])
+        self.assertIn("资源：2 个 kernel，没有新的 spill、waves 下降、v_pk 或循环内 vmcnt(0)", out)
+        self.assertEqual(len(list((tdir / "res").glob("*.json"))), 1)
 
     def test_try_extra_runs_the_other_tests_too(self):
         """用户 12-18: `mf try --extra` also runs commands.verify_extra (the other coverage tests) after the basic ones,
@@ -787,6 +816,17 @@ class UnitTest(Base):
         self.assertEqual(case_call([0.90, 0.97, 1.06, 1.08, 1.30], 1.06, 0.02, 0.02), "flat")  # IQR across 1.0
         self.assertEqual(case_call([0.97, 1.05], 1.01, 0.02, 0.02), "flat")  # min–max across 1.0
         self.assertEqual(case_call([1.01, 1.012, 1.011, 1.013], 1.0115, 0.02, 0.02), "flat")  # below the bar
+
+    def test_resource_lines_and_what_got_worse(self):
+        """用户 12-21 (B5): MF_RES per kernel (any field may be missing); worse = a spill appearing or growing, fewer
+        waves (only against a known value), v_pk or a vmcnt(0) inside a loop from 0; a new kernel counts from 0."""
+        now = parse_res("MF_RES kernel=k1 vgpr=128 spill=4 waves=3 vpk=0\nMF_RES kernel=k2 loop_vmcnt0=1 waves=2\n"
+                        "MF_RES kernel=k3 spill=2 vpk=1 waves=4\nMF_RES vgpr=1\n")
+        self.assertEqual(now["k1"], {"vgpr": 128, "spill": 4, "waves": 3, "vpk": 0})
+        start = {"k1": {"spill": 2, "waves": 4, "vpk": 0}, "k2": {"waves": 2, "loop_vmcnt0": 0}}
+        self.assertEqual(res_alerts(start, now), ["k1 spill 2→4", "k1 waves 4→3", "k2 循环内 vmcnt(0) 0→1",
+                                                  "k3 spill 0→2", "k3 v_pk 0→1"])
+        self.assertEqual(res_alerts(now, now), [])
 
     def test_acceptance_cases_across_one_are_flat_and_same_paths_are_measurement_problems(self):
         """用户 12-21 (B3): the verdict of an acceptance measurement is as before, but a case whose paired ratios' IQR

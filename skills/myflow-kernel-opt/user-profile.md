@@ -4,7 +4,8 @@
 `/opt/myflow/skills/myflow-kernel-opt/user-profile.md`，需求阶段按它预填 SPEC。
 
 - 来源：第 1–10 条出自 chat 与 myflow 对比分析（12-20）的附录，从用户在 chat 里反复提出的纠偏提炼，按 12-20 的决定调整；
-  第 11–16 条与各条里标「12-21 补」的出自 mynotebook 验证（12-21）：那台机器上反复出现、档案里还没有的要求，以及那台机器上的偏好文件。
+  第 11–16 条与各条里标「12-21 补」的出自 mynotebook 验证（12-21）：那台机器上反复出现、档案里还没有的要求，以及那台机器上的偏好文件；
+  第 17 条是用户 12-21 讲的自己开发 kernel 的流程。
 - 出处写法：
   - `#N`：MI308 MoE 会话（09-23 → 12-07）的第 N 轮提问；
   - `chat_<日期>_<会话>#<轮次>`、`myflow_<日期>_<会话>#<轮次>`：mynotebook 上 chat 记录的会话与轮次，在 flow-kit-mynotebook.tar.gz 里
@@ -50,10 +51,21 @@
     - 改完 kernel 先验证功能（rel_l2），再测性能；性能用 GPU 侧计时（cudaPerf）、多 buffer 轮换取中位数，至少跑 3 次；
     - PTL 以 `Enabled / VECTOR,F8` 为稳定的参考环境：测前核验并记下（数字可疑时让 bench 打印 `MF_ENV`，见 skill `myflow-perf-anomaly`），测完恢复机器原状态；留意功耗墙降频。
 14. **快速测**：微小的 kernel 调度改动先做两个版本的快速测试，只测受影响的 kernel（MoE 里如只测 Down），优先复用经源码 / ISA 哈希核验的已编译产物；
-    确认有收益再扩到全部 case，不自动扩大矩阵，避免反复冷 JIT（mynotebook 偏好第 16、18 行）。myflow 里对应 `mf ab`，有收益再 `mf try`。
+    确认有收益再扩到全部 case，不自动扩大矩阵，避免反复冷 JIT（mynotebook 偏好第 16、18 行）。myflow 里对应 `mf try --cases`（每个尺寸档 1 个代表）或 `mf ab`，
+    有收益再跑整套 `mf try`。
 15. **讲解用伪代码和图**（伪代码 90 / 26，画图 31 / 14）：伪代码的变量名对齐代码；时序、数据布局、M×K 示意画成图
     （chat_260914_b462f5e9 里要了 13 次伪代码；myflow_261122_b3295d31#98、#99「绘制M*K或者N*K的示意图，不明白」）。
     里程碑写 `M<k>`、批大小写 `M=<k>`，不混用（myflow_261127_940547a7#105「M3是指batch3还是milestone3？」）。
     myflow 的提交卡片默认不写伪代码和图，用户要求时、或最后一个里程碑写入口文档时再加（用户 12-21）。
 16. **一份追加式记录**（27 / 20：myflow_261122_b3295d31#30，chat_260810_9e7a1f73#10；mynotebook 偏好第 18 行）：不随意新建文档；
     优化过程统一记在一份追加式记录里，只往末尾追加、保持精简，不修改已有文档。myflow 里这份记录就是任务目录的 notes/ 与 mf 事件；入口文档与 kernels.md 按 skill 的规则写。
+17. **用户自己的开发流程**（用户 12-21；skill `myflow-lane` 的循环照它走）：
+    1. 找类似的参考代码；
+    2. 写用例：torch 参考查正确性，参考实现比性能，多尺寸覆盖，输出 TFLOPS 和带宽；
+    3. 按瓶颈类型（compute bound / memory bound 清单）尝试多种思路；实现后抓 ATT，看是否和预期（可达峰值）一致，ATT 能解释就接受，否则修改；比参考慢就分析参考的做法找思路；
+    4. 结束。
+
+    没有参考时，以合理的上限推导为指导，以 profiler / ATT 测量为观测手段。
+    myflow 里的对应：第 1 步是参考卡 `notes/reference.md`（编排者在需求阶段写，模板 `/opt/myflow/templates/REFERENCE.md`，SPEC 第 3 节「参考代码」）；
+    第 2 步是需求阶段定的用例与 bench（参照实现冻结时测）；第 3 步是 lane 的循环（`mf try --cases` 快测、`mf note --kind att`、`mf note --kind ref`）；
+    第 4 步是收线验收与报告，报告和卡片开头是判断卡（瓶颈类型、占可达峰值、÷参考、ATT、下一步）。

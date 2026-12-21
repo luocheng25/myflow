@@ -18,7 +18,7 @@
 | 延迟受限 | 很多小的、相互依赖的步骤 | 例：一个 decode 层按带宽只需约 21 µs，实测是其 6–7 倍 | 并行、重叠、少等待、少 launch |
 
 - 先用 rocprof 看时间花在哪个 kernel，再拿理论算力 / 带宽比（技术分享）。
-- **上限**（方案卡必填，用户 12-21 简化；说「到顶」前对照，见 skill `myflow-kernel-opt` 第 16 条）：可达峰值 X · 本 kernel 现在 Y，占 Z%。
+- **上限**（方案卡必填，用户 12-21 简化；也是 ATT 对预期的依据：预期 = 工作量 ÷ 可达峰值，到顶 = ATT 能解释差距，见 skill `myflow-kernel-opt` 第 16 条）：可达峰值 X · 本 kernel 现在 Y，占 Z%。
   - 可达峰值：这台机器上实测的，gemm 类用 torch.mm 测 TFLOPS，带宽用读 / 拷贝测 TB/s。每台机器每个 dtype 测一次：
     `mf run <task> -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py`，每行打印 `MF_PEAK name=<mm_bf16|mm_fp16|mm_fp8|read|copy> value=… unit=…`；
     写进 SPEC 第 3 节「器件可达峰值」并填进 `perf.peak_tflops` / `perf.peak_tbps`（mf 表的占峰值按它算），lane 沿用；器件规格只作参考。

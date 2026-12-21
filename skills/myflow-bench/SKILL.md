@@ -16,7 +16,7 @@ description: >-
 ## 输出约定
 - bench：每个 case 打印一行 `MF_METRIC case=<名字> value=<数字> [unit=us] [flops=<F>] [bytes=<B>]`；同一 case 多行取中位数。
   也可用 `parse.mode=regex`（命名组 case/value）或 `json`（`{run}/metrics.json`），见 `/opt/myflow/templates/task.example.json`。
-- bench 认环境变量 `MF_CASES`（用户 12-20）：逗号分隔的 case 名，只跑这些；没设就全跑。mf 据此只测路径指纹变了的 case（见下）。
+- bench 认环境变量 `MF_CASES`（用户 12-20）：逗号分隔的 case 名，只跑这些；没设就全跑。mf 据此只测路径指纹变了的 case（见下），lane 快测（`mf try --cases a,b`）也靠它只计时这几个 case。
   已有 bench 用别的参数选 case 时在命令里转一下，例如 `python bench.py ${MF_CASES:+--cases $MF_CASES}`（命令经 bash 执行）。
 - 对照实现（同进程、同协议计时）：只在环境变量 `MF_REFS=1` 时测，每个 case 打印 `MF_REF case=<名字> impl=<名字> value=<数字> [unit=us] [flops=] [bytes=]`；
   mf 只在冻结（含 `--add-cases`）的 bench 运行设 `MF_REFS=1`，try、验收测量、`mf ab` 都不设，参照实现只测一次、不再占时间（用户 12-21）。

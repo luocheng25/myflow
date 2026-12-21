@@ -1133,12 +1133,11 @@ class MilestoneTest(MilestoneBase):
         """用户 12-21 (D1): a bench may print MF_KERNEL case= path= kernel= us= [tflops=] [tbps=] [peak_pct=]; mf keeps
         every arm's rows of an acceptance measurement and renders the 路径→kernel 表 (grouped by path, base µs → now µs,
         TFLOPS or TB/s, peak share; at most 12 rows, then "…另有 N 行") into the milestone's commit card and mf report.
-        Without MF_KERNEL there is no table, and only the task's first freeze says so."""
+        Without MF_KERNEL there is no table, and no freeze asks for it (用户 12-21: only when chasing an anomaly)."""
         self.ok("new", "t0", "--repo", self.repo, "--goal", "g", "--target", "1.5")
         self.ok("set", "t0", "commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
                 'scope.allow=["kernel.py"]', "gpu.pool=none", "freeze.repeats=2")
-        self.assertIn("bench 没打印 MF_KERNEL", self.ok("freeze", "t0"))
-        self.assertNotIn("MF_KERNEL", self.ok("freeze", "t0"))  # said once
+        self.assertNotIn("MF_KERNEL", self.ok("freeze", "t0"))
         b = self.repo / "bench.py"
         b.write_text(b.read_text() + (
             "for case, base_us in (('small', 10.0), ('medium', 100.0), ('large', 1000.0)):\n"

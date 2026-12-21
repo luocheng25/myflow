@@ -886,7 +886,6 @@ def cmd_freeze(a):
     ref = a.base or (st.last_ms_commit if not st.freeze else None) or t.get("base") or "HEAD"
     base = _resolve_commit(st, ref) if re.match(r"M\d{1,3}[a-z]?$", ref) else rev_parse(repo, ref)
     add = _add_cases_check(st, base) if getattr(a, "add_cases", False) else None  # 用户 12-21 (A5)
-    first_freeze_seen = any(e.get("kind") == "freeze" for e in st.events)
     if t.get("base") != base:
         _set(tdir, [("base", base)], "freeze 解析基线提交", "mf")
         st = State(tdir)
@@ -979,16 +978,8 @@ def cmd_freeze(a):
                   "不计时、不进基线；漏了就让指纹工具也打印它，或不带 --add-cases 整体重新冻结", file=sys.stderr)
     for c_, v in list(med.items())[:12]:
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
-    if runs and not kernels and not first_freeze_seen:  # 用户 12-21 (D1): said once, at the task's first freeze
-        print("[mf] 提示：bench 没打印 MF_KERNEL。每个 case 走的每个 kernel 打印一行 MF_KERNEL case=<case> path=<路径> "
-              "kernel=<名> us=<µs> [tflops=] [tbps=] [peak_pct=]，mf 就在提交卡片与 mf report 里生成路径→kernel 表"
-              "（只提示这一次）", file=sys.stderr)
-    if fz_env:
+    if fz_env:  # 用户 12-21: MF_ENV / MF_KERNEL are added when chasing a performance anomaly; none is no hint
         print(f"  测量环境（MF_ENV）：{env_txt(fz_env)}" + (f"  ⚠ 测量环境不一致：{env_bad}" if env_bad else ""))
-    elif runs:
-        print("[mf] ⚠ bench 没打印 MF_ENV：建议每次运行打印一行 MF_ENV <键>=<值> …（PTL、固定时钟、功耗上限等设定，如 "
-              "MF_ENV ptl=… sclk_mhz=… power_cap_w=…），mf 记进运行记录，验收测量里各臂不一致时会告警（只提示，照常冻结）",
-              file=sys.stderr)
     if fps is not None:
         miss = [x for x in med if not fps.get(x)]
         print(f"  路径指纹：{len(med) - len(miss)}/{len(med)} 个 case"

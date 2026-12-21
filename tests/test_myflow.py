@@ -454,12 +454,12 @@ class FlowTest(Base):
 
     def test_bench_environment_is_recorded_and_compared(self):
         """用户 12-21 (B4): a bench may print `MF_ENV <key>=<value> ...` every run; mf records it with the run (freeze,
-        try, each arm of an acceptance measurement), hints at the freeze when the bench prints none (not a refusal),
-        warns and records 测量环境不一致 when the arms of an acceptance measurement disagree, and the attempt details
-        show it."""
+        try, each arm of an acceptance measurement), warns and records 测量环境不一致 when the arms of an acceptance
+        measurement disagree, and the attempt details show it. Added only when chasing a performance anomaly (用户 12-21):
+        a freeze without it says nothing about it."""
         self.ready(lane=False)
         out = self.ok("freeze", "t1")
-        self.assertIn("bench 没打印 MF_ENV", out)
+        self.assertNotIn("MF_ENV", out)
         self.assertNotIn("env", self.st().freeze)
         b = self.repo / "bench.py"  # the clock printed comes from the code here, so that a lane can move it; a value
         # may hold commas (pairs are split at spaces)
@@ -468,7 +468,6 @@ class FlowTest(Base):
                        check=True)
         out = self.ok("freeze", "t1", "--base", "HEAD")
         self.assertIn("测量环境（MF_ENV）：ptl=VECTOR,F8 sclk_mhz=2100", out)
-        self.assertNotIn("没打印 MF_ENV", out)
         self.assertEqual(self.st().freeze["env"], {"ptl": "VECTOR,F8", "sclk_mhz": "2100"})
         self.ok("lane", "new", "t1", "L1", "--direction", "faster, at another clock")
         tdir = task_dir_of("t1")

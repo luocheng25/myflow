@@ -17,8 +17,8 @@ rm -rf "$W" && mkdir -p "$W"
 export MYFLOW_HOME="$W/home" MYFLOW_CONFIG="$W/config.json"  # never the user's own tasks or settings
 unset MYFLOW_TASKS_DIR MYFLOW_LOCK_DIR
 "$here/make_toy_repo.sh" "$W/repo" --golden >/dev/null
-# the bench also prints the kernels each case's path runs, measured (MF_KERNEL, 用户 12-21): mf puts the path→kernel
-# table into the milestone cards and the report
+# the bench also prints the kernels each case's path runs, measured (MF_KERNEL; a real task adds it only when chasing a
+# performance anomaly, skill myflow-perf-anomaly): mf puts the path→kernel table into the milestone cards and the report
 cat >> "$W/repo/bench.py" <<'PY'
 for case, base_us in (("small", 10.0), ("medium", 100.0), ("large", 1000.0)):
     path, us = ("short" if case == "small" else "vector"), base_us / kernel.SPEED

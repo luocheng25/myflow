@@ -438,6 +438,33 @@ def parse_fp(text: str) -> dict:
 
 _REF_LINE = re.compile(r"^\s*MF_REF\s+(.*)$", re.M)
 _AB_LINE = re.compile(r"^\s*MF_AB\s+(.*)$", re.M)
+_ENV_LINE = re.compile(r"^\s*MF_ENV\s+(.*)$", re.M)
+
+
+def parse_env(text: str) -> dict:
+    """用户 12-21 (B4): the measurement environment a bench run printed, `MF_ENV <key>=<value> ...` (e.g. ptl,
+    sclk_mhz, power_cap_w; settings, not readings) -> {key: value as printed}; a later line wins."""
+    out = {}
+    for m in _ENV_LINE.finditer(text):
+        out.update({k: v.strip('"') for k, v in _KV.findall(m.group(1))})
+    return out
+
+
+def env_txt(env: dict) -> str:
+    return " ".join(f"{k}={v}" for k, v in sorted((env or {}).items()))
+
+
+def env_mismatch(runs: list) -> str:
+    """用户 12-21 (B4): "" when every run ({"arm", "env"}) that printed MF_ENV printed the same value for each key, else
+    which keys differ and how, e.g. "sclk_mhz：A 2100 / B 1500" (a run without the key says nothing about it)."""
+    vals = {}
+    for x in runs:
+        for k, v in (x.get("env") or {}).items():
+            seen = vals.setdefault(k, {}).setdefault(str(x.get("arm")), [])
+            if v not in seen:
+                seen.append(v)
+    bad = sorted(k for k, d in vals.items() if len({v for vs in d.values() for v in vs}) > 1)
+    return "；".join(f"{k}：" + " / ".join(f"{arm} {'、'.join(vs)}" for arm, vs in sorted(vals[k].items())) for k in bad)
 
 
 def parse_ab(text: str) -> dict:

@@ -32,9 +32,9 @@ from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_workt
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
                            tree_blobs, write_patch)
 from myflow.runner import (CALL_ZH, FP_PROBLEM, Lease, analyze_abba, analyze_rounds, build_env, case_call,
-                           combine_runs, expand, gate_passes, gate_snapshot, install_signal_handlers, iqr,
-                           lease_holders, parse_ab, parse_fp, parse_metrics, parse_perf, parse_pool, purge_pycache,
-                           run_cmd, smi_snapshot, speedup, tail)
+                           combine_runs, env_mismatch, env_txt, expand, gate_passes, gate_snapshot,
+                           install_signal_handlers, iqr, lease_holders, parse_ab, parse_env, parse_fp, parse_metrics,
+                           parse_perf, parse_pool, purge_pycache, run_cmd, smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
 # user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
@@ -460,6 +460,9 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
                gate_ok=gate_passes(before) and gate_passes(after) and hook_rc in (None, 0))
     try:
         text = Path(res["log"]).read_text(encoding="utf-8", errors="replace")
+        env_ = parse_env(text)  # 用户 12-21 (B4): the measurement environment the run printed
+        if env_:
+            res["env"] = env_
         res["metrics"], samples = parse_metrics(text, t["parse"], ctx)
         if cases is not None:
             res["cases"] = sorted(cases)
@@ -474,7 +477,7 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
 
 def _slim(res: dict) -> dict:
     keep = ("rc", "dur", "timeout", "log", "gpu", "gpus", "gate_before", "gate_after", "gate_ok", "gate_hook_rc",
-            "parse_error", "golden_out", "cases")
+            "parse_error", "golden_out", "cases", "env")
     return {k: res[k] for k in keep if k in res}
 
 
@@ -768,11 +771,12 @@ def cmd_freeze(a):
         gold = None
         if golden.enabled(t):  # 用户 12-18: the first golden, kept with the freeze
             gold = golden.write(golden.merge([("correctness", c.get("golden_out"))]), run_dir / "golden.jsonl")
-        runs, quick = [], None
+        runs, quick, envs = [], None, []
         with Lease(_pool(st), exclusive=True, who=_who(st, "_baseline", "freeze"), gpu_cfg=t["gpu"], prefer=a.gpu,
                    wait_s=t["gpu"].get("wait_s", 3600)) as L:
             for i in range(a.repeats):
                 b = _bench(st, ctx, "bench", L, run_dir / f"bench{i + 1}", timeout)
+                envs.append({"arm": f"第 {i + 1} 遍", "env": b.get("env") or {}})
                 if b["rc"] != 0 or b["timeout"]:
                     raise MfError(f"bench failed on baseline (rc={b['rc']}): {b['log']}\n{tail(b['log'])}")
                 if not b["gate_ok"]:
@@ -788,6 +792,8 @@ def cmd_freeze(a):
     finally:
         append_event(tdir, "run.end", "", by="mf", run=run_dir.name)
     med, noise = combine_runs(runs)
+    fz_env = next((x["env"] for x in envs if x["env"]), None)  # 用户 12-21 (B4)
+    env_bad = env_mismatch(envs)
     if gold:
         gold = dict(golden.promote(gold, tdir / "golden" / "base.jsonl"), of="base")
     noise_txt = render.pct(noise) if noise is not None else "—（bench 只跑 1 遍：噪声取第一次验收测量）"
@@ -795,7 +801,9 @@ def cmd_freeze(a):
                  base=base, protect=protect, contract=contract_hash(t), goalposts=goalposts(t), t0=t0, baseline=med,
                  parse=t["parse"], metric={k: t["metric"][k] for k in ("direction", "aggregate", "weights") if k in t["metric"]},
                  baseline_quick=quick, noise=noise, runs=runs, **where, repeats=a.repeats, run=str(run_dir),
-                 correctness_log=c["log"], **({"golden": gold} if gold else {}), **({"fp": fps} if fps is not None else {}))
+                 correctness_log=c["log"], **({"golden": gold} if gold else {}), **({"fp": fps} if fps is not None else {}),
+                 **({"env": fz_env} if fz_env else {}),
+                 **({"env_mismatch": f"测量环境不一致：{env_bad}"} if env_bad else {}))
     st = State(tdir)
     if fps is not None:
         fp_store(st, base, fps, run_dir / "fingerprint" / "out.log")
@@ -805,6 +813,12 @@ def cmd_freeze(a):
           f"noise {noise_txt}")
     for c_, v in list(med.items())[:12]:
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
+    if fz_env:
+        print(f"  测量环境（MF_ENV）：{env_txt(fz_env)}" + (f"  ⚠ 测量环境不一致：{env_bad}" if env_bad else ""))
+    else:
+        print("[mf] ⚠ bench 没打印 MF_ENV：建议每次运行打印一行 MF_ENV <键>=<值> …（PTL、固定时钟、功耗上限等设定，如 "
+              "MF_ENV ptl=… sclk_mhz=… power_cap_w=…），mf 记进运行记录，验收测量里各臂不一致时会告警（只提示，照常冻结）",
+              file=sys.stderr)
     if fps is not None:
         miss = [x for x in med if not fps.get(x)]
         print(f"  路径指纹：{len(med) - len(miss)}/{len(med)} 个 case"
@@ -1362,6 +1376,9 @@ def _ab_run(st: State, ctx: dict, lease: Lease, wts: dict, cases: list, rounds: 
     purge_pycache(wts["A"])  # the reference's stale bytecode too (run_cmd purges the candidate, its cwd)
     res = run_cmd(expand(t["commands"]["ab"], ctx), wts["B"], env, out_dir / "out.log", timeout, purge=True)
     after = gate_snapshot(target, t["gpu"], after=True)
+    env_ = parse_env(Path(res["log"]).read_text(encoding="utf-8", errors="replace"))  # 用户 12-21 (B4)
+    if env_:
+        res["env"] = env_
     res.update(**lease.gpu_fields(), gate_before=before, gate_after=after, gate_hook_rc=hook_rc,
                gate_ok=gate_passes(before) and gate_passes(after) and hook_rc in (None, 0))
     return res
@@ -1495,6 +1512,7 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
                     data[key] = info[key]
             if info.get("fp_distrust"):  # 用户 12-21 (B3)
                 data["suspect"] = f"测量可疑：{info['fp_distrust']}"
+            _env_record(arms, data)
             atomic_write(run_dir / "abba.json", json.dumps(
                 {"order": [x["arm"] for x in arms], "arms": arms, "redone": info["redone"], "rounds": True,
                  "carried": sorted(carried), "sentinels": info.get("sentinels") or {},
@@ -1619,6 +1637,8 @@ def _record_verify(st: State, lane, at: dict, data: dict, verdict, reason, again
               "（路径指纹与比较对象相同，却测出超过门槛的差异：不算收益或回退）")
     if data.get("suspect"):
         print(f"  ⚠ {data['suspect']}")
+    if data.get("env_mismatch"):  # 用户 12-21 (B4)
+        print(f"  ⚠ {data['env_mismatch']}")
     if data.get("regressed"):
         print(f"  ⚠ 变慢超阈值的 case: {', '.join(data['regressed'][:8])}")
     print(f"  run {run_dir}")
@@ -1732,7 +1752,7 @@ def _rounds(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int
             x = _bench_steady(st, ctx[arm], lease, run_dir / f"{len(arms) + 1:02d}{arm}", timeout, ref0, redone, cases=req)
             arms.append({"arm": arm, "round": r, "cases": req, "log": x["log"], "metrics": x["metrics"],
                          "gate_ok": x["gate_ok"], "gate_before": x["gate_before"], "gate_after": x["gate_after"],
-                         "rc": x["rc"], "regime": x.get("regime")})
+                         "rc": x["rc"], "regime": x.get("regime"), **({"env": x["env"]} if x.get("env") else {})})
             if x["rc"] != 0 or x["timeout"]:
                 verdict, reason = ("timeout" if x["timeout"] else "error"), f"bench {arm} rc={x['rc']} ({x['log']})"
             elif not x["gate_ok"]:
@@ -1837,6 +1857,7 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
                     common[key] = info[key]
             if info.get("fp_distrust"):  # 用户 12-21 (B3)
                 common["suspect"] = f"测量可疑：{info['fp_distrust']}"
+            _env_record(arms, common)
             atomic_write(run_dir / "abba.json", json.dumps(
                 {"order": [x["arm"] for x in arms], "arms": arms, "redone": info["redone"], "rounds": True,
                  "carried": sorted(carried), "carried_v": carry.get("v") if carried else None,
@@ -1853,6 +1874,20 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
             v, why = _judge(res, t, data, against, set(carry.get("same_p" if against else "same_a") or []))
         _record_verify(st, a.lane, at, data, v, why, against, against_ms, run_dir)
     _after(tdir, a.lane)
+
+
+def _env_record(arms: list, data: dict) -> None:
+    """用户 12-21 (B4): the MF_ENV of each arm of an acceptance measurement (its first run that printed one) and, when
+    its runs disagree, 测量环境不一致 with the keys that differ (shown in the output and the details, kept in the record)."""
+    per = {}
+    for x in arms:
+        if x.get("env") and x["arm"] not in per:
+            per[x["arm"]] = x["env"]
+    if per:
+        data["env"] = per
+    bad = env_mismatch(arms)
+    if bad:
+        data["env_mismatch"] = f"测量环境不一致：{bad}"
 
 
 def carried_entries(carried: dict, against) -> dict:

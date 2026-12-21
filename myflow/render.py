@@ -21,7 +21,7 @@ from myflow import golden, guard
 from myflow.core import (MS_TERMINAL, PASS, PHASE_ZH, PHASES, MfError, State, all_task_dirs, atomic_write, home,
                          verify_valid)
 from myflow.gitops import github_web, is_ancestor
-from myflow.runner import FP_PROBLEM, combine_perf, parse_perf
+from myflow.runner import FP_PROBLEM, combine_perf, env_txt, parse_perf
 
 ICON = {"crit": "✖", "warn": "⚠", "ask": "?", "info": "·", "ok": "●"}
 LANE_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2",
@@ -383,7 +383,8 @@ def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
             out += f"，{carried} 个 case 指纹未变、沿用 V{n}" if n else f"，{carried} 个 case 与冻结基线指纹相同（记 1.000）"
         out += "，哨兵偏离：全部计时" if x.get("fp_distrust") else ""
         out += "（测量可疑）" if x.get("suspect") else ""  # 用户 12-21 (B3)
-        return out + (f"，{len(x['fp_problem'])} 个 case {FP_PROBLEM}" if x.get("fp_problem") else "")
+        out += f"，{len(x['fp_problem'])} 个 case {FP_PROBLEM}" if x.get("fp_problem") else ""
+        return out + ("，测量环境不一致" if x.get("env_mismatch") else "")  # 用户 12-21 (B4)
     what, unit = ("three-arm", "rounds") if arms == 3 else ("ABBA", "pairs")
     out = (f"{what}, {lo} {unit}" if lo == hi else f"{what}, {lo}-{hi} {unit} (coarse to fine)") if hi else \
         f"{what}, sentinels only"
@@ -392,8 +393,9 @@ def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
                 f", {carried} cases with the frozen base's path fingerprint (1.000)")
     out += ", sentinels off: all timed" if x.get("fp_distrust") else ""
     out += " (suspect)" if x.get("suspect") else ""
-    return out + (f", {len(x['fp_problem'])} cases with a measurement problem (same path fingerprint)"
-                  if x.get("fp_problem") else "")
+    out += f", {len(x['fp_problem'])} cases with a measurement problem (same path fingerprint)" if x.get("fp_problem") \
+        else ""
+    return out + (", measurement environment differed" if x.get("env_mismatch") else "")
 
 
 def ms_status(st: State, m: dict, current=None) -> str:
@@ -521,11 +523,15 @@ def ms_text(st: State, m: dict) -> str:
         for k, label in (("regress_why", "接受回退"), ("verify_why", "接受不一致的验收测量")):
             if prep.get(k):
                 L.append(f"  {label}：{prep[k]}")
+        shown = set()
         for k, label in (("inc", "增量"), ("cum", "累计")):
             x = prep.get(k)
             if x:
                 L.append(f"  {label} {fx(x['speedup'])} {x['verdict']} V{x['v']} {how_measured(x, st)} "
                          f"{gpu_txt(x.get('gpu'), x.get('gpus'))}")
+                if x.get("v") not in shown:  # 用户 12-21 (B3, B4): its per-case calls and environment
+                    shown.add(x.get("v"))
+                    L += verify_notes(_verify_n(st, x.get("v")) or {})
     rv = (m.get("roles") or {}).get("review")
     if rv:
         L.append(f"  复核：会话 {rv.get('session')} · 改 {len(rv.get('changed') or [])} 个文件 · {rv.get('summary', '')}")
@@ -918,6 +924,8 @@ def text_attempt(st: State, n: int) -> str:
             g = r.get("gate_before")
             gtxt = f" gate before/after={_gate_txt(g)}/{_gate_txt(r.get('gate_after'))}" if g else ""
             L.append(f"  {key}: rc={r.get('rc')} {r.get('dur')}s {gpu_txt(r.get('gpu'), r.get('gpus'))}{gtxt} log={_rel(st, r.get('log'))}")
+            if r.get("env"):  # 用户 12-21 (B4)
+                L.append(f"    测量环境（MF_ENV）：{env_txt(r['env'])}")
     if a.get("golden"):  # 用户 12-18
         L.append(f"  {golden.line(a['golden'])}")
         if a["golden"].get("n_missing"):
@@ -950,7 +958,7 @@ def text_attempt(st: State, n: int) -> str:
 
 
 def verify_notes(v: dict) -> list:
-    """用户 12-21 (B3): what a verify's record says about its per-case calls, for the detail views."""
+    """用户 12-21 (B3, B4): what a verify's record says about its per-case calls and environment, for the details."""
     out = []
     if "faster" in v:
         calls = [d.get("call") for d in (v.get("per_case") or {}).values()]
@@ -960,6 +968,10 @@ def verify_notes(v: dict) -> list:
         out.append(f"    ⚠ {FP_PROBLEM}：{'、'.join(v['fp_problem'][:8])}（不算收益或回退）")
     if v.get("suspect"):
         out.append(f"    ⚠ {v['suspect']}")
+    if v.get("env"):  # 用户 12-21 (B4)
+        out.append("    测量环境（MF_ENV）：" + " · ".join(f"{arm} {env_txt(e)}" for arm, e in sorted(v["env"].items())))
+    if v.get("env_mismatch"):
+        out.append(f"    ⚠ {v['env_mismatch']}")
     return out
 
 

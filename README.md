@@ -4,7 +4,7 @@
 纯 Python 标准库（≥3.8）、零依赖；不改你的仓库（每条实现线一个 git worktree）。
 
 你只需要看三样东西：
-1. **GitHub 上的里程碑提交**：一个里程碑 = 一个提交 + tag，提交信息就是它的提交卡片：做了什么（附 ≤20 行伪代码，流水线、layout 或多卡分工变了再附一张图）、为什么、与计划的差异、覆盖、已知问题、性能、路径→kernel 表、数值、尝试记录、下一步。中间里程碑看卡片就够了。
+1. **GitHub 上的里程碑提交**：一个里程碑 = 一个提交 + tag，提交信息就是它的提交卡片：做了什么、为什么、与计划的差异、覆盖、已知问题、性能、数值、尝试记录、下一步（伪代码与图默认不写，你要时再加）。中间里程碑看卡片就够了。
 2. **入口文档**（`doc.entry`，如算子目录下的 README.md）：总入口，读它决定能不能用、怎么用、性能与测试到什么程度；10 分钟答得出做什么、整体怎么做、为什么、做到什么程度、风险在哪。
    每个 kernel 怎么做写在同目录的 kernel 设计说明 `kernels.md`（两者合称设计文档）。只写当前设计，正文 ≤150 行；按需写：有新 kernel、流水线或派发结构变化时，
    在最后一个里程碑由复核子 agent 写一次，其余任务只有提交卡片。
@@ -15,7 +15,7 @@
 ## 安装
 ```bash
 ln -s /opt/myflow/bin/mf /usr/local/bin/mf   # 可选：放进 PATH（否则用 /opt/myflow/bin/mf）
-mf install-skills --user                      # 5 个 skill 链接到 ~/.copilot/skills、~/.claude/skills（或 --project <repo>）
+mf install-skills --user                      # 6 个 skill 链接到 ~/.copilot/skills、~/.claude/skills（或 --project <repo>）
 mf config tasks_dir=/data/myflow/tasks        # 可选：任务数据放到别处（mf config 查看当前值与来源）
 examples/toy/demo.sh                          # 可选：约 20 秒的 CPU 演示，然后 MYFLOW_HOME=~/.myflow-demo/home mf status demo
 ```
@@ -28,7 +28,7 @@ examples/toy/demo.sh                          # 可选：约 20 秒的 CPU 演�
 编排 agent 按 skill `myflow-kernel-opt` 工作：建任务（`mf new`），读代码，写 `SPEC.md`；bench 在这时一次定全（每档、eager 与 graph，按部署口径冷缓存计时）。
 你的偏好（[用户偏好档案](skills/myflow-kernel-opt/user-profile.md)：改动最小、对齐上游、测试少而准、全局访存每 lane 16 B、性能给到每个 kernel……）自动带入，所有子 agent 开工前都读。
 
-**2. 必答只有一次：需求表单。** agent 一次问齐它的理解与假设、待你回答的问题、性能目标与参照实现（要比的实现开工时列全，含提交号）、精度参考、推送目标（URL + 分支），
+**2. 必答只有一次：需求表单。** agent 一次问齐它的理解与假设、待你回答的问题、性能目标与参照实现（要比的实现开工时列全，含提交号；只在冻结时测一次）、精度参考、推送目标（URL + 分支），
 以及**实现禁忌与支持范围**（agent 按模型配置与部署脚本预填，你改或补；没有特别要求可以空着）：
 - **实现禁忌**：实现上不许做的事，如「可能超过 2 GiB 的张量不用 32 位 buffer 寻址」「不改量化方案」「不改接口」。能机检的写成禁忌检查（只用 CPU，几秒），每次尝试都查，违反了再快也不能用。
 - **支持范围**：真实部署必须支持到哪，如「上下文 1 到 1M token，TP2 / 4 / 8，BF16 与 FP8」；两端各一个 shape 放进基本用例。
@@ -45,7 +45,8 @@ mf 自己挂的门（方案卡等点头、推送确认）不会超时生效，�
 - **M0 功能版**：实现者在 bootstrap worktree 做出功能正确的版本，带用例和 bench，须过支持范围两端的用例。收尾后 `mf freeze` 等整机空闲（含别的容器的作业），
   以 M0 为基线跑一遍 bench 得逐 case 数字（噪声取第一次验收测量），并录下金标；性能目标由对照（如 aiter_ptpc）换算。已有算子不需要 M0：bench 写好就冻结，与确认需求同时进行。
 - **M1 性能**：`mf ms plan` 写计划卡；每个方向一条 lane（独立 worktree，同时至多 2 条）。lane 动手前按[模板](templates/APPROACH.md)写 ≤15 行**方案卡**
-  （瓶颈类型、三层上限、访存方式三行必填，另有寻址宽度、layout、tile 与同步、触及哪些禁忌），并用 `--touches` 写明触及哪些类别：
+  （瓶颈类型、上限、访存方式三行必填，另有寻址宽度、layout、tile 与同步、触及哪些禁忌；上限 = 这台机器的可达峰值 · 本 kernel 现在 · 占比，
+  可达峰值用 `peak.py` 每台机器每个 dtype 测一次、写进 SPEC），并用 `--touches` 写明触及哪些类别：
   触及访存方式、layout、通信方式或对外接口（`lanes.approach_gate`）的等你点头，其余（含新 kernel 本身、确定性）进简报就开工。
   之后子 agent 用 `mf try` 提交尝试：跑基本用例（比金标）、禁忌检查和冻结的 bench（路径指纹没变的 case 不跑），得到自测数字；
   小的调度改动可以先 `mf ab` 只测受影响的 case（同进程交替 24 轮，不算尝试），有收益再 try。
@@ -101,7 +102,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | 停止 | `mf steer <任务> --stop "…"` | 不再开始新尝试，编排者收尾并出报告 |
 
 **6. 结束。** agent 写 ≤3 行摘要，然后：
-1. 运行 `mf report` 生成 REPORT.md：最终数字、路径→kernel 表、里程碑、数值有变化的形状、ISA 变了的 kernel、死路与经验、决策与代决事项。报告附审计：所有数字从原始日志重算，并检查哈希链完整。
+1. 运行 `mf report` 生成 REPORT.md：最终数字、里程碑、数值有变化的形状、ISA 变了的 kernel、死路与经验、决策与代决事项。报告附审计：所有数字从原始日志重算，并检查哈希链完整。
 2. 有新发现才用 skill `myflow-learn` 沉淀经验卡（≤3 张）。
 3. 你同意后，`mf report <任务> --done`。
 
@@ -124,7 +125,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `teachback prep\|check <任务> [--tag T] [--rev R] [--questions F]` | 设计文档的听讲测试（可选，`doc.teachback`）：`prep` 生成全文版、展开层版与三级派发 prompt，`check` 判定并留档（状态信号「听讲」） |
 | | `doc gen <文件>… [--check]` | kernels.md 的完整流程：按主路径图与改动包生成每个变体的流程，折叠嵌进任务划分表（写法见 `templates/KERNELS.md`）；`--check` 只查是否最新、改动包能否叠上、是否都嵌进了表格 |
 | | `report [--done]` | 报告 + 审计；`--done` 结束任务 |
-| 实现者 | `lane new\|set\|approach` | 开 / 关一条实现线（独立 worktree；同时活跃的超过 `lanes.max_active` 要 `--over-limit`）；`approach <任务> <lane> --file F --touches <类别,…>` 交方案卡（≤15 行；瓶颈类型、三层上限、访存方式三行必填；`--touches` 必填，都不触及写 `none`，触及 `lanes.approach_gate` 的类别等你批准；`--new-kernel` 是 `--touches new-kernel` 的别名） |
+| 实现者 | `lane new\|set\|approach` | 开 / 关一条实现线（独立 worktree；同时活跃的超过 `lanes.max_active` 要 `--over-limit`）；`approach <任务> <lane> --file F --touches <类别,…>` 交方案卡（≤15 行；瓶颈类型、上限、访存方式三行必填；`--touches` 必填，都不触及写 `none`，触及 `lanes.approach_gate` 的类别等你批准；`--new-kernel` 是 `--touches new-kernel` 的别名） |
 | | `try --lane L --idea "…" [--extra] [--golden-why "…"]` | 提交一次尝试：基本用例（比金标）+ 禁忌检查（不过判 `forbidden`）+ 资源告警（设了 `commands.resources`）+ bench（路径指纹没变的 case 不跑）；`--idea` 写成「假设：…；改动：…」，进卡片的尝试记录；`--extra` 再跑其他覆盖用例（可选）；`--golden-why` 认可误差涨幅超限但合理的数值变化 |
 | | `ab --lane L [--ref C] [--cases a,b] [--rounds N] --idea "…"` | 快速 A/B（设了 `commands.ab`）：参照（默认 lane 起点）与候选各一个干净 worktree，脚本在同一进程里交替跑 N（24）轮，按配对比值中位数与 IQR 判快 / 持平 / 慢；默认只测路径指纹变了的 case（没有指纹工具时测全部）；改动碰了受保护的测试或 scope 外的文件时拒绝；不算尝试、不进验收值 |
 | | `run -- <cmd>` | 在任务里记录任意命令（profiling），带 GPU 租约 |
@@ -165,7 +166,8 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 - **实现禁忌每次机检**：禁忌检查（`commands.forbid`，只用 CPU）在每次 `mf try` 与收线验收里跑，脚本放在受保护路径，lane 改不了；违反判 `forbidden`，再快也不能用。
   成绩必须由目标实现本身取得：dispatch 选中别的实现的 kernel（如 4-wave 冒充 8-wave）也写成禁忌检查。
 - **收益站得住**：配对比值的 IQR 跨过 1 记持平；路径指纹没变却测出差异的 case 标「测量问题」，不算收益或回退；哨兵偏离标「测量可疑」。
-  bench 校验被计时的那次输出、用随机权重、单次计时 ≥100 µs，每次运行打印测量环境（`MF_ENV`：PTL、时钟、功耗上限……）：冻结时没有会提示，验收测量各臂不一致告警。
+  bench 只查三条：随机输入、单次计时 >100 µs、计时前 warmup。数字可疑（太好、不稳、复现不了、与历史对不上）时按 skill `myflow-perf-anomaly` 排查：
+  校验被计时的那次输出、测量环境（`MF_ENV`，验收测量各臂不一致告警）、每个 kernel 的数（`MF_KERNEL`，mf 生成路径→kernel 表进卡片与报告）。
   权重为 0 的 case 不进验收测量（只靠功能用例与指纹）；只加了 case 时 `mf freeze --add-cases` 增量冻结。
 - **用例按测试原则管**：已有的用例与 bench 复用（金标必须有），新写的三类用例放一个测试文件；改已有用例要写 `--tests-why`，违反原则（如放宽容差）才问你——原文见 [skill myflow-kernel-opt](skills/myflow-kernel-opt/SKILL.md) 第 13 条。
 - **数值与 ISA 的变化看得见**：设了 `tests.golden` 时，用例给每个形状写输出哈希与误差，mf 与当前金标比——
@@ -181,8 +183,8 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "metric":   {"direction": "min", "aggregate": "geomean", "target": 1.2, "min_improve": 0.02, "weights": {}}   // 权重 0 的 case：照测照显示，不进总指标与验收测量
 "commands": {"correctness": "pytest <测试文件> -m basic", "verify_extra": "pytest <测试文件> -m \"not basic\"", "bench": "python <测试文件>",
              "bench_quick": "", "static_check": "", "forbid": "", "fingerprint": "", "resources": "", "ab": "", "gate": "", "setup": ""}
-             // bench 每个 case 打印一行 MF_METRIC case=<c> value=<v>，认 MF_CASES（只跑这些 case），每次运行打印 MF_ENV <键>=<值> …（ptl、sclk_mhz、power_cap_w……）；
-             // 每个 kernel 可打印 MF_KERNEL case=<c> path=<p> kernel=<k> us=<µs> [tflops=] [tbps=] [peak_pct=]，mf 据此在卡片与报告里生成路径→kernel 表；
+             // bench 每个 case 打印一行 MF_METRIC case=<c> value=<v>，认 MF_CASES（只跑这些 case）；MF_REFS=1 时（mf 只在冻结时设）才测参照实现、打印 MF_REF；
+             // 排查异常时（skill myflow-perf-anomaly）再打印 MF_ENV <键>=<值> …（ptl、sclk_mhz、power_cap_w、numa……）与 MF_KERNEL case=<c> path=<p> kernel=<k> us=<µs> [tflops=] [tbps=] [peak_pct=]；
              // forbid 禁忌检查，exit 0 = 过；fingerprint 每个 case 打印 MF_FP case=<c> fp=<h>；
              // resources（只用 CPU）每个 kernel 打印 MF_RES kernel=<k> vgpr= sgpr= lds= spill= waves= vpk= loop_vmcnt0=；
              // ab 读 MF_AB_A / MF_AB_B（参照 / 候选 worktree）、MF_CASES、MF_AB_ROUNDS（24），同进程交替，每轮每 case 打印 MF_AB case=<c> a=<v> b=<v>
@@ -207,7 +209,7 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 ## 目录
 ```
 bin/mf                 CLI 入口                    myflow/            实现（标准库 Python）
-skills/                5 个 skill；myflow-kernel-opt/ 里另有偏好档案、优化清单（compute-bound.md、memory-bound.md）与常见错误（common-mistakes.md）
+skills/                6 个 skill（含数字可疑时用的 myflow-perf-anomaly）；myflow-kernel-opt/ 里另有偏好档案、优化清单（compute-bound.md、memory-bound.md）、常见错误（common-mistakes.md）与可达峰值脚本 peak.py
 knowledge/             经验卡 cards/ + 生成的 INDEX.md
 templates/             SPEC、lane brief、方案卡、入口文档、kernel 设计说明、源码写法、听讲、经验卡、task 示例
 examples/toy           CPU 演示（demo.sh）         examples/torch-rmsnorm   GPU 示例：单文件测试 + bench 的参考写法（test_rmsnorm.py）

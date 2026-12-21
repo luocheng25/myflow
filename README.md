@@ -128,10 +128,10 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `doc gen <文件>… [--check]` | kernels.md 的完整流程：按主路径图与改动包生成每个变体的流程，折叠嵌进任务划分表（写法见 `templates/KERNELS.md`）；`--check` 只查是否最新、改动包能否叠上、是否都嵌进了表格 |
 | | `report [--done]` | 报告 + 审计；`--done` 结束任务 |
 | 实现者 | `lane new\|set\|approach` | 开 / 关一条实现线（独立 worktree；同时活跃的超过 `lanes.max_active` 要 `--over-limit`）；`approach <任务> <lane> --file F --touches <类别,…>` 交方案卡（≤15 行；参考、瓶颈类型、上限、做法、怎么验证五行必填，`--touches` 含 `access` 时写每 lane 每次访存的字节数；`--touches` 必填，都不触及写 `none`，触及 `lanes.approach_gate` 的类别等你批准；`--new-kernel` 是 `--touches new-kernel` 的别名） |
-| | `try --lane L --idea "…" [--cases a,b] [--extra] [--golden-why "…"]` | 提交一次尝试：基本用例（比金标）+ 禁忌检查（不过判 `forbidden`）+ 资源告警（设了 `commands.resources`）+ bench（路径指纹没变的 case 不跑）；输出「判断」行（占可达峰值、÷参考）；`--cases` 快测：bench 只计时这几个 case（每个尺寸档 1 个代表），不计入最佳、不进验收值，整套留到要收线时；`--idea` 写成「假设：…；改动：…」，进卡片的尝试记录；`--extra` 再跑其他覆盖用例（可选）；`--golden-why` 认可误差涨幅超限但合理的数值变化 |
+| | `try --lane L --idea "…" [--cases a,b] [--extra] [--golden-why "…"]` | 提交一次尝试：基本用例（比金标）+ 禁忌检查（不过判 `forbidden`）+ 资源告警（设了 `commands.resources`）+ bench（路径指纹没变的 case 不跑）；输出「判断」行（占可达峰值；`÷参考` = 参照耗时 ÷ 本次耗时，小于 1 即比参考慢，与对照列的 `×对照` = 本次耗时 ÷ 参照耗时方向相反）；`--cases` 快测：bench 只计时这几个 case（每个尺寸档 1 个代表），不计入最佳与停滞计数、不进验收值，照常占尝试预算，正确性或禁忌失败计入连败，与 `--quick`、`--no-bench` 互斥，整套留到要收线时；`--idea` 写成「假设：…；改动：…」，进卡片的尝试记录；`--extra` 再跑其他覆盖用例（可选）；`--golden-why` 认可误差涨幅超限但合理的数值变化 |
 | | `ab --lane L [--ref C] [--cases a,b] [--rounds N] --idea "…"` | 快速 A/B（设了 `commands.ab`）：参照（默认 lane 起点）与候选各一个干净 worktree，脚本在同一进程里交替跑 N（24）轮，按配对比值中位数与 IQR 判快 / 持平 / 慢；默认只测路径指纹变了的 case（没有指纹工具时测全部）；改动碰了受保护的测试或 scope 外的文件时拒绝；不算尝试、不进验收值 |
 | | `run -- <cmd>` | 在任务里记录任意命令（profiling），带 GPU 租约；ATT、PMC 等影响全机的加 `--machine-exclusive` |
-| | `note "…" [--kind K] [--ack N]` | 不带 `--kind`：在做什么（证明活着）；`--kind finding\|deadend\|survey\|plan\|summary\|lesson\|att\|ref`：进展（`att`：抓 ATT 后写预期、实测、差距去向、结论：接受 / 继续；`ref`：比参考慢时与参考的差别；`status --lane` 显示最新的两条）；`--ack N`：处理了留言 #N |
+| | `note "…" [--kind K] [--ack N]` | 不带 `--kind`：在做什么（证明活着）；`--kind finding\|deadend\|survey\|plan\|summary\|lesson`：进展；`--kind att\|ref` 只算活动（不算尝试，不清零无提升或连败计数）：`att` 抓 ATT 后写预期、实测、差距去向、结论：接受 / 继续，`ref` 比参考慢时写与参考的差别，`status --lane` 显示最新的两条；`--ack N`：处理了留言 #N |
 | 设置 | `kb search\|new\|check` · `config` · `install-skills` · `selftest` | 经验卡；数据位置；安装 skill；自测 |
 
 退出码：0 成功 · 1 检查未通过（审计）· 2 错误 · 3 被守卫拒绝（预算、问题未答、已停止、停滞、收尾条件未满足）。
@@ -205,7 +205,7 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "tests":    {"paths": ["<测试文件>"], "golden": true, "golden_growth": 2.0}   // golden：mf new 设为 true，用例写金标行（见 skill myflow-bench）
 "milestone": {"max_lines": 800, "max_count": 3}   "lanes": {"max_active": 2, "approach": "on", "approach_gate": "access,layout,comm,api"}   "freeze": {"repeats": 1, "idle_machine": true}
              // lanes.approach="off"：lane 不用交方案卡；approach_gate：方案卡 --touches 触及这些类别时等你点头（另有 new-kernel、numerics 两类，默认只通知）
-"perf":     {"peak_tbps": null, "peak_tflops": null}   // 可达峰值（peak.py 实测，照它最后一行的 mf set 填）：性能表显示占可达峰值
+"perf":     {"peak_tbps": null, "peak_tflops": null}   // 可达峰值（peak.py 实测，照它最后一行的 mf set 填；MI300X 12-21：bf16 669 TFLOPS、读 3.9 TB/s）：性能表显示占可达峰值
 ```
 完整示例（aiter + FlyDSL）：`templates/task.example.json`。命令中的模板变量：`{wt} {lane} {task} {lane_dir} {run} {gpu} {seed} {task_dir} {repo} {base}`。
 

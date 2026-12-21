@@ -22,11 +22,12 @@ description: >-
   mf 只在冻结（含 `--add-cases`）的 bench 运行设 `MF_REFS=1`，try、验收测量、`mf ab` 都不设，参照实现只测一次、不再占时间（用户 12-21）。
   MF_REF 只进表格不进指标。mf 在**整次运行**里只认第一个出现的 impl 名（不是每个 case 各自的第一个）：其余 impl 的行全部丢弃，
   没有这个 impl 的 case 对照列显示“—”。所以要进表的对照，每个 case 都第一个打印、全程同名；多个对照时其余的只留在日志里。
+  对照列的 `×对照` = 本次耗时 ÷ 参照耗时（越小越好）；lane 判断行的 `÷参考` = 参照耗时 ÷ 本次耗时（小于 1 即比参考慢），两者方向相反。
 - 对比数据的来源写进 SPEC 第 3 节（基线与开工时列全的参照实现，见 kernel-opt 第 14 条）：参照实现都在 `MF_REFS=1` 时打印 MF_REF、冻结时一起测，写明哪个是进 mf 表的那个 impl。
 - 吞吐（用户 11-22：性能数据含对照一律带 TFLOPS 与带宽）：F = 每次调用的运算量（GEMM 计 2·M·N·K），
   B = 每次调用最少必须搬运的字节（用到的权重 / 输入各读一次、输出写一次，按各实现自己的数据格式算）。
   mf 据此在 STATUS.md 逐 case、REPORT.md、入口文档生成块和 try / prep 输出里给出每个实现的 TB/s、TFLOPS；
-  在 task 里设可达峰值 `perf.peak_tbps`、`perf.peak_tflops` 显示占可达峰值（用户 12-21：peak.py 实测，照它最后一行可照抄的 `mf set <task> perf.peak_tflops=<值> perf.peak_tbps=<值>` 填；peak_tflops 取任务 dtype 那一项，peak_tbps 默认 read，读写各半的 kernel 用 copy）。已冻结、只在别处打印吞吐的 bench 不改，用 `perf.extract`（字段 tbps / tflops / ref_tbps / ref_tflops，正则命名组 case / value）读出。
+  在 task 里设可达峰值 `perf.peak_tbps`、`perf.peak_tflops` 显示占可达峰值（用户 12-21：peak.py 实测，照它最后一行可照抄的 `mf set <task> perf.peak_tflops=<值> perf.peak_tbps=<值>` 填（经 `mf run` 运行时 `<task>` 已换成任务名；例：MI300X（GPU7，12-21 实测，每项约 4 秒）：bf16 669、fp16 624、fp8（e4m3fnuz）约 1170 TFLOPS，读 3.9、拷贝 3.8 TB/s）；peak_tflops 取任务 dtype 那一项，peak_tbps 默认 read，读写各半的 kernel 用 copy）。已冻结、只在别处打印吞吐的 bench 不改，用 `perf.extract`（字段 tbps / tflops / ref_tbps / ref_tflops，正则命名组 case / value）读出。
 - 正确性：exit 0 = 通过。两者都放进 `scope.protect`，`mf freeze` 后就不能再改。
 - 参考写法：`/opt/myflow/examples/torch-rmsnorm/make_repo.sh` 生成的 `test_rmsnorm.py`（一个文件：`-m basic` 基本功能、`-m "not basic"` 其他覆盖，
   用例写金标行；末尾 `__main__` 是性能测试：冷缓存计时，打印 MF_METRIC，`MF_REFS=1` 时才测参照实现、打印 MF_REF）。

@@ -34,7 +34,7 @@ description: >-
 2. 只在你的 worktree 里改 `scope.allow` 内的文件。改完、上 GPU 前按 `common-mistakes.md` 第 1 节核对最终 ISA：wait 计数、指令顺序、VGPR / LDS 有没有跨 occupancy 台阶、
    spill、`v_pk_*`；不对就不上 GPU。
 3. 快测：`mf try <task> --lane <lane> --cases a,b --idea "…"`，每个尺寸档挑 1 个代表 case；功能用例、金标、禁忌检查、资源告警照跑，bench 只计时这几个 case（不按指纹跳过），
-   逐 case 与本线起点比，不计入最佳、不进验收值（`--cases` 与 `--quick` 二选一）。调度、wait、指令顺序这类小改动，设了 `commands.ab` 时也可以 `mf ab <task> --lane <lane> [--cases a,b] --idea "…"`：
+   逐 case 与本线起点比；不计入最佳与停滞计数、不进验收值，照常占尝试预算，正确性或禁忌失败计入连败（与 `--quick`、`--no-bench` 互斥）。调度、wait、指令顺序这类小改动，设了 `commands.ab` 时也可以 `mf ab <task> --lane <lane> [--cases a,b] --idea "…"`：
    参照（默认本线起点，`--ref` 可换）与候选在同一进程里交替跑 24 轮，默认只测两版路径指纹不同的 case（没有指纹工具时测全部），按配对比值的中位数与 IQR 判快 / 持平 / 慢（IQR 跨过 1 记持平），
    不算尝试；改动碰了受保护的测试或 scope 外的文件时拒绝，交给 `mf try` 记录（偏好档案第 14 条）。整套 bench 只在要收线时跑：`mf try` 不带 `--cases`。
 4. `mf try` 的流程：自动快照提交 → 基本功能测试（`commands.correctness`；`tests.golden=true` 时同时比金标，不过就不跑 bench）→ 禁忌检查（`commands.forbid`，只用 CPU；
@@ -42,12 +42,12 @@ description: >-
    整套 bench 在设了路径指纹（`commands.fingerprint`）时，指纹与本线起点相同的 case 不跑、沿用起点的数；你的改动会影响的 case 却显示沿用，说明指纹漏算了：告诉编排者，不拿沿用的数当证据。
    只想先验证正确性用 `--no-bench`。金标判定（用户 12-18，规则见 kernel-opt 第 17 条）：逐位相同、或误差没涨超 `tests.golden_growth` 倍的「数值有变化」都算通过；
    误差涨得更多判失败——先查清，确属合理（例如改了求和次序）才带 `--golden-why "<原因>"` 重交。不再单独跑逐位核对。
-5. 读输出：状态、逐 case、「对照 / 吞吐」行（÷ 对照、TB/s、TFLOPS），`判断：占可达峰值 中位 X%（最低 Y% <case>）；÷参考 中位 Z×（最慢 W× <case>）` 一行，以及末尾「mf 提醒」；
-   发现与报告里的性能数字同样带 TB/s 或 TFLOPS（占可达峰值）。
+5. 读输出：状态、逐 case、「对照 / 吞吐」行（TB/s、TFLOPS 与 `×对照` = 本次耗时 ÷ 参照耗时，越小越好），`判断：占可达峰值 中位 X%（最低 Y% <case>）；÷参考 中位 Z×（最慢 W× <case>）` 一行
+   （`÷参考` = 参照耗时 ÷ 本次耗时，与 `×对照` 方向相反，小于 1 即比参考慢），以及末尾「mf 提醒」；发现与报告里的性能数字同样带 TB/s 或 TFLOPS（占可达峰值）。
 6. ATT 对预期：每个能用的实现（功能过了、数字有意义）抓一次 ATT：`mf run <task> --lane <lane> --machine-exclusive -- <ATT 命令>`（没有 ATT 工具时先用 rocprof 计数器），然后
    `mf note <task> --lane <lane> --kind att "预期 …（工作量 ÷ 可达峰值）；实测 …；差距去向 …（MFMA 忙碌、VMEM 等待、VALU、barrier / waitcnt）；结论：接受 / 继续"`。
-   ATT 解释得了离可达峰值的差距就接受这个方向；解释不了就继续改（回第 1 步）。遮盖效果、单因素对照与统计口径见 `common-mistakes.md` 第 2 节第 5、6 条。
-7. 比参考慢（mf 提醒列出 `比参考慢：<cases>`）：下一步固定是对照参考——dump 双方 ISA，比 ds_write / VALU / waitcnt / MFMA 的条数、tile、访存宽度、LDS 用量，
+   ATT 解释得了离可达峰值的差距就接受这个方向；解释不了就继续改（回第 1 步）。`att`、`ref` 笔记只算活动：不算尝试，不清零无提升或连败计数（用户 12-21）。遮盖效果、单因素对照与统计口径见 `common-mistakes.md` 第 2 节第 5、6 条。
+7. 比参考慢（mf 提醒 `[<lane>] 比参考慢：<cases>；…`：按每个 case 最近一次的值算，快测不会清掉它，本线记过 `ref` 笔记后消失；探测 lane、没有参照数时不提醒）：下一步固定是对照参考——dump 双方 ISA，比 ds_write / VALU / waitcnt / MFMA 的条数、tile、访存宽度、LDS 用量，
    结论记 `mf note <task> --lane <lane> --kind ref "…"`，再从差别里挑下一个思路。没有参考时，离上限推导远的尺寸档用 profiler / ATT 定位。
 8. 其他诊断也用 `mf run <task> --lane <lane> -- <cmd>`（日志进看板；PMC 加 `--machine-exclusive`）。超过 20 分钟没有 mf 调用（读代码、长时间编译）时：`mf note <task> --lane <lane> "在做什么"`。
    等后台作业只用带超时的命令（如 `timeout`），不用没有超时的等待工具（myflow_261207_b4e38e07#25：曾因此空转 8.2 小时）。
@@ -102,7 +102,7 @@ description: >-
    改了流水线或任务划分时另附设计要点（≤20 行，供最终文档）。
    “需要哪些用例覆盖”优先写成“在哪个已有用例里加哪个 shape 就能走到”（用户 12-03：用 shape 做覆盖，不为单个分支写专门用例）。
 4. 提交卡片：最后一个里程碑（计划卡带 `--final`）由独立复核写，你不写；中间里程碑由你按自检清单写（用户 12-20）：
-   把 `<task_dir>/milestones/<M>/card.md` 的 «…» 换成实际内容（最前面「## 判断卡」的占可达峰值、÷参考两行由 mf 填，ATT 行取本里程碑各 lane 最新的 `--kind att`，其余你填），
+   把 `<task_dir>/milestones/<M>/card.md` 的 «…» 换成实际内容（最前面「## 判断卡」的占可达峰值、÷参考两行由 mf 填，ATT 行是 mf 填的 `<lane>：<att 笔记原文>`（本里程碑各 lane 最新一条），其余你填），
    逐条回答：每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因，
    改完是否核对过最终 ISA、`common-mistakes.md` 逐条查过没有（收益对得上 ISA 或源码的变化）；
    伪代码与图默认不写（用户 12-21）：用户要求时才在「做了什么」下用 ≤20 行伪代码写实际怎么改（变量名对齐代码），流水线、layout、多卡分工变了再附一张时序图或布局图；

@@ -16,9 +16,9 @@
 ```bash
 {{mf}} lane approach {{task}} {{lane}} --file <方案卡.md> --touches <类别,…>   # 动手前：按 APPROACH.md 写，必填参考、瓶颈类型、上限、做法、怎么验证；都不触及写 none；触及 lanes.approach_gate 时等用户批准
 {{mf}} ab {{task}} --lane {{lane}} [--ref <提交>] [--cases a,b] [--rounds N] --idea "假设：…；改动：…"   # 设了 commands.ab 时：小改动先快速 A/B（同进程交替，不算尝试）
-{{mf}} try {{task}} --lane {{lane}} --cases a,b --idea "假设：…；改动：…"   # 探索时快测：每个尺寸档 1 个代表 case，不计入最佳、不进验收值
+{{mf}} try {{task}} --lane {{lane}} --cases a,b --idea "假设：…；改动：…"   # 探索时快测：每个尺寸档 1 个代表 case，不计入最佳与停滞计数、不进验收值，照常占尝试预算
 {{mf}} try {{task}} --lane {{lane}} --idea "假设：…；改动：…" [--no-bench] [--golden-why "<数值可疑但合理的原因>"]   # 要收线时跑整套
-{{mf}} note {{task}} --lane {{lane}} --kind att "预期 …；实测 …；差距去向 …；结论：接受 / 继续"   # 每个能用的实现抓一次 ATT 后
+{{mf}} note {{task}} --lane {{lane}} --kind att "预期 …；实测 …；差距去向 …；结论：接受 / 继续"   # 每个能用的实现抓一次 ATT 后（att、ref 只算活动，不算尝试）
 {{mf}} note {{task}} --lane {{lane}} --kind ref "<与参考的差别>"   # 比参考慢时对照参考的结论
 {{mf}} status {{task}} --lane {{lane}}             # 本线历史；某次尝试的逐 case 数据：mf status {{task}} A7
 {{mf}} note {{task}} --lane {{lane}} "<在做什么>"             # 超过 20 分钟没有其他 mf 调用时

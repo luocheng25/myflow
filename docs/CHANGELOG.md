@@ -124,11 +124,12 @@
 | 12-21 | 「占峰值」改用 peak.py 实测的可达峰值：`perf.peak_tflops` / `perf.peak_tbps` 填实测值，peak.py 最后打印一行可照抄的 `mf set <task> perf.peak_tflops=<值> perf.peak_tbps=<值>`（peak_tflops 按任务的 dtype，peak_tbps 默认 read，读写各半的 kernel 用 copy）；来源：用户 12-21（第二次） | 器件规格峰值 | `perf.peak_*`；`templates/SPEC.md` 第 3 节；skill `myflow-bench` |
 | 12-21 | lane 的循环照用户自己开发 kernel 的流程走：找参考代码 → 用例与 bench（需求阶段定）→ 按瓶颈类型试思路、抓 ATT 对预期、比参考慢就读参考 → 结束；没有参考时以上限推导为指导、以 profiler / ATT 为观测手段；来源：用户 12-21（第三次） | 改 → `mf try` 整套 → 读数的循环 | 偏好档案第 17 条；skill `myflow-lane` 的循环；DESIGN 2.6 |
 | 12-21 | 参考卡（K1）：编排者在需求阶段按 `templates/REFERENCE.md` 写 `notes/reference.md`（可派只读 explore），所有 lane 先读；有参考时每个 ≤8 行（代码位置、数据流、tile 与流水、每 lane 访存宽度、各尺寸档冻结时的 MF_REF、沿用什么），没有参考时写上限推导（每档工作量与最少读写字节 ÷ 可达峰值 = 时间下限）；SPEC 表单加「参考代码」，agent 预填、用户可改；来源：用户 12-21（第三次） | — | `templates/REFERENCE.md`；`templates/SPEC.md` 第 3 节；kernel-opt 流程第 1 步 |
-| 12-21 | 快测（K2）：探索时 `mf try --cases a,b`（每个尺寸档 1 个代表）或 `mf ab`，只计时这几个 case，不计入最佳、不进验收值；整套 bench 只在要收线时跑；来源：用户 12-21（第三次） | 每次 `mf try` 都跑整套 bench（指纹相同的沿用） | `mf try --cases`；skill `myflow-lane` 第 3 步 |
+| 12-21 | 快测（K2）：探索时 `mf try --cases a,b`（每个尺寸档 1 个代表）或 `mf ab`，只计时这几个 case，不计入最佳与停滞计数、不进验收值，照常占尝试预算，正确性或禁忌失败计入连败（与 `--quick`、`--no-bench` 互斥）；整套 bench 只在要收线时跑；来源：用户 12-21（第三次） | 每次 `mf try` 都跑整套 bench（指纹相同的沿用） | `mf try --cases`；skill `myflow-lane` 第 3 步 |
 | 12-21 | ATT 对预期（K3）：每个能用的实现抓一次 ATT（`mf run --machine-exclusive`，没有 ATT 工具时先用 rocprof 计数器），记 `mf note --kind att "预期 …；实测 …；差距去向 …；结论：接受 / 继续"`；到顶 = ATT 能解释离可达峰值的差距，两份清单仍是找思路的来源，逐条对照不变；来源：用户 12-21（第三次） | 说到顶前要有证据：离可达峰值还差多少、两份清单还有哪些没试（12-21 第二次） | `mf note --kind att`；kernel-opt 第 16 条；common-mistakes.md 第 8 条 |
 | 12-21 | 比参考慢就读参考（K4）：mf try 的提醒列出比参考慢的 case，下一步固定是 dump 双方 ISA，比 ds_write / VALU / waitcnt / MFMA 条数、tile、访存宽度、LDS 用量，结论记 `mf note --kind ref`；没有参考时离上限推导远的尺寸档用 profiler / ATT 定位；来源：用户 12-21（第三次） | — | `mf note --kind ref`；skill `myflow-lane` 第 7 步 |
 | 12-21 | 判断卡（K5）：lane 的实现报告、给编排者的结果、提交卡片和编排者讲 lane 的简报开头都是 ≤6 行判断卡（瓶颈类型；占可达峰值 中位、最低；÷参考 中位、最慢；ATT 时间去向、能否解释；下一步 / 结论）；mf try 输出「判断：…」一行，卡片骨架最前面是「## 判断卡」，占可达峰值、÷参考与 ATT 行由 mf 填；复核的最终卡片同样；来源：用户 12-21（第三次） | — | skill `myflow-lane`、`myflow-review`、kernel-opt 第 7 条；DESIGN 2.6、3.4 |
 | 12-21 | 方案卡瘦身（K6）：必填 5 行——参考、瓶颈类型、上限、做法、怎么验证；数据流、访存方式、寻址宽度、layout、tile 与同步、实现禁忌、预期收益有变化才写；`--touches` 含 `access` 时 `做法` 或 `访存方式` 行要写每 lane 每次访存的字节数；来源：用户 12-21（第三次） | 瓶颈类型、上限、访存方式三行必填，访存方式有变就写字节数（12-21 第二次） | `templates/APPROACH.md`；DESIGN 2.4 |
+| 12-21 | `mf note --kind att\|ref` 只算活动：不算尝试，不清零无提升或连败计数；来源：用户 12-21（第三次） | — | DESIGN 2.6、第 5 节；README 命令表 |
 
 ## 旧命令对照（11-22 命令精简）
 

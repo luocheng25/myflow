@@ -21,7 +21,8 @@
 - **上限**（方案卡必填，用户 12-21 简化；也是 ATT 对预期的依据：预期 = 工作量 ÷ 可达峰值，到顶 = ATT 能解释差距，见 skill `myflow-kernel-opt` 第 16 条）：可达峰值 X · 本 kernel 现在 Y，占 Z%。
   - 可达峰值：这台机器上实测的，gemm 类用 torch.mm 测 TFLOPS，带宽用读 / 拷贝测 TB/s。每台机器每个 dtype 测一次：
     `mf run <task> -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py`，每行打印 `MF_PEAK name=<mm_bf16|mm_fp16|mm_fp8|read|copy> value=… unit=…`；
-    写进 SPEC 第 3 节「器件可达峰值」并填进 `perf.peak_tflops` / `perf.peak_tbps`（mf 表的占峰值按它算），lane 沿用；器件规格只作参考。
+    最后一行是可照抄的 `mf set <task> perf.peak_tflops=… perf.peak_tbps=…`（经 `mf run` 运行时 `<task>` 已换成任务名）；写进 SPEC 第 3 节「器件可达峰值」并照它填进
+    `perf.peak_tflops` / `perf.peak_tbps`（mf 表的占峰值按它算），lane 沿用；器件规格只作参考。例：MI300X（GPU7，12-21 实测，每项约 4 秒）：bf16 669、fp16 624、fp8（e4m3fnuz）约 1170 TFLOPS，读 3.9、拷贝 3.8 TB/s。
   - 本 kernel 现在：TFLOPS，或读写带宽 = 读写字节数 / 时延（mf 表里有）。
 - **找方向时**（不进方案卡）：更严的上限用来判断还有多少空间、该往哪改：
   - 指令模型上限：按指令数推，每 tile 耗时 = MFMA 时间 + max(0, VALU 时间 − co-issue 槽)。例：完美 co-issue 263 T、零 co-issue 157.5 T、实测 188 T（chat_260726_08168050#23–#26）；

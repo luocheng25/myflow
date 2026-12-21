@@ -30,7 +30,7 @@ STATUS_ZH = {"pass": "通过", "fail_correctness": "正确性失败", "timeout":
              "scope_violation": "越界改动", "oracle_modified": "改了oracle", "gate_failed": "门禁失败",
              "bench_error": "bench出错", "incomplete": "case缺失", "improved": "有提升", "no_gain": "无显著变化",
              "regression": "变慢", "error": "出错", "noisy": "噪声过大（无效）",
-             "dirty_run": "运行中被改动（无效）"}
+             "dirty_run": "运行中被改动（无效）", "forbidden": "违反实现禁忌"}
 
 
 def esc(s) -> str:
@@ -891,7 +891,7 @@ def text_attempt(st: State, n: int) -> str:
          f"  想法: {a.get('idea', '')}",
          f"  提交: {a.get('commit', '')}  改动: +{(a.get('diff') or {}).get('ins', 0)}/-{(a.get('diff') or {}).get('del', 0)} "
          f"{(a.get('diff') or {}).get('files', 0)} files {', '.join((a.get('diff') or {}).get('names', [])[:6])}"]
-    for key in ("correctness", "verify_extra", "bench"):
+    for key in ("correctness", "verify_extra", "forbid", "bench"):
         r = a.get(key)
         if r:
             g = r.get("gate_before")
@@ -963,7 +963,7 @@ details>summary{cursor:pointer} code,pre{font:12px ui-monospace,Menlo,Consolas,m
 .md table{width:auto;margin:6px 0} .md td,.md th{border:1px solid #d0d7de;padding:3px 8px}
 .md blockquote{margin:6px 0;padding:0 10px;border-left:4px solid #d0d7de;color:#57606a} .md ul,.md ol{margin:4px 0;padding-left:22px}
 .tag{display:inline-block;padding:0 6px;border-radius:10px;font-size:11px;background:#eaeef2}
-.tag.pass,.tag.improved{background:#dafbe1;color:#1a7f37}.tag.regression,.tag.fail_correctness,.tag.oracle_modified,.tag.scope_violation,.tag.timeout{background:#ffebe9;color:#cf222e}
+.tag.pass,.tag.improved{background:#dafbe1;color:#1a7f37}.tag.regression,.tag.fail_correctness,.tag.oracle_modified,.tag.scope_violation,.tag.timeout,.tag.forbidden{background:#ffebe9;color:#cf222e}
 textarea{width:100%;font:13px inherit} button{cursor:pointer}
 """
 
@@ -1124,7 +1124,7 @@ def _attempt_details(st: State, a: dict) -> str:
     parts = [f"<div>想法：{esc(a.get('idea', ''))}</div>",
              f"<div>提交 <code>{esc(str(a.get('commit', ''))[:12])}</code> · +{d.get('ins', 0)}/-{d.get('del', 0)} · "
              f"{esc(', '.join(d.get('names', [])[:8]))}</div>"]
-    for key in ("correctness", "verify_extra", "bench"):
+    for key in ("correctness", "verify_extra", "forbid", "bench"):
         r = a.get(key)
         if r:
             g = r.get("gate_before")

@@ -487,6 +487,41 @@ def _correctness(st: State, ctx: dict, wt, out: Path, timeout: int, key: str = "
     return res
 
 
+def cpu_run(st: State, ctx: dict, wt, cmd: str, log: Path, timeout: int) -> dict:
+    """A command that must not use a GPU (commands.static_check, forbid, fingerprint): no lease, and the gpu.env
+    variable emptied (HIP also reads CUDA_VISIBLE_DEVICES, so that one goes too)."""
+    t = st.task
+    env = build_env(t, ctx)
+    gpu_env = t["gpu"].get("env") or "HIP_VISIBLE_DEVICES"
+    env[gpu_env] = ""
+    if gpu_env != "CUDA_VISIBLE_DEVICES":
+        env.pop("CUDA_VISIBLE_DEVICES", None)
+    return run_cmd(expand(cmd, ctx), wt, env, log, timeout)
+
+
+def out_tail(log, n: int = 5) -> str:
+    """The last n non-empty lines a command printed (without the command line and rc line mf adds to its log)."""
+    lines = [ln.strip() for ln in tail(log, n + 6).splitlines()
+             if ln.strip() and not ln.startswith(("$ ", "# cwd=", "# rc="))]
+    return " / ".join(lines[-n:])[-600:] or "（没有输出）"
+
+
+def forbid_check(st: State, ctx: dict, wt, out_dir: Path):
+    """用户 12-20: commands.forbid, the implementation rules a machine can check (pass / fail only), CPU only, with
+    budget.forbid_timeout_s (300 s). {rc, dur, timeout, log}, or None when it is not set."""
+    cmd = (st.task["commands"].get("forbid") or "").strip()
+    if not cmd:
+        return None
+    return cpu_run(st, ctx, wt, cmd, out_dir / "out.log", int(st.task["budget"].get("forbid_timeout_s") or 300))
+
+
+def forbid_problem(r: dict, st: State) -> str:
+    if r.get("timeout"):
+        return (f"禁忌检查（commands.forbid）超时 {int(st.task['budget'].get('forbid_timeout_s') or 300)}s"
+                f"（budget.forbid_timeout_s）：{r['log']}")
+    return f"违反实现禁忌（commands.forbid rc={r['rc']}）：{out_tail(r['log'])}"
+
+
 def _refreeze_golden_note(st: State) -> None:
     """用户 12-18: after a re-freeze the freeze's golden is the current one (the most recently recorded); for
     information, how its rows differ from the latest milestone's golden."""
@@ -818,7 +853,9 @@ def _try_locked(a, st: State, ln: dict, kind: str):
     else:
         ctx = _ctx(st, a.lane, wt, run_dir)
         append_event(tdir, "run.start", f"try {a.lane}: {a.idea[:80]}", lane=a.lane, by="mf", run=run_dir.name,
-                     timeout=timeout * (3 if getattr(a, "extra", False) else 2))
+                     timeout=timeout * (3 if getattr(a, "extra", False) else 2)
+                     + (int(t["budget"].get("forbid_timeout_s") or 300) if (t["commands"].get("forbid") or "").strip()
+                        else 0))
         try:
             c = _correctness(st, ctx, wt, run_dir / "correctness", timeout)
             data["correctness"] = _slim(c)
@@ -846,6 +883,12 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                         status, data["problems"] = "fail_correctness", [golden.refusal(g)]
                     elif g.get("why_ok"):
                         data["golden_why"] = g["why_ok"]
+            if status == PASS:  # 用户 12-20: the implementation rules, before any GPU time goes to the bench
+                f = forbid_check(st, ctx, wt, run_dir / "forbid")
+                if f:
+                    data["forbid"] = _slim(f)
+                    if f["rc"] != 0 or f["timeout"]:
+                        status, data["problems"] = ("timeout" if f["timeout"] else "forbidden"), [forbid_problem(f, st)]
             if status == PASS and kind != "nobench":
                 key = "bench_quick" if kind == "quick" else "bench"
                 with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "bench"), gpu_cfg=t["gpu"],
@@ -884,7 +927,7 @@ def _try_locked(a, st: State, ln: dict, kind: str):
         tag = "（新的自测最佳）" if best and best.get("n") == n else ""
         head += f"  自测 {render.fx(data['speedup'])}{tag}（对冻结基线、未配对；正式数字是 mf ms prep 的验收测量）"
     print(head)
-    for key in ("correctness", "verify_extra", "bench"):
+    for key in ("correctness", "verify_extra", "forbid", "bench"):
         r = data.get(key)
         if r:
             g = r.get("gate_before")

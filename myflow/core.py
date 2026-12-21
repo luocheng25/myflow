@@ -57,8 +57,11 @@ DEFAULTS = {
     },
     # static_check (用户 12-18): optional, no GPU (e.g. ISA replay + issue-trace dry run listing the kernels that changed
     # against a reference); mf ms prep runs it on the candidate for the review. Not part of the contract (CONTRACT_EXEMPT)
+    # forbid (用户 12-20): optional, no GPU, pass / fail only: the implementation rules a machine can check (e.g. no
+    # buffer_load in a kernel's ISA); mf try runs it after the basic tests, mf ms prep on the candidate. Part of the
+    # contract once set (CONTRACT_OPTIONAL)
     "commands": {"setup": "", "correctness": "", "bench": "", "bench_quick": "", "verify_extra": "", "gate": "",
-                 "static_check": ""},
+                 "static_check": "", "forbid": ""},
     "parse": {"mode": "mf"},
     "env": {},
     # ignore: globs of files a lane may leave around (build output ...): never committed, never a scope violation
@@ -77,6 +80,7 @@ DEFAULTS = {
         "report_min": 60,  # recorded progress not yet reported to the user (task-level mf brief) for longer -> warn
         "spin_min": 120,  # agent alive but no recorded progress and no file changes for longer -> "spinning"
         "timeout_s": 1800,
+        "forbid_timeout_s": 300,  # commands.forbid (CPU only, seconds)
     },
     # idle_machine: mf freeze first waits (up to gpu.wait_s) until every GPU of the machine is idle, not only the
     # pool: jobs of other containers are visible only in rocm-smi (用户 12-18); repeats (用户 12-20): one bench run,
@@ -139,6 +143,9 @@ REFREEZE_KEYS = ["repo", "base", "commands", "parse", "env", "scope.protect",
 # ... except these: they measure nothing, so changing them after mf freeze needs no re-freeze (用户 12-18); a task
 # without them hashes exactly as before they existed
 CONTRACT_EXEMPT = ("commands.static_check",)
+# ... and these count only when set (用户 12-20): a task that never set them hashes exactly as before they existed;
+# once set, changing them changes the contract (refreezes() is true for them)
+CONTRACT_OPTIONAL = ("commands.forbid",)
 # Changing these is legal but always surfaced, because it moves the goalposts.
 GOALPOST_KEYS = ["goal", "metric.target", "metric.min_improve", "budget", "scope.allow", "gates"]
 
@@ -300,6 +307,8 @@ def contract_hash(task: dict) -> str:
     view = {}
     for k in REFREEZE_KEYS:
         v, drop = get_key(task, k), [e[len(k) + 1:] for e in CONTRACT_EXEMPT if e.startswith(k + ".")]
+        drop += [e[len(k) + 1:] for e in CONTRACT_OPTIONAL
+                 if e.startswith(k + ".") and not str(get_key(task, e) or "").strip()]
         view[k] = {x: y for x, y in v.items() if x not in drop} if drop and isinstance(v, dict) else v
     return sha16(json.dumps(view, sort_keys=True, ensure_ascii=False))
 

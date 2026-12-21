@@ -278,6 +278,48 @@ class FlowTest(Base):
 
 
 class AntiCheatTest(Base):
+    def test_forbid_check_stops_the_try_before_the_bench_and_the_prep(self):
+        """用户 12-20: commands.forbid (CPU only: no lease, gpu.env empty) runs in mf try after the basic tests, before
+        the bench: rc != 0 is forbidden (违反实现禁忌, the output's last lines are the problem) and no bench runs; mf ms
+        prep refuses such a candidate. It joins the contract only once set: unset, every hash is as before."""
+        from myflow.core import contract_hash, refreezes
+        tdir = self.ready()
+        h0 = contract_hash(self.st().task)
+        self.assertEqual(h0, self.st().freeze["contract"])
+        self.assertTrue(refreezes("commands.forbid"))
+        rule = ("python3 -c \"import os, sys; print('HIP=' + repr(os.environ.get('HIP_VISIBLE_DEVICES')));"
+                " sys.exit('buffer_load' in open('kernel.py').read())\"")
+        self.assertIn("需重新 mf freeze", self.ok("set", "t1", f"commands.forbid={rule}"))
+        self.assertNotEqual(contract_hash(self.st().task), h0)
+        self.assertEqual(mf("try", "t1", "--lane", "L1", "--idea", "x")[0], 3)  # the contract changed: re-freeze
+        self.ok("freeze", "t1")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.assertEqual(self.st().attempts[-1]["forbid"]["rc"], 0)
+        good = self.st().attempts[-1]["n"]
+        p = tdir / "wt" / "L1" / "kernel.py"
+        p.write_text(p.read_text() + "# buffer_load\n")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "uses buffer_load")
+        a = self.st().attempts[-1]
+        self.assertEqual((a["status"], "bench" in a, a["correctness"]["rc"]), ("forbidden", False, 0))
+        self.assertIn("违反实现禁忌", out)
+        self.assertIn("违反实现禁忌（commands.forbid rc=1）：HIP=''", a["problems"][0])
+        self.assertIn("违反实现禁忌", self.ok("status", "t1", f"A{a['n']}"))
+        # an integration lane needs no mf try: its head is checked at prep, before it is measured
+        self.ok("lane", "new", "t1", "int", "--merge", f"L1@{good}", "--direction", "M1")
+        k = tdir / "wt" / "int" / "kernel.py"
+        k.write_text(k.read_text() + "# buffer_load\n")
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "x"], cwd=k.parent, check=True)
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3")
+        rc, out = mf("ms", "prep", "t1", "M1", "--lane", "int")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("没过禁忌检查：违反实现禁忌（commands.forbid rc=1）：HIP=''", out)
+        self.assertEqual(self.st().verifies, [])  # refused before anything was measured
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "revert", "--no-edit", "HEAD"],
+                       cwd=k.parent, check=True, capture_output=True)
+        self.ok("ms", "prep", "t1", "M1", "--lane", "int")
+        self.assertEqual(self.st().milestones["M1"]["prep"]["forbid"]["rc"], 0)
+
     def test_oracle_and_scope_violations(self):
         tdir = self.ready()
         self.edit(tdir, "L1", r"base_us / kernel.SPEED", "base_us / kernel.SPEED / 3", fname="bench.py")

@@ -982,19 +982,53 @@ def _static_check(st: State, wt: Path, candidate: str, rt: str, prep_run):
             return dict({k: old[k] for k in ("rc", "log", "dur", "key")}, reused=m["id"])
     run_dir = prep_run()
     ctx = cli._ctx(st, "_ms", wt, run_dir)
-    env = cli.build_env(t, ctx)
-    gpu_env = t["gpu"].get("env") or "HIP_VISIBLE_DEVICES"
-    env[gpu_env] = ""
-    if gpu_env != "CUDA_VISIBLE_DEVICES":
-        env.pop("CUDA_VISIBLE_DEVICES", None)  # HIP reads both
     timeout = cli._timeout(st)
     print(f"[mf] 静态核对（commands.static_check，不占卡）：候选 {candidate[:10]} …", flush=True)
     append_event(st.dir, "run.start", f"ms static check on {candidate[:10]}", by="mf", run=run_dir.name, timeout=timeout)
     try:
-        r = cli.run_cmd(cli.expand(cmd, ctx), wt, env, run_dir / "static" / "out.log", timeout)
+        r = cli.cpu_run(st, ctx, wt, cmd, run_dir / "static" / "out.log", timeout)
     finally:
         append_event(st.dir, "run.end", "", by="mf", run=run_dir.name)
     return {"rc": r["rc"], "log": r["log"], "dur": r["dur"], "key": key}
+
+
+def _prep_forbid(st: State, candidate: str, prep_run):
+    """用户 12-20: commands.forbid on the candidate before anything is measured, in a clean worktree, CPU only; a
+    failure refuses the prep. {rc, log, dur, key} or None when not set; reused for the same runtime tree, command and
+    env (a passing result only)."""
+    t = st.task
+    cmd = (t["commands"].get("forbid") or "").strip()
+    if not cmd:
+        return None
+    repo, pins = _repo(st), pins_now(st)
+    pins["bench_split"] = bench_split(repo, candidate, pins)
+    key = sha16(f"{runtime_hash(repo, candidate, pins)}|{cmd}|{json.dumps(t.get('env') or {}, sort_keys=True)}")
+    for m in st.milestones.values():
+        old = (m.get("prep") or {}).get("forbid") or {}
+        if old.get("key") == key and old.get("rc") == 0 and Path(str(old.get("log"))).is_file():
+            print(f"[mf] 禁忌检查：同一运行时树已在 {m['id']} 的 prep 通过，复用 {old['log']}", flush=True)
+            return dict({k: old[k] for k in ("rc", "log", "dur", "key")}, reused=m["id"])
+    wt = st.dir / "wt" / "_ms-check"
+    ensure_worktree(repo, wt, candidate)
+    reset_detached(wt, candidate, "fd")
+    run_dir = prep_run()
+    ctx = cli._ctx(st, "_ms-check", wt, run_dir)
+    timeout = cli._timeout(st)
+    print(f"[mf] 禁忌检查（commands.forbid，不占卡）：候选 {candidate[:10]} …", flush=True)
+    append_event(st.dir, "run.start", f"ms forbid check on {candidate[:10]}", by="mf", run=run_dir.name,
+                 timeout=timeout + int(t["budget"].get("forbid_timeout_s") or 300))
+    try:
+        if t["commands"].get("setup"):
+            r = cli.run_cmd(cli.expand(t["commands"]["setup"], ctx), wt, cli.build_env(t, ctx),
+                            run_dir / "forbid-setup" / "out.log", timeout)
+            if r["rc"] != 0:
+                raise MfRefused(f"setup 在候选 {candidate[:10]} 上失败（rc={r['rc']}）：{r['log']}\n{cli.tail(r['log'])}")
+        r = cli.forbid_check(st, ctx, wt, run_dir / "forbid")
+    finally:
+        append_event(st.dir, "run.end", "", by="mf", run=run_dir.name)
+    if r["rc"] != 0 or r["timeout"]:
+        raise MfRefused(f"候选 {candidate[:10]} 没过禁忌检查：{cli.forbid_problem(r, st)}。改掉后再 prep")
+    return {"rc": 0, "log": r["log"], "dur": r["dur"], "key": key}
 
 
 # ---------------------------------------------------------------- texts
@@ -1371,7 +1405,7 @@ def cmd_prep(a):
     if t["doc"].get("entry"):
         _check_entry(t["doc"]["entry"])
     parent = parent_commit(st)
-    inc = cum = func = fres = None
+    inc = cum = func = fres = forbid = None
     attempt = lane = None
     run_dirs = []
 
@@ -1395,6 +1429,7 @@ def cmd_prep(a):
         if last:
             candidate = _merge_close(st, candidate, parent, last, a.id)
             git(["merge", "-q", "--ff-only", candidate], bwt)  # the next milestone continues from the merged commit
+        forbid = _prep_forbid(st, candidate, prep_run)
         res = _correctness_at(st, candidate, "prep")
         if res["rc"] != 0:
             raise MfRefused(f"功能用例在 bootstrap 候选上未通过（rc={res['rc']}）：{res['log']}\n{cli.tail(res['log'])}")
@@ -1426,6 +1461,7 @@ def cmd_prep(a):
         candidate, attempt = at["commit"], at.get("n")
         merge_src = f"{lane}@{attempt}" if attempt else "<它合并的 lane>@<尝试>"  # an integration lane's head
         last_pipe = _pipeline_base(st, candidate, parent, f"A{attempt}" if attempt else f"lane {lane} 的头部")
+        forbid = _prep_forbid(st, candidate, prep_run)  # before any GPU time goes to the measurement
         # 用户 12-18: re-frozen on a commit after the previous milestone that changed only tests, bench or documents
         # runs the previous milestone's code: it is the previous-milestone arm (the frozen-base and previous arms are
         # then the same code, so one measurement against it gives both numbers); parent, size and the test-change check
@@ -1538,6 +1574,7 @@ def cmd_prep(a):
             candidate = fb
             print(f"[mf] 冻结基线 {fb[:10]} 在 {prev_label(st)} 之后（重新冻结时改了度量）：本里程碑以它为候选，一并推送。"
                   "这一步现在不是必需的（用户 12-18）：lane 默认从冻结基线出发，下一个里程碑会一并带上它", flush=True)
+        forbid = _prep_forbid(st, candidate, prep_run)
     gold = None
     if golden.enabled(t) and (a.bootstrap or lane):  # 用户 12-18: the candidate's numbers against the current golden
         if fres is None:  # measured on the lane commit by the verify: the candidate's own run (reused when the same)
@@ -1579,7 +1616,8 @@ def cmd_prep(a):
     prep = {"id": a.id, "lane": lane, "attempt": attempt, "candidate": candidate, "parent": parent,
             "runtime_tree": rt, "pins": pins, "size": size, "size_why": a.size_why, "regress_why": a.regress_why,
             "verify_why": a.verify_why, "inc": inc, "cum": cum, "wt": str(wt), "bootstrap": bool(a.bootstrap),
-            "func": func, "freeze_seq": (st.freeze or {}).get("seq"), "static": static, "golden": gold}
+            "func": func, "freeze_seq": (st.freeze or {}).get("seq"), "static": static, "golden": gold,
+            **({"forbid": forbid} if forbid else {})}
     entry = t["doc"].get("entry")
     if entry:
         p = wt / entry

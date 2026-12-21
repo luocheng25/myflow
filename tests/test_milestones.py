@@ -1183,6 +1183,30 @@ class MilestoneTest(MilestoneBase):
         self.assertIn("## 路径→kernel 表（mf 生成", rep)
         self.assertIn("…另有 3 行", rep)
 
+    def test_card_length_counts_what_the_writer_wrote(self):
+        """12-21: the card's 60-line reminder counts what a person wrote, not mf's own 尝试记录 and 路径→kernel 表; the
+        self-check prompt of a milestone that is not the last one points to the approach card template and the common
+        mistakes."""
+        tdir = self.ready()
+        self.configure()
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "more", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.assertIn("按自检清单（对照方案卡：模板 templates/APPROACH.md，常见错误 skills/myflow-kernel-opt/common-mistakes.md）",
+                      out)
+        card = tdir / "milestones" / "M1" / "card.md"
+        mine = "### M1\n**What**: raise SPEED\n" + "detail\n" * 56
+        theirs = ("**尝试记录**（mf 生成）：\n" + "- A1 x → 1.3×\n" * 15 + "**路径→kernel 表**（mf 生成）：\n\n"
+                  + "| p | k | c | 1 → 1 | — | — |\n" * 13 + "…另有 2 行\n")
+        card.write_text(mine + theirs)
+        out = self.ok("ms", "review", "t1", "M1", "--session", "w1", "--card", card, "-m", "x")
+        self.assertNotIn("卡片人写的部分", out)  # 58 lines of 91
+        card.write_text(mine + "more\n" * 3 + theirs)
+        out = self.ok("ms", "review", "t1", "M1", "--session", "w1", "--card", card, "-m", "x")
+        self.assertIn("卡片人写的部分 61 行 > 60（不算 mf 生成的尝试记录与路径→kernel 表）", out)
+
     def test_irreversible_steps_wait_for_the_user_to_confirm_a_default(self):
         """用户 12-21 (A1): while a decision taken by a default answer is unconfirmed, the irreversible steps wait: any push
         (mf ms push; mf ms close keeps the milestone and leaves its push), a re-freeze (--add-cases too), mf ms revoke,
@@ -2027,6 +2051,8 @@ class CliAndDirectionTest(Base):
         self.assertEqual(codes.get("ms_predict"), "warn")   # 15% of the expected gain, twice
         self.assertEqual(codes.get("ms_plateau"), "ask")    # two marginal perf milestones, target not met
         self.assertEqual(codes.get("ms_goal"), "warn")      # neither says which goal it serves
+        plateau = next(a["msg"] for a in guard.alerts(self.st()) if a["code"] == "ms_plateau")
+        self.assertIn("说到顶先给证据（离三层上限多少、memory-bound.md / compute-bound.md 还有哪些没试）", plateau)  # 12-21
 
 
 class ToyDemoTest(Base):

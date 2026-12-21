@@ -461,29 +461,30 @@ class FlowTest(Base):
         out = self.ok("freeze", "t1")
         self.assertIn("bench 没打印 MF_ENV", out)
         self.assertNotIn("env", self.st().freeze)
-        b = self.repo / "bench.py"  # the clock printed comes from the code here, so that a lane can move it
-        b.write_text(b.read_text() + "print(f'MF_ENV ptl=on sclk_mhz={getattr(kernel, \"CLK\", 2100)}')\n")
+        b = self.repo / "bench.py"  # the clock printed comes from the code here, so that a lane can move it; a value
+        # may hold commas (pairs are split at spaces)
+        b.write_text(b.read_text() + "print(f'MF_ENV ptl=VECTOR,F8 sclk_mhz={getattr(kernel, \"CLK\", 2100)}')\n")
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "MF_ENV"], cwd=self.repo,
                        check=True)
         out = self.ok("freeze", "t1", "--base", "HEAD")
-        self.assertIn("测量环境（MF_ENV）：ptl=on sclk_mhz=2100", out)
+        self.assertIn("测量环境（MF_ENV）：ptl=VECTOR,F8 sclk_mhz=2100", out)
         self.assertNotIn("没打印 MF_ENV", out)
-        self.assertEqual(self.st().freeze["env"], {"ptl": "on", "sclk_mhz": "2100"})
+        self.assertEqual(self.st().freeze["env"], {"ptl": "VECTOR,F8", "sclk_mhz": "2100"})
         self.ok("lane", "new", "t1", "L1", "--direction", "faster, at another clock")
         tdir = task_dir_of("t1")
         p = tdir / "wt" / "L1" / "kernel.py"
         p.write_text(p.read_text().replace("SPEED = 1.0", "SPEED = 1.3\nCLK = 1500"))
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.3 at 1500 MHz")
-        self.assertEqual(self.st().attempts[-1]["bench"]["env"], {"ptl": "on", "sclk_mhz": "1500"})
+        self.assertEqual(self.st().attempts[-1]["bench"]["env"], {"ptl": "VECTOR,F8", "sclk_mhz": "1500"})
         out = self.verify("L1")
         v = self.st().verifies[-1]
-        self.assertEqual(v["env"], {"A": {"ptl": "on", "sclk_mhz": "2100"}, "B": {"ptl": "on", "sclk_mhz": "1500"}})
+        self.assertEqual(v["env"], {"A": {"ptl": "VECTOR,F8", "sclk_mhz": "2100"}, "B": {"ptl": "VECTOR,F8", "sclk_mhz": "1500"}})
         self.assertEqual(v["env_mismatch"], "测量环境不一致：sclk_mhz：A 2100 / B 1500")
         self.assertIn("⚠ 测量环境不一致：sclk_mhz：A 2100 / B 1500", out)
         self.assertIn("测量环境不一致", render.how_measured(v))
         out = self.ok("status", "t1", "A1")
-        self.assertIn("测量环境（MF_ENV）：ptl=on sclk_mhz=1500", out)  # the attempt's bench
-        self.assertIn("测量环境（MF_ENV）：A ptl=on sclk_mhz=2100 · B ptl=on sclk_mhz=1500", out)  # its verify
+        self.assertIn("测量环境（MF_ENV）：ptl=VECTOR,F8 sclk_mhz=1500", out)  # the attempt's bench
+        self.assertIn("测量环境（MF_ENV）：A ptl=VECTOR,F8 sclk_mhz=2100 · B ptl=VECTOR,F8 sclk_mhz=1500", out)  # its verify
 
     def test_resource_warnings_against_the_lane_start(self):
         """用户 12-21 (B5): commands.resources (CPU only) prints one MF_RES line per kernel; mf try runs it after the

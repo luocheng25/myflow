@@ -1346,7 +1346,8 @@ def role_prompts(st: State, m: dict) -> str:
             f"中间里程碑不派独立复核（用户 12-20）：提交卡片由{who}并记录，编排者过目卡片后收尾；下一个里程碑的实现者现在就可以开工"
             "（流水线：下一个 prep 时 mf 自动合并本次收尾）。",
             f"{'编排者自己做' if integ else '发给实现者'}：对照改动（{diff}）、{wt} 里的代码与用例和实现报告 {report}，"
-            f"读 prep 的三份结果并写进卡片 {card}：{prep_results(st, prep)}。按自检清单把 «…» 换成实际内容，逐条写明："
+            f"读 prep 的三份结果并写进卡片 {card}：{prep_results(st, prep)}。按自检清单（对照方案卡：{cli.APPROACH_HELP}）"
+            "把 «…» 换成实际内容，逐条写明："
             f"每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因；{tests}（能改 {tp}）。"
             "本里程碑不是最后一个：只写卡片和用例，不改入口文档与 kernels.md（只在最后一个里程碑、且计划时标了 --docs 才写；"
             "已有入口文档里 mf 的生成块由 prep 自动刷新）。只跑新增 / 改动的用例文件（完整功能用例由 mf 收尾时在最终提交上跑），"
@@ -1883,9 +1884,10 @@ def cmd_review(a):
         if wrong:
             raise MfRefused(f"规则：推送到 {rule[0]} 的文档、提交信息、PR 描述一律用中文，但{'、'.join(wrong)}"
                             "看起来不是中文（代码与标识符可以保留原文）：改成中文后再记录")
-    n = len(text.strip().splitlines())
+    n = len(KERNELS_RE.sub("", ATTEMPTS_RE.sub("", text)).strip().splitlines())  # mf's own sections do not count
     if n > CARD_MAX_LINES:
-        print(f"[mf] ⚠ 卡片 {n} 行 > {CARD_MAX_LINES}：卡片要一屏读完，细节放入口文档或深度参考", file=sys.stderr)
+        print(f"[mf] ⚠ 卡片人写的部分 {n} 行 > {CARD_MAX_LINES}（不算 mf 生成的尝试记录与路径→kernel 表）："
+              "卡片要一屏读完，细节放入口文档或深度参考", file=sys.stderr)
     final = writes_docs(m)  # 用户 12-20: the design documents are written and checked at the last milestone with --docs
     for p in (doc_problems(st, entry_text) if entry_text and final else []):
         print(f"[mf] ⚠ 入口文档：{p}。按设计文档标准精简（skill myflow-review）", file=sys.stderr)

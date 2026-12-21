@@ -24,6 +24,7 @@ from myflow.gitops import github_web, is_ancestor
 from myflow.runner import FP_PROBLEM, combine_perf, env_txt, parse_perf
 
 ICON = {"crit": "✖", "warn": "⚠", "ask": "?", "info": "·", "ok": "●"}
+W0_CELL = "—（权重 0，未测）"  # 用户 12-21 (A5): a weight-0 case of an acceptance measurement
 LANE_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2",
                "#7f7f7f", "#bcbd22"]
 STATUS_ZH = {"pass": "通过", "fail_correctness": "正确性失败", "timeout": "超时",
@@ -384,6 +385,7 @@ def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
         out += "，哨兵偏离：全部计时" if x.get("fp_distrust") else ""
         out += "（测量可疑）" if x.get("suspect") else ""  # 用户 12-21 (B3)
         out += f"，{len(x['fp_problem'])} 个 case {FP_PROBLEM}" if x.get("fp_problem") else ""
+        out += f"，{len(x['weight0'])} 个 case 权重 0、未测" if x.get("weight0") else ""  # 用户 12-21 (A5)
         return out + ("，测量环境不一致" if x.get("env_mismatch") else "")  # 用户 12-21 (B4)
     what, unit = ("three-arm", "rounds") if arms == 3 else ("ABBA", "pairs")
     out = (f"{what}, {lo} {unit}" if lo == hi else f"{what}, {lo}-{hi} {unit} (coarse to fine)") if hi else \
@@ -395,6 +397,7 @@ def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
     out += " (suspect)" if x.get("suspect") else ""
     out += f", {len(x['fp_problem'])} cases with a measurement problem (same path fingerprint)" if x.get("fp_problem") \
         else ""
+    out += f", {len(x['weight0'])} weight-0 cases not timed" if x.get("weight0") else ""
     return out + (", measurement environment differed" if x.get("env_mismatch") else "")
 
 
@@ -591,7 +594,12 @@ def entry_blocks(st: State, current=None, nxt=None) -> dict:
                 f"<details><summary>逐 case（{len(cases)} 个，mf 生成）</summary>", "",
                 "| case | 基线 | 当前 | 累计加速 | 增量加速 |" + "".join(f" {h} |" for h in heads),
                 "|---" * (5 + len(heads)) + "|"]
-        for c, d in cases:
+        cases += [(c, None) for c in cum.get("weight0") or []]  # 用户 12-21 (A5)
+        order = {c: i for i, c in enumerate(case_order([c for c, _ in cases]))}
+        for c, d in sorted(cases, key=lambda x: order[x[0]]):
+            if d is None:
+                perf.append(f"| {c} | — | — | {W0_CELL} | — |" + " — |" * len(heads))
+                continue
             ic = ((inc or {}).get("per_case") or {}).get(c, {}).get("speedup")
             perf.append(f"| {c} | {_num(d.get('a'))} | {_num(d.get('b'))} | {fx(d.get('speedup'))} | {fx(ic) if inc else '—'} |"
                         + "".join(f" {x} |" for x in extra[c]))
@@ -858,7 +866,10 @@ def status_md(st: State) -> str:
         if heads:
             L += [f"逐 case（最佳验收值 V{bv.get('n')}，耗时 µs）", "",
                   "| case | 基线 | 新 | 加速 |" + "".join(f" {h} |" for h in heads), "|---" * (4 + len(heads)) + "|"]
-            for c in cs:
+            for c in case_order(cs + list(bv.get("weight0") or [])):
+                if c not in bv["per_case"]:  # 用户 12-21 (A5)
+                    L.append(f"| {c} | — | — | {W0_CELL} |" + " — |" * len(heads))
+                    continue
                 d = bv["per_case"][c]
                 L.append(f"| {c} | {_num(d.get('a'))} | {_num(d.get('b'))} | {fx(d.get('speedup'))} |"
                          + "".join(f" {x} |" for x in extra[c]))

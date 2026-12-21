@@ -194,6 +194,13 @@ def case_bar(st: State) -> float:
     return max(mcr, 2 * noise) if noise is not None else mcr
 
 
+def weight0(st: State) -> list:
+    """用户 12-21 (A5): the frozen cases of weight 0 (metric.weights): an acceptance measurement does not time them
+    (recorded as weight0, shown as —（权重 0，未测）); only the functional tests and path fingerprints watch them."""
+    w = st.task["metric"].get("weights") or {}
+    return render.case_order(c for c in (st.freeze or {}).get("baseline") or {} if c in w and float(w[c] or 0) == 0)
+
+
 def slower_cases(st: State, metrics: dict, ref: dict) -> list:
     """Cases of `metrics` slower than `ref` by more than case_bar(st), slowest first."""
     d, bar, out = st.task["metric"].get("direction", "min"), case_bar(st), []
@@ -490,7 +497,9 @@ def _freeze_ref(st: State) -> dict:
         for c, d in parse_perf(log.read_text(encoding="utf-8", errors="replace"), st.task.get("perf") or {}).items():
             if d.get("ref_us"):
                 vals.setdefault(c, []).append(d["ref_us"])
-    return {c: statistics.median(v) for c, v in vals.items()}
+    out = {c: statistics.median(v) for c, v in vals.items()}
+    # 用户 12-21 (A5): a freeze --add-cases did not time its carried cases: their reference time is the earlier one's
+    return dict((st.freeze or {}).get("ref_carried") or {}, **out)
 
 
 def _regime(st: State, log, ref0: dict, cases=None):
@@ -788,6 +797,53 @@ def _wait_machine_idle(st: State) -> None:
         time.sleep(max(0.0, min(IDLE_POLL_S, left)))
 
 
+def _add_cases_check(st: State, base: str) -> dict:
+    """用户 12-21 (A5): mf freeze --add-cases only when the new base runs the code of the last freeze's (they differ at
+    most in documents, tests and the bench) and the fingerprint tool works: then the old cases whose path fingerprint
+    did not change keep that freeze's values and only the new or changed cases are timed (MF_CASES). Refuses saying
+    why otherwise."""
+    fz = st.freeze
+    if not fz:
+        raise MfRefused("--add-cases 要有上一次冻结：第一次冻结不带 --add-cases")
+    if not fp_cmd(st):
+        raise MfRefused("--add-cases 要靠路径指纹判断旧 case 变没变，但 commands.fingerprint 没设：不带 --add-cases 整体重新冻结")
+    from myflow import ms
+    if base != fz["base"] and not ms.same_code(st, fz["base"], base):
+        raise MfRefused(f"新基线 {base[:10]} 与上一次冻结的基线 {fz['base'][:10]} 的运行时代码不同（不只差文档 / 用例 / bench，"
+                        "或不是在它之后的提交）：旧 case 的数不能沿用，不带 --add-cases 整体重新冻结")
+    old_fp = fz.get("fp")
+    if old_fp is None:
+        old_fp, how = fp_of(st, fz["base"])
+        if old_fp is None:
+            raise MfRefused(f"上一次冻结的基线 {fz['base'][:10]} 的路径指纹算不出（{how}）：不带 --add-cases 整体重新冻结")
+    return {"prev": dict(fz), "old_fp": old_fp, "ref0": _freeze_ref(st)}
+
+
+def _freeze_bench(st: State, a, ctx: dict, run_dir: Path, timeout: int, cases=None) -> tuple:
+    """The freeze's bench runs (and bench_quick) on an exclusive lease; cases (用户 12-21, A5, --add-cases): time only
+    these (MF_CASES). Returns (runs, quick, envs, where)."""
+    t = st.task
+    runs, quick, envs = [], None, []
+    with Lease(_pool(st), exclusive=True, who=_who(st, "_baseline", "freeze"), gpu_cfg=t["gpu"], prefer=a.gpu,
+               wait_s=t["gpu"].get("wait_s", 3600)) as L:
+        for i in range(a.repeats):
+            b = _bench(st, ctx, "bench", L, run_dir / f"bench{i + 1}", timeout, cases=cases)
+            envs.append({"arm": f"第 {i + 1} 遍", "env": b.get("env") or {}})
+            if b["rc"] != 0 or b["timeout"]:
+                raise MfError(f"bench failed on baseline (rc={b['rc']}): {b['log']}\n{tail(b['log'])}")
+            if not b["gate_ok"]:
+                raise MfError(f"{render.gpu_txt(L.gpu, L.gpus)} not idle during baseline run {i + 1} "
+                              f"(before={b['gate_before']}, after={b['gate_after']}); raw kept in {run_dir}")
+            if not b["metrics"]:
+                raise MfError(f"no metrics parsed from {b['log']} (parse={t['parse']}).\n{tail(b['log'])}")
+            runs.append(b["metrics"])
+        if t["commands"].get("bench_quick"):
+            q = _bench(st, ctx, "bench_quick", L, run_dir / "quick", timeout)
+            quick = q["metrics"] if q["rc"] == 0 and q["gate_ok"] else None
+        where = L.gpu_fields()
+    return runs, quick, envs, where
+
+
 def cmd_freeze(a):
     tdir = task_dir_of(a.task)
     st = State(tdir)
@@ -801,6 +857,7 @@ def cmd_freeze(a):
     # bootstrap (new operator): the first freeze defaults to the latest milestone (M0), not the repo HEAD
     ref = a.base or (st.last_ms_commit if not st.freeze else None) or t.get("base") or "HEAD"
     base = _resolve_commit(st, ref) if re.match(r"M\d{1,3}[a-z]?$", ref) else rev_parse(repo, ref)
+    add = _add_cases_check(st, base) if getattr(a, "add_cases", False) else None  # 用户 12-21 (A5)
     if t.get("base") != base:
         _set(tdir, [("base", base)], "freeze 解析基线提交", "mf")
         st = State(tdir)
@@ -831,7 +888,12 @@ def cmd_freeze(a):
             fps, r = fp_run(st, ctx, wt, run_dir / "fingerprint")
             if fps is None:
                 raise MfError(f"commands.fingerprint fails on the BASELINE (rc={r['rc']}): {r['log']}\n{tail(r['log'])}")
-        if idle:
+        timed = None
+        if add is not None:  # 用户 12-21 (A5): the old cases whose fingerprint stayed keep their frozen values
+            old = add["prev"]["baseline"]
+            add["carried"] = {c: old[c] for c in old if fps.get(c) and add["old_fp"].get(c) == fps[c]}
+            timed = [c for c in dict.fromkeys(list(old) + list(fps)) if c not in add["carried"]]
+        if idle and timed != []:
             _wait_machine_idle(st)
         c = _correctness(st, ctx, wt, run_dir / "correctness", timeout, golden_in=False)
         if c["rc"] != 0:
@@ -840,26 +902,23 @@ def cmd_freeze(a):
         if golden.enabled(t):  # 用户 12-18: the first golden, kept with the freeze
             gold = golden.write(golden.merge([("correctness", c.get("golden_out"))]), run_dir / "golden.jsonl")
         runs, quick, envs = [], None, []
-        with Lease(_pool(st), exclusive=True, who=_who(st, "_baseline", "freeze"), gpu_cfg=t["gpu"], prefer=a.gpu,
-                   wait_s=t["gpu"].get("wait_s", 3600)) as L:
-            for i in range(a.repeats):
-                b = _bench(st, ctx, "bench", L, run_dir / f"bench{i + 1}", timeout)
-                envs.append({"arm": f"第 {i + 1} 遍", "env": b.get("env") or {}})
-                if b["rc"] != 0 or b["timeout"]:
-                    raise MfError(f"bench failed on baseline (rc={b['rc']}): {b['log']}\n{tail(b['log'])}")
-                if not b["gate_ok"]:
-                    raise MfError(f"{render.gpu_txt(L.gpu, L.gpus)} not idle during baseline run {i + 1} "
-                                  f"(before={b['gate_before']}, after={b['gate_after']}); raw kept in {run_dir}")
-                if not b["metrics"]:
-                    raise MfError(f"no metrics parsed from {b['log']} (parse={t['parse']}).\n{tail(b['log'])}")
-                runs.append(b["metrics"])
-            if t["commands"].get("bench_quick"):
-                q = _bench(st, ctx, "bench_quick", L, run_dir / "quick", timeout)
-                quick = q["metrics"] if q["rc"] == 0 and q["gate_ok"] else None
-            where = L.gpu_fields()
+        if timed == []:  # nothing to time: no GPU needed
+            quick, where = add["prev"].get("baseline_quick"), {k: add["prev"][k] for k in ("gpu", "gpus")
+                                                                if k in add["prev"]}
+        else:
+            runs, quick, envs, where = _freeze_bench(st, a, ctx, run_dir, timeout, timed)
     finally:
         append_event(tdir, "run.end", "", by="mf", run=run_dir.name)
     med, noise = combine_runs(runs)
+    extra = {}
+    if add is not None:
+        lost = [x for x in timed if x not in med]
+        med = dict(sorted({**add["carried"], **med}.items()))
+        extra = {"cases": timed, "added": {"from_seq": add["prev"]["seq"], "carried": sorted(add["carried"]),
+                                           "new": [x for x in timed if x not in add["prev"]["baseline"]],
+                                           "changed": [x for x in timed if x in add["prev"]["baseline"]],
+                                           **({"lost": lost} if lost else {})},
+                 "ref_carried": {x: v for x, v in add["ref0"].items() if x in add["carried"]}}
     fz_env = next((x["env"] for x in envs if x["env"]), None)  # 用户 12-21 (B4)
     env_bad = env_mismatch(envs)
     if gold:
@@ -871,19 +930,27 @@ def cmd_freeze(a):
                  baseline_quick=quick, noise=noise, runs=runs, **where, repeats=a.repeats, run=str(run_dir),
                  correctness_log=c["log"], **({"golden": gold} if gold else {}), **({"fp": fps} if fps is not None else {}),
                  **({"env": fz_env} if fz_env else {}),
-                 **({"env_mismatch": f"测量环境不一致：{env_bad}"} if env_bad else {}))
+                 **({"env_mismatch": f"测量环境不一致：{env_bad}"} if env_bad else {}), **extra)
     st = State(tdir)
     if fps is not None:
         fp_store(st, base, fps, run_dir / "fingerprint" / "out.log")
     if st.phase in ("spec", "bootstrap") and st.gate_ok("spec", 1):
         append_event(tdir, "phase", "基线已冻结", by="mf", phase="freeze", round=1)
-    print(f"frozen {st.id} @ {base[:10]} on {render.gpu_txt(where['gpu'], where.get('gpus'))}: {len(med)} cases, "
+    print(f"frozen {st.id} @ {base[:10]} on {render.gpu_txt(where.get('gpu'), where.get('gpus'))}: {len(med)} cases, "
           f"noise {noise_txt}")
+    if add is not None:
+        x = extra["added"]
+        print(f"  增量冻结（--add-cases，对第 {x['from_seq']} 号事件的冻结）：沿用 {len(x['carried'])} 个 case（指纹未变），"
+              f"计时 {len(timed)} 个（新增 {len(x['new'])}、指纹变了 {len(x['changed'])}）"
+              + (f"；⚠ 要计时却没有数、不进基线：{'、'.join(x['lost'][:6])}" if x.get("lost") else ""))
+        if not x["new"]:
+            print("[mf] ⚠ 没有发现新 case：--add-cases 只从 commands.fingerprint 的输出认识新 case，没有 MF_FP 行的新 case "
+                  "不计时、不进基线；漏了就让指纹工具也打印它，或不带 --add-cases 整体重新冻结", file=sys.stderr)
     for c_, v in list(med.items())[:12]:
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
     if fz_env:
         print(f"  测量环境（MF_ENV）：{env_txt(fz_env)}" + (f"  ⚠ 测量环境不一致：{env_bad}" if env_bad else ""))
-    else:
+    elif runs:
         print("[mf] ⚠ bench 没打印 MF_ENV：建议每次运行打印一行 MF_ENV <键>=<值> …（PTL、固定时钟、功耗上限等设定，如 "
               "MF_ENV ptl=… sclk_mhz=… power_cap_w=…），mf 记进运行记录，验收测量里各臂不一致时会告警（只提示，照常冻结）",
               file=sys.stderr)
@@ -1580,7 +1647,7 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
                 data["redone"] = info["redone"]
             if carried:
                 data["carried"] = sorted(carried)
-            for key in ("sentinels", "fp_distrust", "refined"):
+            for key in ("sentinels", "fp_distrust", "refined", "weight0"):
                 if info.get(key):
                     data[key] = info[key]
             if info.get("fp_distrust"):  # 用户 12-21 (B3)
@@ -1591,7 +1658,8 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
                  "carried": sorted(carried), "sentinels": info.get("sentinels") or {},
                  "fp_distrust": info.get("fp_distrust") or ""}, indent=1))
             if verdict is None:
-                res = analyze_rounds(arms, "A", "B", t["metric"], st.freeze["baseline"],
+                res = analyze_rounds(arms, "A", "B", t["metric"],
+                                     [c for c in st.freeze["baseline"] if c not in (info.get("weight0") or [])],
                                      {c: dict(e, carried=True) for c, e in carried.items()})
                 n = [d["rounds"] for d in res["per_case"].values() if not d.get("carried")]
                 data["rounds"] = {"min": min(n), "max": max(n)} if n else {"min": 0, "max": 0}
@@ -1712,6 +1780,9 @@ def _record_verify(st: State, lane, at: dict, data: dict, verdict, reason, again
         print(f"  ⚠ {data['suspect']}")
     if data.get("env_mismatch"):  # 用户 12-21 (B4)
         print(f"  ⚠ {data['env_mismatch']}")
+    if data.get("weight0"):  # 用户 12-21 (A5)
+        w0 = data["weight0"]
+        print(f"  {render.W0_CELL}：{len(w0)} 个 case（{'、'.join(w0[:6])}{' …' if len(w0) > 6 else ''}），只靠功能用例与路径指纹")
     if data.get("regressed"):
         print(f"  ⚠ 变慢超阈值的 case: {', '.join(data['regressed'][:8])}")
     print(f"  run {run_dir}")
@@ -1738,7 +1809,8 @@ def _verify_carry(st: State, wts: dict, ctx: dict, run_dir: Path, commit: str, p
     if fp_b is None:
         return {"note": f"指纹命令在候选上出错（rc={r['rc']}{'，超时' if r['timeout'] else ''}，{r['log']}）：全部计时"}
     fp_store(st, commit, fp_b, r["log"])
-    pc, cases = pv.get("per_case") or {}, list(st.freeze["baseline"])
+    pc, w0 = pv.get("per_case") or {}, weight0(st)
+    cases = [c for c in st.freeze["baseline"] if c not in w0]
     cum = {c: dict(pc[c]) for c in cases
            if (pc.get(c) or {}).get("speedup") and fp_b.get(c) and fp_b[c] == fp_p.get(c)}
     fp_a = (st.freeze or {}).get("fp") or fp_cached(st, st.freeze["base"]) or {}
@@ -1765,7 +1837,8 @@ def _base_carry(st: State, wt, ctx: dict, run_dir: Path, commit: str, fixed: boo
     if fps is None:
         return {"note": f"指纹命令在候选上出错（rc={r['rc']}{'，超时' if r['timeout'] else ''}，{r['log']}）：全部计时"}
     fp_store(st, commit, fps, r["log"])
-    base = fz["baseline"]
+    w0 = weight0(st)
+    base = {c: v for c, v in fz["baseline"].items() if c not in w0}
     cum = {c: {"speedup": 1.0, "a": base[c], "b": base[c], "noise": 0.0} for c in base
            if fps.get(c) and fps[c] == base_fp.get(c)}
     return {"cum": cum, "same": len(cum), "changed": len(base) - len(cum), "same_a": sorted(cum)}
@@ -1798,7 +1871,9 @@ def _rounds(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int
     three = "P" in ctx
     ref, unit = ("P", "轮") if three else ("A", "对")
     turns = (("A", "P", "B"), ("B", "P", "A")) if three else (("A", "B"), ("B", "A"))
-    cases, carried = list(st.freeze["baseline"]), dict(carried)
+    w0 = weight0(st)  # 用户 12-21 (A5): never timed, not even as sentinels
+    cases = [c for c in st.freeze["baseline"] if c not in w0]
+    carried = {c: e for c, e in carried.items() if c not in w0}
     k = int(t["verify"].get("sentinels", 2) or 0)
     sentinels = sorted(random.Random(seed).sample(sorted(carried), min(k, len(carried)))) if k > 0 else []
     coarse = pairs if fixed else min(2, pairs)
@@ -1820,7 +1895,7 @@ def _rounds(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int
             continue
         r += 1
         want = set(todo) | set(sent)
-        req = None if want >= set(cases) else sorted(want)
+        req = None if want >= set(st.freeze["baseline"]) else sorted(want)
         for arm in turns[(r - 1) % 2]:
             x = _bench_steady(st, ctx[arm], lease, run_dir / f"{len(arms) + 1:02d}{arm}", timeout, ref0, redone, cases=req)
             arms.append({"arm": arm, "round": r, "cases": req, "log": x["log"], "metrics": x["metrics"],
@@ -1856,7 +1931,7 @@ def _rounds(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int
                 need.update({c: coarse for c in carried})
                 have.update({c: 1 for c in sent})
                 carried = {}
-    info.update(carried=carried, redone=redone)
+    info.update(carried=carried, redone=redone, **({"weight0": w0} if w0 else {}))
     return verdict, reason, arms, info
 
 
@@ -1925,7 +2000,7 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
                 common["redone"] = info["redone"]
             if carried:
                 common.update(carried=sorted(carried), carried_v=carry["v"])
-            for key in ("sentinels", "fp_distrust", "refined"):
+            for key in ("sentinels", "fp_distrust", "refined", "weight0"):
                 if info.get(key):
                     common[key] = info[key]
             if info.get("fp_distrust"):  # 用户 12-21 (B3)
@@ -1941,7 +2016,9 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
         data = dict(common, **({"against": against, "against_ms": against_ms} if against else {}))
         v, why = verdict, reason
         if v is None:
-            res = analyze_rounds(arms, ref, "B", t["metric"], st.freeze["baseline"], carried_entries(carried, against))
+            res = analyze_rounds(arms, ref, "B", t["metric"],
+                                 [c for c in st.freeze["baseline"] if c not in (common.get("weight0") or [])],
+                                 carried_entries(carried, against))
             n = [d["rounds"] for d in res["per_case"].values() if not d.get("carried")]
             data["rounds"] = {"min": min(n), "max": max(n)} if n else {"min": 0, "max": 0}
             v, why = _judge(res, t, data, against, set(carry.get("same_p" if against else "same_a") or []))
@@ -2203,12 +2280,21 @@ def audit_problems(st: State) -> list:
         what = "freeze" if len(freezes) == 1 else f"freeze (seq {fz['seq']})"
         parse = contract(fz)[0]
         parsed = [reparse(p, parse) for p in sorted(Path(fz.get("run", "")).glob("bench*/out.log"))]
+        if fz.get("cases") is not None:  # 用户 12-21 (A5): a freeze --add-cases timed only these
+            parsed = [None if x is None else {c: y for c, y in x.items() if c in fz["cases"]} for x in parsed]
+        added = fz.get("added") or {}
+        kept = {c: fz.get("baseline", {}).get(c) for c in added.get("carried") or []}
+        src = (next((f for f in freezes if f["seq"] == added.get("from_seq")), None) or {}).get("baseline") or {}
         if any(x is None for x in parsed):
             problems.append(f"{what}: a baseline raw log cannot be read")
         elif len(parsed) != len(fz.get("runs", [])) or not all(same(p, r) for p, r in zip(parsed, fz["runs"])):
             problems.append(f"{what}: baseline runs do not match raw logs")
-        elif not same(combine_runs(parsed)[0], fz.get("baseline", {})):
+        elif not same(dict(kept, **combine_runs(parsed)[0]), fz.get("baseline", {})):
             problems.append(f"{what}: baseline medians do not match raw logs")
+        elif any(not isinstance(src.get(c), (int, float)) or not isinstance(v, (int, float)) or abs(v - src[c]) > 1e-9
+                 for c, v in kept.items()):
+            problems.append(f"{what}: carried cases do not match the freeze (seq {added.get('from_seq')}) they came "
+                            "from")
     for at in st.attempts:
         b, carried = at.get("bench") or {}, at.get("carried") or {}
         if at.get("status") != PASS or not (b.get("log") or carried):
@@ -2342,7 +2428,10 @@ def cmd_report(a):
             L += [f"最佳验收值：{render.fx(best['speedup'])}（V{best.get('n')}，[{best.get('lane')}]，提交 `{best['commit'][:12]}`）"
                   "——不是推送的代码，只作参考。", ""]
         L += ["| case | 基线 µs | 新 µs | 加速 | 噪声 |" + "".join(f" {h} |" for h in heads), "|---" * (5 + len(heads)) + "|"]
-        for c in cs:
+        for c in render.case_order(cs + list(final.get("weight0") or [])):
+            if c not in final["per_case"]:  # 用户 12-21 (A5)
+                L.append(f"| {c} | — | — | {render.W0_CELL} | — |" + " — |" * len(heads))
+                continue
             d = final["per_case"][c]
             L.append(f"| {c} | {d.get('a'):g} | {d.get('b'):g} | {render.fx(d.get('speedup'))} | {render.pct(d.get('noise'))} |"
                      + "".join(f" {x} |" for x in extra[c]))
@@ -2631,6 +2720,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--base")
     s.add_argument("--gpu", type=int)
     s.add_argument("--timeout", type=int)
+    s.add_argument("--add-cases", action="store_true",
+                   help="incremental (用户 12-21): the new base runs the last freeze's code and commands.fingerprint "
+                        "works; old cases with an unchanged path fingerprint keep their frozen values, only the new or "
+                        "changed cases are timed (MF_CASES); refused otherwise")
 
     from myflow.ms import TYPES as MS_TYPES
     ms = cmd("ms", _ms_dispatch, "milestones: plan → prep → review → close (commit + tag + push); bootstrap · push · drop · revoke")

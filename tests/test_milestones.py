@@ -1043,6 +1043,51 @@ class MilestoneTest(MilestoneBase):
         self.ok("ms", "prep", "t1", "M2", "--lane", "L1", "--attempt", n)
         self.assertEqual(self.st().verifies[-1]["pairs"], 2)  # verify.pairs (set by ready())
 
+    def test_freeze_add_cases_times_only_new_or_changed_cases(self):
+        """用户 12-21 (A5): mf freeze --add-cases, allowed only when the new base runs the last freeze's code and the
+        fingerprint tool works: old cases whose path fingerprint stayed keep that freeze's values, only the new or
+        changed ones are timed (MF_CASES); refused otherwise, saying why. The audit re-derives both parts."""
+        knob_repo(self.repo)
+        tdir = self.ready()
+        rc, out = mf("freeze", "t1", "--add-cases")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("commands.fingerprint 没设", out)
+        fp = tdir / "tools" / "fp.py"  # the task's own tool: the cases come from the bench, the paths from the kernel
+        fp.write_text("import hashlib, re, sys\nsrc, bench = open('kernel.py').read(), open('bench.py').read()\n"
+                      "h = lambda *n: hashlib.sha256('|'.join(re.search('^%s = .*$' % x, src, re.M).group(0) "
+                      "for x in n).encode()).hexdigest()[:12]\nfor c in re.findall(r'\\(\"(\\w+)\", [\\d.]+\\)', bench):\n"
+                      "    print(f'MF_FP case={c} fp=' + (h('SPEED', 'LARGE') if c == 'large' else h('SPEED'))"
+                      " + sys.argv[1:].count(c) * 'x')\n")
+        self.ok("set", "t1", f"commands.fingerprint=python3 {fp}")
+        self.ok("freeze", "t1")
+        fz0 = self.st().freeze
+        b = self.repo / "bench.py"  # a new case; the bench is not runtime code
+        b.write_text(b.read_text().replace('("large", 1000.0)', '("large", 1000.0), ("huge", 3000.0)'))
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "huge case", cwd=self.repo)
+        out = self.ok("freeze", "t1", "--add-cases", "--base", "HEAD")
+        self.assertIn("增量冻结（--add-cases", out)
+        self.assertNotIn("没有发现新 case", out)
+        self.assertIn("沿用 3 个 case（指纹未变），计时 1 个（新增 1、指纹变了 0）", out)
+        fz = self.st().freeze
+        self.assertEqual((fz["cases"], fz["added"]["carried"], fz["added"]["new"], list(fz["runs"][0])),
+                         (["huge"], ["large", "medium", "small"], ["huge"], ["huge"]))
+        self.assertEqual({c: fz["baseline"][c] for c in fz0["baseline"]}, fz0["baseline"])
+        self.assertAlmostEqual(fz["baseline"]["huge"], 3000, delta=30)
+        self.assertIn("# MF_CASES=huge", (Path(fz["run"]) / "bench1" / "out.log").read_text())
+        self.ok("set", "t1", f"commands.fingerprint=python3 {fp} medium")  # the fingerprint of medium changed
+        out = self.ok("freeze", "t1", "--add-cases")
+        self.assertIn("沿用 3 个 case（指纹未变），计时 1 个（新增 0、指纹变了 1）", out)
+        self.assertIn("没有发现新 case：--add-cases 只从 commands.fingerprint 的输出认识新 case", out)
+        self.assertEqual(self.st().freeze["cases"], ["medium"])
+        self.ok("report", "t1")
+        self.assertIn("- 通过：事件日志未被改动", (tdir / "REPORT.md").read_text())  # the audit re-derives both parts
+        k = self.repo / "kernel.py"
+        k.write_text(k.read_text().replace("SPEED = 1.0", "SPEED = 1.1"))
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "code", cwd=self.repo)
+        rc, out = mf("freeze", "t1", "--add-cases", "--base", "HEAD")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("运行时代码不同", out)
+
     def test_report_states_the_shipped_milestone_not_the_best_verify(self):
         """The final result is the latest closed milestone's cumulative verify (the code that was pushed); a faster
         verify that never closed (or a later milestone traded speed away with approval) is only mentioned."""

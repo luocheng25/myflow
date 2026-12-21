@@ -457,6 +457,26 @@ class FlowTest(Base):
         self.assertEqual(st.base_noise(), (st.freeze["noise"], "freeze"))  # its own; the old verify is another epoch
         self.assertIsNotNone(st.freeze["noise"])
 
+    def test_weight0_cases_are_not_timed_by_the_acceptance_measurement(self):
+        """用户 12-21 (A5): a case of metric.weights 0 is not timed in an acceptance measurement (not even as a
+        sentinel): recorded as weight0 and shown as —（权重 0，未测）; it counts in nothing and is watched by the
+        functional tests and the path fingerprints only."""
+        tdir = self.ready()
+        self.ok("set", "t1", 'metric.weights={"small": 0, "medium": 1, "large": 1}')
+        self.ok("freeze", "t1")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        out = self.verify("L1")
+        v = self.st().verifies[-1]
+        self.assertEqual((v["verdict"], v["weight0"]), ("improved", ["small"]))
+        self.assertEqual(sorted(v["per_case"]), ["large", "medium"])
+        arms = json.loads((Path(v["run"]) / "abba.json").read_text())["arms"]
+        self.assertEqual({tuple(x["cases"]) for x in arms}, {("large", "medium")})  # MF_CASES without small
+        self.assertIn("—（权重 0，未测）：1 个 case（small），只靠功能用例与路径指纹", out)
+        self.assertIn("1 个 case 权重 0、未测", render.how_measured(v))
+        self.ok("report", "t1")
+        self.assertIn("| small | — | — | —（权重 0，未测） | — |", (tdir / "REPORT.md").read_text())
+
     def test_new_tasks_record_the_golden(self):
         """用户 12-20: mf new turns tests.golden on for a new task (a template may still turn it off); a task.json
         without the key (tasks made before) keeps it off."""

@@ -3,6 +3,7 @@
 适用于带宽受限（小 batch decode、逐元素算子）与延迟受限（很多小的、相互依赖的步骤）的 kernel，与同目录 [compute-bound.md](compute-bound.md) 并列；常见错误见 [common-mistakes.md](common-mistakes.md)。
 编排者在调研、计划与报告时**逐个这类 kernel** 核对第 2、3 节的 18 条（已做 / 试过无效 / 不适用 / 未验证，各附证据），未验证的写进计划；派实现者改这类 kernel 时，prompt 里附上本文件路径。
 实现者改这类 kernel 时**逐条对照**，实现报告里逐条写「已做 / 试过无效 / 不适用 / 未验证」及证据，可以一行几条（如 `1 已做（A3）；8 试过无效（A9，慢 2%）；16 不适用（每行都有活）`）。
+小改动（`--touches` 不含 `access`、`layout`、`new-kernel`：不碰访存、不碰 layout、不加新 kernel）不逐条写，参考卡、方案卡的「参考」行与报告里只写一句「沿用现有实现（<文件>）」（用户 12-21）。
 第 4、5 节是报收益、改访存前的核对项，不用逐条写。表里的数字是原会话的实测，换了 kernel 不能照搬，只说明这条值得一试。
 
 出处：`chat_<日期>_<会话>#<轮次>`、`myflow_<日期>_<会话>#<轮次>` 是 mynotebook 上 chat 记录的会话与轮次，在 flow-kit-mynotebook.tar.gz 里

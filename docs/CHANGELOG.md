@@ -132,6 +132,7 @@
 | 12-21 | `mf note --kind att\|ref` 只算活动：不算尝试，不清零无提升或连败计数；来源：用户 12-21（第三次） | — | DESIGN 2.6、第 5 节；README 命令表 |
 | 12-21 | 小任务不派独立复核（R1）：最后一个里程碑同时是唯一的里程碑、各 lane 的方案卡都没触及 `new-kernel`、计划没带 `--docs` 时，和中间里程碑一样由实现者按自检清单写卡片并 `ms review`，编排者过目后收尾；条件变了（如后来有方案卡触及 `new-kernel`）就改派独立复核，`mf ms plan … --final --independent-review` 强制派，prep 的输出写明走哪种；来源：用户 12-21（第四次） | 最后一个里程碑一律派 1 个独立复核（12-20） | kernel-opt 第 11 条与流程第 8 步；skill `myflow-review`、`myflow-lane`「结束」；DESIGN 3.4 |
 | 12-21 | ATT 只对要保留的候选抓（R2）：只在本线当前最好的候选（要保留的）或要判断接受 / 到顶时抓，其他变体用 `--cases` 快测的结果判断；来源：用户 12-21（第四次） | 每个能用的实现抓一次 ATT（12-21 第三次） | skill `myflow-lane` 循环第 6 步；kernel-opt 第 16 条与流程第 5 步；DESIGN 2.6 |
+| 12-21 | 小改动不写长参考卡与逐条对照（R3）：`--touches` 不含 `access`、`layout`、`new-kernel`（不碰访存、不碰 layout、不加新 kernel）的改动，参考卡、方案卡的「参考」行和实现报告里的逐条对照都只写一句「沿用现有实现（<文件>）」，不按 18 条或 11 条逐条写；编排者在需求阶段判断整个任务都是这类小改动时，参考卡就写这一句；来源：用户 12-21（第四次） | 参考卡每个参考 ≤8 行或上限推导、改 kernel 一律逐条对照两份清单（12-21 第三次 / 12-21） | `templates/REFERENCE.md`、`templates/APPROACH.md`；kernel-opt 流程第 1 步与第 16 条；skill `myflow-lane`；memory-bound.md、compute-bound.md 开头 |
 
 ## 旧命令对照（11-22 命令精简）
 

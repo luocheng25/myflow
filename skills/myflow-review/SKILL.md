@@ -86,7 +86,7 @@ description: >-
    实现者报告（prompt 里给出的 `<task_dir>/notes/<M 或 lane>-report.md`，没有就直接读代码），以及收线验收（prep）的三份结果（prompt 里给出：
    功能——基本与其他用例、金标摘要、禁忌检查；性能——验收测量（冻结基线 / 上一里程碑 / 候选）；静态核对——ISA 变了的 kernel），按 kernel-opt 第 17 条判定，不自己重测。
    再按 `/opt/myflow/skills/myflow-kernel-opt/common-mistakes.md` 逐条查（收益对得上 ISA 或源码的变化、标「持平」「测量问题」的 case 不写成收益、校验覆盖被计时的调用、
-   成绩来自本任务的 kernel、改了的 kernel 按 compute-bound.md / memory-bound.md 逐条写了……），查到的写进「已知问题」，并放在结果最前面交编排者。
+   成绩来自本任务的 kernel、改了的 kernel 按 compute-bound.md / memory-bound.md 逐条写了（小改动只一句「沿用现有实现（<文件>）」）……），查到的写进「已知问题」，并放在结果最前面交编排者。
 2. 提交卡片 = 本里程碑的增量（会成为提交信息）：把 `«…»` 全部换成实际内容（≤25 行，判断卡、伪代码与图不计）。
    - 判断卡（最前面的「## 判断卡」，≤6 行，用户 12-21；格式同 skill `myflow-lane`）：占可达峰值（中位、最低）、÷参考（中位、最慢；参照耗时 ÷ 本次耗时，小于 1 即比参考慢）两行由 mf 按验收测量的候选臂填，ATT 行是 `<lane>：<att 笔记原文>`（本里程碑各 lane 最新一条）；
      你填瓶颈类型与下一步 / 结论，ATT 行还是 «…» 时按实现报告写时间去向、能否解释离可达峰值的差距；

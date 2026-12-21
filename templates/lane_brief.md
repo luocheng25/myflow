@@ -8,7 +8,7 @@
 - 允许改：{{allow}}
 - 禁止改（oracle，改了会被判 oracle_modified）：{{protect}}
 - 连续失败上限：{{max_fail_streak}} 次（到了就回到本线最佳提交、换思路）
-- 背景（先读）：参考卡 `{{task_dir}}/notes/reference.md`（参考的做法与数，或上限推导）、需求 `{{spec}}`（第 5 节是实现禁忌与支持范围）、调研 `{{survey}}`（做过调研才有）、
+- 背景（先读）：参考卡 `{{task_dir}}/notes/reference.md`（参考的做法与数，或上限推导；小改动的任务只有一句「沿用现有实现（<文件>）」）、需求 `{{spec}}`（第 5 节是实现禁忌与支持范围）、调研 `{{survey}}`（做过调研才有）、
   计划卡：`mf status {{task}} M<k>`、经验卡索引 `{{kb}}`、用户偏好档案 `/opt/myflow/skills/myflow-kernel-opt/user-profile.md`（第 17 条是本线循环照的开发流程）
 - 任务目录：`{{task_dir}}`（方案卡写到 `notes/{{lane}}-approach.md`，实现报告写到 `notes/{{lane}}-report.md`，重复用的脚本放 `tools/`）
 

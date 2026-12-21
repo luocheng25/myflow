@@ -16,9 +16,9 @@ description: >-
 
 ## 开工：参考卡与方案卡（用户 12-20 / 12-21）
 参考卡由编排者在需求阶段按 `/opt/myflow/templates/REFERENCE.md` 写：有参考时是参考的代码位置、数据流、tile 与流水、每 lane 访存宽度、各尺寸档的数（冻结时的 MF_REF）与我们沿用什么；
-没有参考时是上限推导（各尺寸档的工作量与最少读写字节按可达峰值推出时间下限），以它为指导、以 profiler / ATT 为观测手段。
+没有参考时是上限推导（各尺寸档的工作量与最少读写字节按可达峰值推出时间下限），以它为指导、以 profiler / ATT 为观测手段；整个任务都是小改动时只有一句「沿用现有实现（<文件>）」。
 动手改代码前按模板 `/opt/myflow/templates/APPROACH.md` 写方案卡（≤15 个非空行，放任务目录 `notes/<lane>-approach.md`），必填 5 行：`参考`（「基于参考 X 的 …，改 Y」，
-或「无：按上限推导（notes/reference.md）」）、`瓶颈类型`（算力 / 带宽 / 延迟）、`上限`（可达峰值 · 本 kernel 现在 · 占比；可达峰值就是 `perf.peak_*`，SPEC 第 3 节，`peak.py` 实测；
+或「无：按上限推导（notes/reference.md）」；小改动写「沿用现有实现（<文件>）」）、`瓶颈类型`（算力 / 带宽 / 延迟）、`上限`（可达峰值 · 本 kernel 现在 · 占比；可达峰值就是 `perf.peak_*`，SPEC 第 3 节，`peak.py` 实测；
 旧写法「三层上限」mf 也认）、`做法`、`怎么验证`（快测哪几个代表 case、ATT 看什么）；数据流、访存方式、寻址宽度、layout、tile 与同步、实现禁忌（SPEC 第 5 节）、预期收益有变化才写。
 缺必填行 mf 拒绝；`--touches` 含 `access` 时 `做法` 或 `访存方式` 行要写每 lane 每次访存的字节数（如 16 B），否则也拒绝。严格的指令模型上限不进方案卡，找方向时再用（`memory-bound.md` 第 1 节）。
 然后 `mf lane approach <task> <lane> --file <方案卡.md> --touches <类别,…>`（必填，都不触及写 `none`）；没有方案卡不能 `mf try` 与 `mf ab`（集成、探测 lane 除外）。方案大改时重写一份再提交。
@@ -71,6 +71,7 @@ description: >-
   设计叙述（流水线、理由、实测）写进实现报告，最后一个里程碑的复核在带 `--docs` 时据此写 kernels.md（用户 12-20：设计文档按需、只在最后写一次）。
 - 改写 compute bound kernel（大 M 的 Gate/Up / Down 等）时逐条对照下面「compute bound kernel」一节的 11 条；改带宽 / 延迟受限的 kernel 时逐条对照 `memory-bound.md` 的 18 条（先按它第 1 节判断瓶颈）；两份清单是循环第 1 步找思路的来源。
   实现报告里逐条写明“已做 / 试过无效 / 不适用 / 未验证”及证据（遮盖效果以 ATT 为准；可以一行几条）。
+  小改动（`--touches` 不含 `access`、`layout`、`new-kernel`：不碰访存、不碰 layout、不加新 kernel）不逐条写：参考卡、方案卡的「参考」行和报告里的对照都只写一句「沿用现有实现（<文件>）」（用户 12-21）。
 - 发现规律或坑：`mf note <task> --lane <lane> --kind finding|deadend "…（证据 A7）" [--file 笔记]`；本线历史：`mf status <task> --lane <lane>`。
 - 同一操作做第二次时，写成脚本放进 `<task_dir>/tools/`，第一行 docstring 写“用途 + 用法”。
 - 语言（用户 11-29）：给编排者的最终回复、实现报告、`mf note` / `mf try --idea` 用中文；代码、标识符、命令保持原文，代码注释与 docstring 按仓库惯例。

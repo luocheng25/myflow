@@ -40,6 +40,7 @@ MF = str(PKG_ROOT / "bin" / "mf")
 SUBAGENT_MODEL = 'Claude Opus 5.5、推理强度 max（runSubagent 传 model="Claude Opus 5.5 (copilot)"）'
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,63}$")
 LANE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+APPROACH_MAX_LINES = 15  # 用户 12-20: an approach card is read at a glance
 
 
 # ---------------------------------------------------------------- helpers
@@ -797,7 +798,96 @@ def cmd_lane_set(a):
         raise MfError("--reason is required (why stopped / what evidence); it becomes the lane's epitaph")
     append_event(tdir, "lane.set", " ".join(a.reason or []), lane=a.lane, by="agent", status=a.status,
                  **({"probe": True} if a.probe else {}))
+    key = approach_gate(a.lane)
+    if a.status in ("done", "abandoned") and (st.gates.get(key) or {}).get("state") == "pending":
+        append_event(tdir, "gate.clear", f"lane {a.lane} 已结束：它的方案卡不再等批准", by="mf", gate=key)
     print(f"lane {a.lane}: {a.status}")
+    _after(tdir, a.lane)
+
+
+def approach_gate(lane: str) -> str:
+    return f"approach:{lane}"
+
+
+def approach_exempt(st: State, ln: dict) -> str:
+    """Why a lane needs no approach card ("" when it does): lanes.approach=off, an integration lane (it merges others'
+    work), a probe lane (it measures a removal)."""
+    if str((st.task.get("lanes") or {}).get("approach", "on")).strip().lower() in ("off", "false", "0", "no"):
+        return "lanes.approach=off"
+    if ln.get("merge") or ln.get("conflict"):
+        return "集成 lane"
+    return "探测 lane" if ln.get("probe") else ""
+
+
+def approach_refusal(st: State, ln: dict):
+    """用户 12-20: a lane tries only after its approach card; one that adds a new kernel only after the user's nod
+    (gate approach:<lane>, opened by mf lane approach --new-kernel). None when it may try."""
+    if approach_exempt(st, ln):
+        return None
+    card, name, key = ln.get("approach"), ln["name"], approach_gate(ln["name"])
+    if not card:
+        return (f"lane {name} 还没有方案卡：动手前先写 ≤{APPROACH_MAX_LINES} 行的方案卡（做什么、为什么、怎么验证、风险），"
+                f"`{MF} lane approach {st.id} {name} --file <方案卡.md>`；要加新 kernel 时加 --new-kernel（等用户点头）")
+    if card.get("new_kernel") and (st.gates.get(key) or {}).get("state") != "approved":
+        return (f"lane {name} 的方案卡 #{card.get('n')}（{card.get('title', '')[:60]}）要加新 kernel，用户还没点头（gate {key}）："
+                f"编排者转达用户，用户同意后 `{MF} decide {st.id} --gate {key} \"<用户原话>\"`；不加新 kernel 就重交一张不带 "
+                "--new-kernel 的方案卡")
+    return None
+
+
+def approach_lines(st: State, ln: dict) -> list:
+    """The lane's current approach card for `mf status <task> --lane L`."""
+    why = approach_exempt(st, ln)
+    card = ln.get("approach")
+    if not card:
+        return [f"  方案卡：不需要（{why}）" if why else
+                f"  方案卡：还没有（mf try 会拒绝；{MF} lane approach {st.id} {ln['name']} --file <方案卡.md>）"]
+    if card.get("new_kernel"):
+        g = (st.gates.get(approach_gate(ln["name"])) or {}).get("state")
+        state = {"approved": "新 kernel：用户已点头", "pending": "新 kernel：等用户点头"}.get(g, "新 kernel：未批准")
+    else:
+        state = "不加新 kernel：不需要批准"
+    return [f"  方案卡 #{card.get('n')}（{render.hm(card['t'])}，{state}）："] + \
+        [f"    {x}" for x in (card.get("text") or "").splitlines()]
+
+
+def cmd_lane_approach(a):
+    """用户 12-20: before changing code a lane writes its approach card (≤15 non-empty lines); mf records it in full
+    (event lane.approach). With --new-kernel it opens gate approach:<lane> (the orchestrator relays it, or decides it
+    by the default under a delegation) and the lane's mf try waits for it; a later card replaces the earlier one."""
+    tdir = task_dir_of(a.task)
+    st = State(tdir)
+    ln = _lane(st, a.lane)
+    src = Path(a.file).expanduser()
+    if not src.is_file():
+        raise MfError(f"{src} not found")
+    text = src.read_text(encoding="utf-8").strip()
+    lines = [x for x in re.sub(r"<!--.*?-->", "", text, flags=re.S).splitlines() if x.strip()]
+    if not lines:
+        raise MfError(f"方案卡 {src} 是空的")
+    if len(lines) > APPROACH_MAX_LINES:
+        raise MfRefused(f"方案卡 {len(lines)} 行（不含空行），上限 {APPROACH_MAX_LINES} 行：只写做什么、为什么、怎么验证、风险，"
+                        "细节放实现报告")
+    title = re.sub(r"^#+\s*", "", lines[0]).strip()[:120]
+    n = len(ln.get("approaches") or []) + 1
+    dst = tdir / "lanes" / a.lane / f"approach-{n}.md"
+    atomic_write(dst, text + "\n")
+    key = approach_gate(a.lane)
+    append_event(tdir, "lane.approach", title, lane=a.lane, by="agent", n=n, text=text, file=str(dst),
+                 new_kernel=bool(a.new_kernel))
+    st = State(tdir)
+    print(f"lane {a.lane} 方案卡 #{n}：{title}（{len(lines)} 行）→ {dst}")
+    if a.new_kernel:  # asked again for every such card, even after an earlier one was approved
+        append_event(tdir, "brief", f"lane {a.lane} 要加新 kernel（方案卡 #{n}）：{title}。同意就开工；"
+                                    f"全文：mf status {st.id} --lane {a.lane}", by="mf", phase=key, round=st.round, ask=True)
+        from myflow import ms
+        print(f"⏸ 需要用户确认【{key}】：lane {a.lane} 要加新 kernel；用户点头前本线的 mf try 会被拒绝。{ms.relay_hint(st, key)}")
+    else:
+        if (st.gates.get(key) or {}).get("state") == "pending":
+            append_event(tdir, "gate.clear", "新方案卡不加新 kernel：不再等批准", by="mf", gate=key)
+        why = approach_exempt(st, ln)
+        print("不加新 kernel：不需要批准，可以开工（方案卡会出现在 mf digest 里）"
+              + (f"；本线本来就不需要方案卡（{why}）" if why else ""))
     _after(tdir, a.lane)
 
 
@@ -818,6 +908,9 @@ def cmd_try(a):
                         f"`mf ms plan {st.id} M<k> … --ask`，用户同意后 `mf decide {st.id} --gate plan@R{ln['round']} \"...\"`")
     if ln["status"] != "active":
         raise MfRefused(f"lane {a.lane} is {ln['status']}; reactivate with mf lane set --status active")
+    why = approach_refusal(st, ln)
+    if why:
+        raise MfRefused(why)
     kind = "nobench" if a.no_bench else ("quick" if a.quick else "full")
     if kind == "quick" and not t["commands"].get("bench_quick"):
         raise MfError("commands.bench_quick is not defined")
@@ -1350,6 +1443,7 @@ def cmd_status(a):
         elif a.lane:
             ln = _lane(st, a.lane)
             print(f"lane {ln['name']} · {ln['status']} {ln['reason']}\n  方向: {ln['direction']}\n  worktree: {ln['wt']}")
+            print("\n".join(approach_lines(st, ln)))
             for at in ln["attempts"]:
                 print(f"  A{at.get('n')} {render.STATUS_ZH.get(at.get('status'), at.get('status'))} "
                       f"{render.fx(at.get('speedup'))} {at.get('idea', '')[:80]}")
@@ -1911,6 +2005,12 @@ def build_parser() -> argparse.ArgumentParser:
                                                        "optimization): exempt from stall detection and the best self-test")
     s.add_argument("--over-limit", metavar="REASON",
                    help="why one more lane may be active beyond lanes.max_active (recorded)")
+    s = lane_cmd("approach", "the lane's approach card (≤15 lines) before it changes code; a later card replaces it; "
+                             "--new-kernel: the lane's mf try waits for the user (gate approach:<lane>)", cmd_lane_approach)
+    s.add_argument("task")
+    s.add_argument("lane")
+    s.add_argument("--file", required=True, help="the card (Markdown, ≤15 non-empty lines; the first line is its title)")
+    s.add_argument("--new-kernel", action="store_true", help="the approach adds a new kernel: the user approves it first")
     s = lane_cmd("set", "set lane status (at the end: done / abandoned / blocked with the reason)", cmd_lane_set)
     s.add_argument("task")
     s.add_argument("lane")

@@ -60,7 +60,7 @@ class Base(unittest.TestCase):
         self.ok("new", tid, "--repo", self.repo, "--goal", "toy 1.5x", "--target", "1.5")
         sets = ["commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
                 'scope.allow=["kernel.py"]', 'scope.protect=["bench.py","test_kernel.py"]', "gpu.pool=none",
-                "verify.pairs=2", "freeze.repeats=2"] + [f"budget.{k}={v}" for k, v in budget.items()]
+                "verify.pairs=2", "freeze.repeats=2", "lanes.approach=off"] + [f"budget.{k}={v}" for k, v in budget.items()]
         self.ok("set", tid, *sets)
         if confirm:
             self.ok("brief", tid, "--ask", "understood?")
@@ -176,6 +176,61 @@ class FlowTest(Base):
         self.ok("ms", "plan", "t1", "M9", "--title", "docs", "--type", "maint", "--hours", "1", "--why", "asked for")
         self.assertEqual((self.st().phase, self.st().round, self.st().done()), ("plan", 2, False))
 
+    def test_lane_writes_an_approach_card_before_it_tries(self):
+        """用户 12-20: mf try waits for the lane's approach card (≤15 non-empty lines, recorded in full); one that adds a
+        new kernel opens gate approach:<lane> (relayed by the orchestrator, or decided by the default under a delegation)
+        and the lane's try waits for it; a later card replaces it. Integration and probe lanes, and lanes.approach=off,
+        need none."""
+        self.ready()
+        self.ok("set", "t1", "lanes.approach=on")
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("lane L1 还没有方案卡", out)
+        card = self.tmp / "card.md"
+        card.write_text("# 向量化\n" + "".join(f"- 第 {i} 行\n" for i in range(15)))
+        rc, out = mf("lane", "approach", "t1", "L1", "--file", card)
+        self.assertEqual(rc, 3, out)
+        self.assertIn("方案卡 16 行（不含空行），上限 15 行", out)
+        card.write_text("# 向量化：unroll x4\n\n- 做什么：向量 load\n<!-- 提示不算行 -->\n- 风险：寄存器\n")
+        out = self.ok("lane", "approach", "t1", "L1", "--file", card, "--new-kernel")
+        self.assertIn("需要用户确认【approach:L1】", out)
+        st = self.st()
+        self.assertEqual((st.lanes["L1"]["approach"]["title"], st.gates["approach:L1"]["state"]),
+                         ("向量化：unroll x4", "pending"))
+        self.assertIn("- 风险：寄存器", st.lanes["L1"]["approach"]["text"])
+        self.assertIn("gate_unasked", {a["code"] for a in guard.alerts(st)})  # mf opened it: the orchestrator relays it
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("用户还没点头（gate approach:L1）", out)
+        out = self.ok("status", "t1", "--lane", "L1")
+        self.assertIn("方案卡 #1（", out)
+        self.assertIn("新 kernel：等用户点头", out)
+        self.assertIn("    - 做什么：向量 load", out)
+        self.ok("decide", "t1", "--delegate", "2", "有问题按默认值进行")
+        self.ok("decide", "t1", "--gate", "approach:L1", "--default", "同意加新 kernel（推荐项）")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "x")
+        good = self.st().attempts[-1]["n"]
+        self.ok("lane", "approach", "t1", "L1", "--file", card, "--new-kernel")  # asked again for the new card
+        self.assertEqual(self.st().gates["approach:L1"]["state"], "pending")
+        self.assertEqual(mf("try", "t1", "--lane", "L1", "--idea", "x")[0], 3)
+        card.write_text("# 不加新 kernel：只调参数\n")
+        self.ok("lane", "approach", "t1", "L1", "--file", card)
+        st = self.st()
+        self.assertEqual((st.gates["approach:L1"]["state"], st.lanes["L1"]["approach"]["n"]), ("superseded", 3))
+        self.ok("try", "t1", "--lane", "L1", "--idea", "y")
+        self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "ok")
+        self.ok("lane", "new", "t1", "int", "--merge", f"L1@{good}", "--direction", "merge")
+        self.ok("try", "t1", "--lane", "int", "--idea", "merged")
+        self.assertIn("方案卡：不需要（集成 lane）", self.ok("status", "t1", "--lane", "int"))
+        self.ok("lane", "new", "t1", "P", "--direction", "cost of x", "--probe", "--from", "base")
+        self.ok("try", "t1", "--lane", "P", "--idea", "without x")
+        self.ok("set", "t1", "lanes.approach=off")
+        self.ok("lane", "new", "t1", "L3", "--direction", "third", "--over-limit", "测试")
+        self.ok("try", "t1", "--lane", "L3", "--idea", "no card needed")
+        self.ok("lane", "approach", "t1", "L3", "--file", card, "--new-kernel")  # a question for the user ...
+        self.ok("lane", "set", "t1", "L3", "--status", "abandoned", "--reason", "not worth it")
+        self.assertEqual(self.st().gates["approach:L3"]["state"], "superseded")  # ... that ends with its lane
+
     def test_try_extra_runs_the_other_tests_too(self):
         """用户 12-18: `mf try --extra` also runs commands.verify_extra (the other coverage tests) after the basic ones,
         e.g. once before a lane is handed in, so prep does not find it first; a failure is fail_correctness naming the
@@ -216,7 +271,7 @@ class FlowTest(Base):
         self.ok("new", "t1", "--repo", self.repo, "--goal", "toy", "--target", "1.5")
         self.ok("set", "t1", "commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
                 'scope.allow=["kernel.py"]', 'scope.protect=["bench.py","test_kernel.py"]', "gpu.pool=none",
-                "verify.pairs=2")
+                "verify.pairs=2", "lanes.approach=off")
         self.ok("brief", "t1", "--ask", "understood?")
         self.ok("decide", "t1", "--gate", "spec", "yes")
         out = self.ok("freeze", "t1")

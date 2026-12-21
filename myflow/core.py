@@ -25,7 +25,7 @@ PHASE_ZH = {
 }
 LOOP_PHASES = ("plan", "implement", "verify", "integrate")
 # what counts as moving forward (vs. only being alive) and as telling the user (mf can only see what is recorded)
-PROGRESS_KINDS = ("attempt", "verify", "freeze", "lane.new", "lane.set", "ceiling", "ms.plan",
+PROGRESS_KINDS = ("attempt", "verify", "freeze", "lane.new", "lane.set", "lane.approach", "ceiling", "ms.plan",
                   "ms.bootstrap", "ms.prep", "ms.role", "ms.close", "ms.push", "oracle.accept", "phase",
                   "teachback.prep", "teachback")
 PROGRESS_NOTES = ("finding", "survey", "plan", "summary", "deadend", "lesson")
@@ -101,8 +101,9 @@ DEFAULTS = {
     # mf ms plan --over-limit; 0 = no limit (用户 12-18)
     "milestone": {"max_lines": 800, "max_count": 3},
     # max_active: lanes in status active at a time, probe and integration lanes included; more only with
-    # mf lane new --over-limit "<reason>"; 0 = no limit (用户 12-18)
-    "lanes": {"max_active": 2},
+    # mf lane new --over-limit "<reason>"; 0 = no limit (用户 12-18). approach (用户 12-20): "on" = a lane's mf try
+    # needs its approach card first (mf lane approach; integration and probe lanes need none); "off" = no cards
+    "lanes": {"max_active": 2, "approach": "on"},
     # max_lines: entry document budget without mf's generated blocks (user request 11-22: easy to read, not long)
     "doc": {"entry": "", "paths": [], "lang": "zh", "max_lines": 150, "max_line_chars": 120},
     # golden (用户 12-18): the functional tests write one JSONL row per case to $MF_GOLDEN_OUT ({"key", "hash", "err"}) and
@@ -531,7 +532,13 @@ class State:
                                 "t_new": ev["t"], "t_last": ev["t"], "round": d.get("round", self.round),
                                 "wt": d.get("wt"), "branch": d.get("branch"),
                                 "start": d.get("start"), "attempts": [], "merge": d.get("merge"),
-                                "conflict": d.get("conflict"), "tests": d.get("tests"), "probe": bool(d.get("probe"))}
+                                "conflict": d.get("conflict"), "tests": d.get("tests"), "probe": bool(d.get("probe")),
+                                "approach": None, "approaches": []}
+        elif k == "lane.approach" and lane in self.lanes:  # 用户 12-20: the lane's approach card; the latest one counts
+            card = {"n": d.get("n"), "title": ev.get("title", ""), "text": d.get("text", ""), "file": d.get("file"),
+                    "new_kernel": bool(d.get("new_kernel")), "t": ev["t"], "seq": ev["seq"]}
+            self.lanes[lane]["approach"] = card
+            self.lanes[lane]["approaches"].append(card)
         elif k == "lane.set" and lane in self.lanes:
             self.lanes[lane].update(status=d.get("status", "active"), reason=ev.get("title", ""))
             if d.get("probe"):
@@ -573,8 +580,8 @@ class State:
                 g["state"] = "superseded"
         elif (k or "").startswith("ms."):
             self._apply_ms(k, d, ev)
-        if k in ("ping", "brief", "attempt", "verify", "run.start", "phase", "lane.new", "ms.plan", "ms.prep",
-                 "ms.role", "ms.close") and ev.get("title"):
+        if k in ("ping", "brief", "attempt", "verify", "run.start", "phase", "lane.new", "lane.approach", "ms.plan",
+                 "ms.prep", "ms.role", "ms.close") and ev.get("title"):
             who = f"[{lane}] " if lane else ""
             self.now = {"t": ev["t"], "text": f"{who}{k}: {ev['title']}"}
         if (k in PROGRESS_KINDS and not (k == "phase" and len(self.phase_hist) == 1)) or \

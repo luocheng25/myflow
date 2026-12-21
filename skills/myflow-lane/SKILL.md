@@ -2,7 +2,7 @@
 name: myflow-lane
 description: >-
   在独立 git worktree 中执行 myflow 优化任务的一条实现线：先读参考卡、写方案卡，照用户的开发流程循环——按瓶颈类型试思路、`mf try --cases` 快测、
-  抓 ATT 对预期、比参考慢就对照参考，要收线时整套 `mf try`（含禁忌检查），遵守守卫信号；做完自己发起收线验收（中间里程碑还按自检清单写提交卡片），
+  对要保留的候选抓 ATT 对预期、比参考慢就对照参考，要收线时整套 `mf try`（含禁忌检查），遵守守卫信号；做完自己发起收线验收（中间里程碑还按自检清单写提交卡片），
   ATT 能解释离可达峰值的差距（到顶）或被拒绝时停下，报告与卡片开头写判断卡。Use when a prompt says "使用 skill myflow-lane", points to a myflow lane brief
   (lanes/<lane>/brief.md), or asks to implement one optimization direction under myflow.
   Do not use to orchestrate the whole task (use myflow-kernel-opt).
@@ -44,7 +44,8 @@ description: >-
    误差涨得更多判失败——先查清，确属合理（例如改了求和次序）才带 `--golden-why "<原因>"` 重交。不再单独跑逐位核对。
 5. 读输出：状态、逐 case、「对照 / 吞吐」行（TB/s、TFLOPS 与 `×对照` = 本次耗时 ÷ 参照耗时，越小越好），`判断：占可达峰值 中位 X%（最低 Y% <case>）；÷参考 中位 Z×（最慢 W× <case>）` 一行
    （`÷参考` = 参照耗时 ÷ 本次耗时，与 `×对照` 方向相反，小于 1 即比参考慢），以及末尾「mf 提醒」；发现与报告里的性能数字同样带 TB/s 或 TFLOPS（占可达峰值）。
-6. ATT 对预期：每个能用的实现（功能过了、数字有意义）抓一次 ATT：`mf run <task> --lane <lane> --machine-exclusive -- <ATT 命令>`（没有 ATT 工具时先用 rocprof 计数器），然后
+6. ATT 对预期：只在两种时候抓 ATT——本线当前最好的候选（要保留的），或要判断接受 / 到顶时；其他变体看 `--cases` 快测的结果（用户 12-21）。
+   抓法：`mf run <task> --lane <lane> --machine-exclusive -- <ATT 命令>`（没有 ATT 工具时先用 rocprof 计数器），然后
    `mf note <task> --lane <lane> --kind att "预期 …（工作量 ÷ 可达峰值）；实测 …；差距去向 …（MFMA 忙碌、VMEM 等待、VALU、barrier / waitcnt）；结论：接受 / 继续"`。
    ATT 解释得了离可达峰值的差距就接受这个方向；解释不了就继续改（回第 1 步）。`att`、`ref` 笔记只算活动：不算尝试，不清零无提升或连败计数（用户 12-21）。遮盖效果、单因素对照与统计口径见 `common-mistakes.md` 第 2 节第 5、6 条。
 7. 比参考慢（mf 提醒 `[<lane>] 比参考慢：<cases>；…`：按每个 case 最近一次的值算，快测不会清掉它，本线记过 `ref` 笔记后消失；探测 lane、没有参照数时不提醒）：下一步固定是对照参考——dump 双方 ISA，比 ds_write / VALU / waitcnt / MFMA 的条数、tile、访存宽度、LDS 用量，

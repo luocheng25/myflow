@@ -67,5 +67,5 @@
 
     没有参考时，以合理的上限推导为指导，以 profiler / ATT 测量为观测手段。
     myflow 里的对应：第 1 步是参考卡 `notes/reference.md`（编排者在需求阶段写，模板 `/opt/myflow/templates/REFERENCE.md`，SPEC 第 3 节「参考代码」）；
-    第 2 步是需求阶段定的用例与 bench（参照实现冻结时测）；第 3 步是 lane 的循环（`mf try --cases` 快测、`mf note --kind att`、`mf note --kind ref`）；
+    第 2 步是需求阶段定的用例与 bench（参照实现冻结时测）；第 3 步是 lane 的循环（`mf try --cases` 快测、`mf note --kind att`、`mf note --kind ref`；ATT 只对要保留的候选或下结论时抓，其他变体看快测，用户 12-21）；
     第 4 步是收线验收与报告，报告和卡片开头是判断卡（瓶颈类型、占可达峰值、÷参考、ATT、下一步）。

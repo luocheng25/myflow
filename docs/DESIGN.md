@@ -55,21 +55,23 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - 静态 HTML 的缺点是“agent 不动就不刷新”：页面用 JS 按时间戳实时更新“多久没动”，`mf serve` 每次请求都重新计算。
 
 ### 2.4 方案卡与简报
-- **方案卡**：lane 动手前按 [APPROACH.md](../templates/APPROACH.md) 写 ≤15 个非空行（做法、数据流、访存方式与每 lane 每次访存的字节数、寻址宽度、layout、tile 与同步、
-  瓶颈类型、上限、触及哪些实现禁忌），`mf lane approach <任务> <lane> --file <md> --touches <类别,…>` 记下并进简报；没有方案卡的 lane 不能 `mf try`、`mf ab`
-  （集成、探测 lane 与 `lanes.approach=off` 例外）。`瓶颈类型`、`上限`、`访存方式` 三行必填（旧写法「三层上限」也认），访存方式不是「不变 / 不涉及」时要写每 lane 每次访存的字节数，缺了拒绝（用户 12-21）。
+- **方案卡**：lane 先读参考卡（2.6），动手前按 [APPROACH.md](../templates/APPROACH.md) 写 ≤15 个非空行，`mf lane approach <任务> <lane> --file <md> --touches <类别,…>` 记下并进简报；
+  没有方案卡的 lane 不能 `mf try`、`mf ab`（集成、探测 lane 与 `lanes.approach=off` 例外）。必填 5 行（用户 12-21 第三次）：`参考`（「基于参考 X 的 …，改 Y」或「无：按上限推导（notes/reference.md）」）、
+  `瓶颈类型`、`上限`（旧写法「三层上限」也认）、`做法`、`怎么验证`，缺了拒绝；数据流、访存方式、寻址宽度、layout、tile 与同步、实现禁忌、预期收益有变化才写。
+  `--touches` 含 `access` 时，`做法` 或 `访存方式` 行要写每 lane 每次访存的字节数（如 16 B），没写也拒绝；缺项提示指向模板。
 - **按触及类别等点头**（用户 12-21）：`--touches` 必填，都不触及写 `none`；类别是 `access`（访存宽度 / 访存方式）、`layout`、`comm`（通信方式）、`api`（对外接口：函数签名、参数）、
   `new-kernel`、`numerics`（确定性 / 数值行为）。触及 `lanes.approach_gate`（默认 `access,layout,comm,api`）之一时挂 gate `approach:<lane>`（编排者转达，你点头后 `mf decide`），
   批准前该 lane 的 `mf try`、`mf ab` 被拒；其余只通知。新 kernel 本身与确定性不再单独要点头，`--new-kernel` 保留为 `new-kernel` 的别名；访存方式或 layout 写了变化而 `--touches` 没写对应类别，mf 告警。
 - 为什么按类别：框架或方向选错时后面的优化全作废，而且常是晚发现的（QSA 用 32 位 buffer 寻址，撑不到 1M 上下文，已优化的 kernel 得补 64 位路径或重做）。
   mynotebook 上 4 个方向性问题都在开工后才被拦下：权重每 lane 只读 8 B、按 EP 布局做了一夜后撤销、多加的逐位可复现、mxfp4 layout 最内层 8→16；只有按 EP 布局那次是新 kernel，
   12-20「新 kernel 才等点头」拦不住另外三次。按类别后，访存与 layout 的两次开工前就会问你，确定性那次你定为只通知。其余方案只通知，不拖慢开工；第一次计划也因此不再等批准。
-- 为什么方案卡要写瓶颈类型、上限和每 lane 字节数（12-21）：写进方案卡、进简报，你一眼看得到。上限只写「可达峰值 · 本 kernel 现在 · 占比」（用户 12-21 第二次简化）：
+- 为什么是这 5 行（12-21，第三次瘦身）：参考与做法说清从哪来、改什么，瓶颈类型与上限说清还有多少空间，怎么验证说清快测哪几个 case、ATT 看什么；
+  其余有变化才写，卡片短、进简报你一眼看得完；访存宽度是你最常纠正的一类，触及 `access` 时字节数仍是硬要求。上限只写「可达峰值 · 本 kernel 现在 · 占比」（用户 12-21 第二次简化）：
   可达峰值是这台机器上实测的（gemm 类 torch.mm 的 TFLOPS、读与拷贝的 TB/s），由 `skills/myflow-kernel-opt/peak.py` 每台机器每个 dtype 测一次、写进 SPEC 第 3 节，lane 沿用；
   它也填进 `perf.peak_tflops` / `perf.peak_tbps`，mf 表的「占峰值」按可达峰值算（用户 12-21 第二次）：照 peak.py 最后一行可照抄的 `mf set <task> perf.peak_tflops=<值> perf.peak_tbps=<值>` 填，
   peak_tflops 取任务 dtype 那一项，peak_tbps 默认 read，读写各半的 kernel 用 copy；
   严格的指令模型上限与同读写量上限要逐个 kernel 推算，太费事，不进方案卡，只在找优化方向时用（memory-bound.md 第 1 节）。
-  上限也是说「到顶」的证据：离可达峰值还差多少、两份优化清单里还有哪些没试，没有直接证据就换思路继续。
+  上限也是 ATT 对预期的依据：预期 = 工作量 ÷ 可达峰值，到顶 = ATT 能解释离可达峰值的差距（2.6）。
 - **简报**：`mf digest <任务> [--since-h H]` 从事件算出 ≤5 行：数字的变化、新方案卡、违反禁忌、回退。编排者用 `mf brief <任务> --digest ["补充"]` 拿它作汇报正文，
   每 2 小时（`budget.report_min`，120 分钟，超过 → `no_report`）及关键事件各一次；`mf watch --digest-h H`（默认 2）推到 webhook。
 - 为什么：两个编排会话的 128 条用户消息里约 24 条是问进度（「状态」「还要多久」）；简报替你问，你想纠偏回一句即可。
@@ -88,6 +90,25 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - 你之后的答复（`mf decide --gate <key>`）就是确认：同一个门的几条超时决定一次全部确认（mf 逐条列出）；与默认不同时，编排者撤回按默认做的部分。
 - 与授权代决（`mf decide --delegate H`）不同：代决是你说「接下来 H 小时按默认」，期间不问；默认答案是每个问题照问，你不在时到点按默认做可撤回的部分。
 - 为什么：mynotebook 上 64 次回合结尾在问你，之后共等约 110 小时，其中 41 次已经带了默认或推荐、仍等了约 90 小时；你也给过 8 次「接下来 N 小时按缺省」。
+
+### 2.6 lane 的循环：照你自己的开发流程（用户 12-21）
+你的流程：找类似的参考代码 → 写用例（torch 参考查正确性、参考实现比性能、多尺寸，输出 TFLOPS 和带宽）→ 按瓶颈类型试多种思路，实现后抓 ATT 看是否和预期（可达峰值）一致，
+能解释就接受、否则修改，比参考慢就分析参考的做法 → 结束；没有参考时以上限推导为指导、以 profiler / ATT 为观测手段。lane 的循环照它走（偏好档案第 17 条），用例与 bench 在需求阶段定：
+- **参考卡**：编排者在需求阶段写 `notes/reference.md`（模板 [REFERENCE.md](../templates/REFERENCE.md)，可派只读 explore 找；SPEC 第 3 节「参考代码」由 agent 预填、你可改），所有 lane 先读。
+  有参考时每个 ≤8 行：哪段代码（仓库、文件、提交）、数据流、tile 与流水、每 lane 访存宽度、各尺寸档的 TFLOPS / TB/s（冻结时的 MF_REF）、我们沿用什么；
+  能跑的参考列为对照，「÷参考」按它算。没有参考时写上限推导：每个尺寸档的工作量（FLOPs）与最少读写字节，按可达峰值（`perf.peak_*`）推出时间下限，判断算力还是带宽受限、定目标。
+- **快测**：探索时 `mf try --cases a,b`（每个尺寸档挑 1 个代表）：功能用例、金标、禁忌检查、资源告警照跑，bench 经 `MF_CASES` 只计时这几个 case（不按指纹跳过），逐 case 与 lane 起点比；
+  记为快测尝试（与 `--quick` 一样不计入最佳、不进验收值；两者二选一，不认识的 case 报错）。小改动也可以 `mf ab`（同进程交替）。整套 bench 只在要收线时跑（`mf try` 不带 `--cases`）。
+- **ATT 对预期**：每个能用的实现抓一次 ATT（`mf run --machine-exclusive -- <ATT 命令>`，没有 ATT 工具时先用 rocprof 计数器），然后
+  `mf note --kind att "预期 …（工作量 ÷ 可达峰值）；实测 …；差距去向 …（MFMA 忙碌、VMEM 等待、VALU、barrier / waitcnt）；结论：接受 / 继续"`。
+  到顶 = ATT 能解释离可达峰值的差距，解释不了就继续改；compute-bound / memory-bound 两份清单仍是找思路的来源，逐条对照（已做 / 试过无效 / 不适用 / 未验证）不变。
+- **比参考慢就读参考**：`mf try` 的提醒列出比参考慢的 case（`比参考慢：<cases>；下一步对照参考，结论记 mf note --kind ref`；没有参考数时不提醒）。下一步固定是 dump 双方 ISA，
+  比 ds_write / VALU / waitcnt / MFMA 的条数、tile、访存宽度、LDS 用量，结论记 `mf note --kind ref`，再从差别里挑思路；没有参考时，离上限推导远的尺寸档用 profiler / ATT 定位。
+  `mf status <任务> --lane L` 显示最新的 att 与 ref 记录。
+- **判断卡**：lane 的实现报告、给编排者的结果、提交卡片和编排者讲 lane 的简报，开头都是 ≤6 行判断卡：瓶颈类型；占可达峰值（中位、最低）；÷参考（中位、最慢）；ATT 时间去向、能否解释；下一步 / 结论。
+  `mf try` 输出一行 `判断：占可达峰值 中位 X%（最低 Y% <case>）；÷参考 中位 Z×（最慢 W× <case>）`（没有数据的部分省略）；卡片骨架见 3.4。
+- 为什么：这是你自己开发 kernel 的做法。参考代码是最直接的思路来源——比参考慢时逐项比 ISA 里 ds_write、VALU、waitcnt 的条数，chat 里多次这样找到差别
+  （skill 目录的 common-mistakes.md 第 5 条）；ATT 对预期把「到顶」从数清单变成能核对的解释；探索时每次跑整套 bench 太慢，代表 case 足够选方向（偏好档案第 14 条）。
 
 ## 3. 里程碑
 一个里程碑 = 一个可独立评审的完整改动 = 集成分支 `mf/<任务>/_ms` 上的一个提交 + tag `<任务>-M<k>`，推送到 GitHub；
@@ -153,6 +174,8 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - **最后一个里程碑**（`--final`）：prep 打印派复核的 prompt。复核子 agent（skill `myflow-review`，与实现者是不同的会话）只做一次、发现问题直接改、不打回：
   读收线验收的三份结果（功能含金标与禁忌检查、性能、静态核对）写提交卡片，为本里程碑新增或改动的逻辑补缺的用例；计划带 `--docs` 时再写设计文档与测试覆盖表。
 - 提交卡片 = 本里程碑的增量；设计文档只写当前设计，只在带 `--docs` 的最后一个里程碑写（prep 自动放进的入口文档骨架与 mf 生成块除外）。
+- **判断卡**（用户 12-21）：卡片骨架最前面是「## 判断卡」（≤6 行，2.6）：占可达峰值（中位、最低）与 ÷参考（中位、最慢）两行由 mf 按验收测量的候选臂填，
+  ATT 行取本里程碑各 lane 最新的 `mf note --kind att`，没有数据时写「—（无参照 / 未设 perf.peak_*）」；瓶颈类型与下一步 / 结论由写卡片的人填。判断卡不计入卡片人写的 60 行。
 - 卡片要看得懂（12-21）：伪代码与图默认不写（用户 12-21 第二次：可选），你要求时、或最后一个里程碑写入口文档时再加——实际怎么改写成 ≤20 行伪代码（变量名对齐代码），
   流水线、layout、多卡分工变了附一张时序图或布局图；里程碑写 `M<k>`、批大小写 `M=<k>`；
   mf 生成「尝试记录」：本里程碑各 lane 每次尝试一行（`--idea` 的「假设：…；改动：…」前 60 字 → 状态或自测加速），最多 15 行，失败的也在，不进入口文档。
@@ -307,10 +330,10 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 |---|---|---|
 | spec | 你的 GOAL.md 冻结规则；长任务 harness 的“先写清验收标准” | SPEC.md 模板 + gate（推送目标、实现禁忌与支持范围一起问）；用户偏好档案自动带入 |
 | freeze | GEAK COMMANDMENT / oracle freezer | `mf freeze`：等整机空闲，基线提交、oracle 哈希、bench 一遍得基线、金标、路径指纹 |
-| survey | 你的阶段 A（A2：在 aiter 里找可借鉴思路）；GEAK researcher | 每个 repo 一个只读 explore 子 agent；先查经验卡 |
+| survey | 你的阶段 A（A2：在 aiter 里找可借鉴思路）；GEAK researcher；你自己开发流程的第 1 步（找参考代码，12-21） | 每个 repo 一个只读 explore 子 agent；先查经验卡；参考卡 `notes/reference.md`（模板 `templates/REFERENCE.md`，2.6） |
 | plan | GEAK tech_lead（正交方向、预算）；e2e 的 Amdahl 排序 | 计划卡（`ms plan --ceiling --basis`，只通知）+ 互不冲突的 lane |
 | approach | chat 里你每一步都看得到方案（chat 与 myflow 对比分析，12-20）；mynotebook 验证（12-21）的方向性返工 | 方案卡（模板 `templates/APPROACH.md`，`mf lane approach --touches`，触及 `lanes.approach_gate` 的类别等你点头） |
-| implement | GEAK specialist engineers；你的 B1–B4；chat 里的小步快测（mynotebook 验证，12-21） | lane brief + `mf ab`（快速 A/B）+ `mf try`（基本用例、金标、禁忌检查、资源告警、bench）；优化清单与常见错误 |
+| implement | GEAK specialist engineers；你的 B1–B4；chat 里的小步快测（mynotebook 验证，12-21）；你自己的开发流程（12-21） | lane brief + 照你的流程的循环（2.6：`mf try --cases` 快测、`mf note --kind att` 对预期、`mf note --kind ref` 对照参考、判断卡）+ `mf ab`（快速 A/B）+ `mf try`（基本用例、金标、禁忌检查、资源告警、bench）；优化清单与常见错误 |
 | verify | GEAK verify_engineer；你的 J/J2 | 收线验收 `mf ms prep` 的验收测量（脚本，不是另一个 agent，避免“验证者也会说错”） |
 | integrate | GEAK integrator | `lane new int --merge` + 收线验收；收尾 = 中间里程碑实现者自检、最后一个独立复核 + `ms close` |
 | report / learn | GEAK update_experience、learned cards + 生成索引 | `mf report` + 有新发现才写的经验卡（相对数字、症状→原因→解决） |

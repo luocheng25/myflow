@@ -88,16 +88,16 @@ description: >-
   指纹已知且与比较对象相同、却测出超过门槛差异的 case 标「测量问题（指纹未变）」，不算收益或回退。
 
 ## 资源行（`commands.resources`，可选，只用 CPU，12-21）
-- 每个 kernel 一行 `MF_RES kernel=<名> vgpr=<n> sgpr=<n> lds=<字节> spill=<n> waves=<每 SIMD wave 数> vpk=<n> loop_vmcnt0=<n>`（字段可缺），通常由静态核对的工具从编译产物读出，要快。
+- 每个 kernel 一行 `MF_RES kernel=<名> vgpr=<n> sgpr=<n> lds=<字节> spill=<n> waves=<每 SIMD wave 数> vpk=<n> loop_vmcnt0=<n>`（字段可缺），从编译产物读出；可以和 `commands.static_check` 共用同一个工具（`mf try` 只取 MF_RES 行），要快。
 - `mf try` 在禁忌检查之后跑它，与 lane 起点比（按运行时树缓存）：出现 spill 或 spill 变多、waves 变少、vpk 从 0 变为非 0、循环内 vmcnt(0) 从 0 变为非 0 时，
-  在 try 输出与简报里告警，不判失败（这些不一定变慢，以测量为准；依据见 common-mistakes.md 第 1 节）。非空时计入度量契约（同 `commands.forbid`）。
+  在 try 输出与简报里告警，不判失败（这些不一定变慢，以测量为准；依据见 common-mistakes.md 第 1 节）。与 static_check 一样不在度量契约内，改了不用重冻。
 
 ## 快速 A/B（`commands.ab`，可选，12-21）
 - 用途：小改动（调度、wait、指令顺序）先只测受影响的 kernel，有收益再 `mf try` 跑整套（user-preferences 第 16 行；moe_8x1.md 里三个版本只测 Down、24 轮共约 16 秒）。
 - `mf ab <task> --lane L [--ref <提交>] [--cases a,b] [--rounds N] --idea "…"`：mf 快照 lane 的改动（同 try），在两个干净 worktree 里放参照（默认 lane 起点）与候选，
   设 `MF_AB_A`、`MF_AB_B`（参照 / 候选 worktree 的路径）、`MF_CASES`、`MF_AB_ROUNDS`（默认 24），按 bench 的方式独占租卡后运行 `commands.ab`。
 - 脚本在同一进程里交替跑两版（各从自己的 worktree 加载，模块名分开），每轮每个 case 打印一行 `MF_AB case=<名> a=<参照值> b=<候选值>`（单位同 MF_METRIC）。
-- mf 按 `metric.direction` 算每个 case 配对比值的中位数与 IQR，判「快 / 持平 / 慢」（IQR 跨过 1 记持平）；记事件 `ab`：算进展，不算尝试、不进验收值、不影响停滞计数。
+- mf 按 `metric.direction` 算每个 case 配对比值的中位数与 IQR，判「快 / 持平 / 慢」（IQR 跨过 1 记持平）；记事件 `ab`：算进展，不算尝试、不进验收值、不影响停滞计数。`commands.ab` 不在度量契约内，改了不用重冻。
 
 ## 常见“假提速”与防法
 

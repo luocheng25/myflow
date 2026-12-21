@@ -175,7 +175,7 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 | 被干扰的窗口把回退藏进噪声 | 噪声超过 `verify.max_noise`（默认 3%）的验收测量判 `noisy`（无效）：不作验收依据、不计挑结果，机器安静后重测（读取时也检查，旧记录同样适用） | ms prep |
 | 整段落进另一种机器状态（宿主机限频，各卡空闲门禁照样通过） | 每轮用 bench 里同进程计时的对照实现（MF_REF，固定代码）对冻结时的几何平均判断：偏离超过 `verify.max_regime`（默认 2%）的一轮留档（`<轮>~k`）、等 `regime_wait_s` 后重跑，`regime_retries` 次仍不行判 `noisy`；判据与被测代码无关，不算挑结果 | ms prep |
 | 基线被换掉 | 加速比分母永远是冻结基线 | freeze |
-| 中途换测量工具/命令 | 度量契约哈希；改了即 crit，必须重新冻结（`commands.static_check` 不测量，不在契约内；`commands.forbid` 非空时在契约内） | guard |
+| 中途换测量工具/命令 | 度量契约哈希；改了即 crit，必须重新冻结（`commands.static_check`、`commands.resources`、`commands.ab` 不产生验收值，不在契约内，改了不用重冻；`commands.forbid`、`commands.fingerprint` 非空时在契约内） | guard |
 | 别人在用这张卡 | 空闲门禁（前后各一次；遥测未知不算空闲；mf 自己刚跑完的作业留 30 s 收尾）；可加 `commands.gate`（如 PTL/时钟） | runner |
 | 冻结时别的容器在跑（各卡门禁只看租到的卡，基线整段偏慢，之后的比较都偏） | `freeze.idle_machine`：冻结前查全部 GPU，忙就等到 `gpu.wait_s`，仍忙则拒绝 | freeze |
 | 数值悄悄变了，逐位核对又太贵 | 金标（第 8 节）：误差涨超 `tests.golden_growth` 倍判失败，`--golden-why` 才认可 | try / ms prep / close |
@@ -247,11 +247,12 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 - **bench 契约**（12-21）：校验被计时的那次输出、用随机权重、单次计时 ≥100 µs、计时前先不计时跑一遍、每次运行打印 `MF_ENV`（3.2）；写法在 skill `myflow-bench`。
   为什么：chat 里校验只查了预热输出、计时用的却是没 shuffle 的权重；全 1 权重比随机权重功耗低、频率高，528 T 对 422 T。
 - **资源告警**（`commands.resources`，12-21）：只用 CPU，每个 kernel 一行 `MF_RES`（vgpr、sgpr、lds、spill、waves、vpk、loop_vmcnt0，字段可缺）；`mf try` 在禁忌检查之后跑，
-  与 lane 起点比（按运行时树缓存），出现 spill 或变多、waves 变少、vpk 或循环内 vmcnt(0) 从无到有时在 try 输出与简报里告警，不判失败；非空时计入度量契约（同 forbid）。
+  与 lane 起点比（按运行时树缓存），出现 spill 或变多、waves 变少、vpk 或循环内 vmcnt(0) 从无到有时在 try 输出与简报里告警，不判失败。
+  与 static_check 一样不在度量契约内，改了不用重冻；可以和 static_check 共用同一个工具，`mf try` 只取 MF_RES 行，所以要快。
   为什么：改完先看最终 ISA 是 chat 里的固定动作（ping / pong 放同一数组，编译器插了 vmcnt(0)）；出事才报，不是 12-20 不做的事实卡。
 - **快速 A/B**（`commands.ab`、`mf ab`，12-21）：mf 快照 lane 的改动，在两个干净 worktree 里放参照（默认 lane 起点，`--ref` 可换）与候选，设 `MF_AB_A`、`MF_AB_B`、
   `MF_CASES`、`MF_AB_ROUNDS`（默认 24），按 bench 的方式独占租卡后运行任务自己的 A/B 脚本；脚本在同一进程里交替跑两版，每轮每 case 打印 `MF_AB case=<名> a=<值> b=<值>`。
-  mf 按 `metric.direction` 算每个 case 配对比值的中位数与 IQR，判快 / 持平 / 慢（规则同 3.2 的收益判定），记事件 `ab`：算进展，不算尝试、不进验收值、不影响停滞计数。
+  mf 按 `metric.direction` 算每个 case 配对比值的中位数与 IQR，判快 / 持平 / 慢（规则同 3.2 的收益判定），记事件 `ab`：算进展，不算尝试、不进验收值、不影响停滞计数；`commands.ab` 不在度量契约内。
   为什么：小的调度改动先只测受影响的 kernel 是 chat 的做法（三个版本只测 Down、24 轮共约 16 秒），整套 `mf try` 每次 3–6 分钟。
 - **默认判定**（编排者 skill 第 17 条）：数值有变化而误差没涨超上限 → 通过并列进卡片与报告；ISA 变了而 bench 或同窗 A/B 不慢 → 接受。不逐个问你。
 - 为什么：12-18 复盘，lane 的剖析、变体扫描与逐位核对占 61–72% 的机时，一个任务的逐位核对脚本反复跑了 21 次（5.8 GPU 小时）。

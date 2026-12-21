@@ -182,6 +182,7 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
              // forbid 禁忌检查，exit 0 = 过；fingerprint 每个 case 打印 MF_FP case=<c> fp=<h>；
              // resources（只用 CPU）每个 kernel 打印 MF_RES kernel=<k> vgpr= sgpr= lds= spill= waves= vpk= loop_vmcnt0=；
              // ab 读 MF_AB_A / MF_AB_B（参照 / 候选 worktree）、MF_CASES、MF_AB_ROUNDS（24），同进程交替，每轮每 case 打印 MF_AB case=<c> a=<v> b=<v>
+             // static_check、resources、ab 不在度量契约内（改了不用重冻；resources 可与 static_check 共用工具）；forbid、fingerprint 非空时在契约内
 "scope":    {"allow": ["<可改的 glob>"], "protect": ["<测试文件>"], "ignore": []}
 "env":      {"FLYDSL_RUNTIME_CACHE_DIR": "{lane_dir}/cache/flydsl", "TMPDIR": "{lane_dir}/tmp", "PYTHONPATH": "{wt}"}
 "gpu":      {"pool": "auto", "count": 1, "gate": "strict", "max_use": 5, "max_vram": 20, "wait_s": 3600}   // count>1：多卡作业一次租 count 张（全有或全无、一律独占），env 为升序列表如 0,1,2,3

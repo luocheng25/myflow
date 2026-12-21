@@ -105,9 +105,9 @@
 | 12-21 | 方案卡模板：做法、数据流、访存方式与每 lane 每次访存的字节数、寻址宽度、layout、tile 与同步、瓶颈类型、三层上限、触及的实现禁忌，正文 ≤15 个非空行；来源：mynotebook 验证（12-21） | 只列数据流、访存方式与寻址宽度、tile 与同步、禁忌 | `templates/APPROACH.md`；skill `myflow-lane` |
 | 12-21 | SPEC 第 3 节「参照实现」：要比的实现开工时列全（含提交号），冻结时一起测；中途新增算目标变更（`mf set` + 重冻）；来源：mynotebook 验证（12-21） | 额外对照（可选） | `templates/SPEC.md`；kernel-opt 第 14 条 |
 | 12-21 | bench 契约：校验被计时的那次输出、随机权重、单次计时 ≥100 µs、计时前先不计时跑一遍、每次运行打印 `MF_ENV`（冻结时没有会提示，验收测量各臂不一致告警）；来源：mynotebook 验证（12-21） | — | skill `myflow-bench`；DESIGN 3.2、第 8 节 |
-| 12-21 | 资源行 `commands.resources`（`MF_RES`，只用 CPU）：`mf try` 后与 lane 起点比，出现 spill、waves 变少、vpk、循环内 vmcnt(0) 告警，不判失败；来源：mynotebook 验证（12-21） | — | skill `myflow-bench`；`mf try`；DESIGN 第 8 节 |
+| 12-21 | 资源行 `commands.resources`（`MF_RES`，只用 CPU）：`mf try` 后与 lane 起点比，出现 spill、waves 变少、vpk、循环内 vmcnt(0) 告警，不判失败；与 static_check 一样不在度量契约内，可共用同一个工具；来源：mynotebook 验证（12-21） | — | skill `myflow-bench`；`mf try`；DESIGN 第 8 节 |
 | 12-21 | 成绩必须由目标实现本身取得：`commands.forbid` 的示例加「dispatch 选中的 kernel 必须属于本任务」；来源：mynotebook 验证（12-21） | — | skill `myflow-bench`；DESIGN 第 4 节 |
-| 12-21 | 快速 A/B：`commands.ab` 与 `mf ab`（`MF_AB_A` / `MF_AB_B` / `MF_CASES` / `MF_AB_ROUNDS`，默认 24 轮，`MF_AB` 行）：小改动先只测受影响的 kernel，有收益再 `mf try`；不算尝试、不进验收值；来源：mynotebook 验证（12-21） | 每个小改动都跑整套 `mf try` | `mf ab`；skill `myflow-lane`、`myflow-bench`；DESIGN 第 8 节 |
+| 12-21 | 快速 A/B：`commands.ab` 与 `mf ab`（`MF_AB_A` / `MF_AB_B` / `MF_CASES` / `MF_AB_ROUNDS`，默认 24 轮，`MF_AB` 行）：小改动先只测受影响的 kernel，有收益再 `mf try`；不算尝试、不进验收值，不在度量契约内；来源：mynotebook 验证（12-21） | 每个小改动都跑整套 `mf try` | `mf ab`；skill `myflow-lane`、`myflow-bench`；DESIGN 第 8 节 |
 | 12-21 | 权重为 0 的 case 不进验收测量；`mf freeze --add-cases` 增量冻结（运行时代码不变、只加了 case 时只测新增或指纹变了的）；来源：mynotebook 验证（12-21） | 验收测量计时全部 case；加 case 整体重冻 | `mf freeze`、`mf ms prep`；DESIGN 3.2 |
 | 12-21 | 收益判定：配对比值的 IQR 跨过 1 记「持平」；指纹没变却测出差异标「测量问题」，哨兵偏离标「测量可疑」；来源：mynotebook 验证（12-21） | 只看中位数与门槛 | `mf ms prep`、`mf ab`；DESIGN 3.2 |
 | 12-21 | 提交卡片：实际怎么改写成 ≤20 行伪代码（变量名对齐代码），流水线、layout、多卡分工变了附一张图；里程碑写 `M<k>`、批大小写 `M=<k>`；`--idea` 写成「假设：…；改动：…」，mf 生成「尝试记录」；来源：mynotebook 验证（12-21） | 卡片只有文字 | skill `myflow-lane`、`myflow-review`；DESIGN 3.4 |

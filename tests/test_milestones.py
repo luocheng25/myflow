@@ -1183,6 +1183,62 @@ class MilestoneTest(MilestoneBase):
         self.assertIn("## 路径→kernel 表（mf 生成", rep)
         self.assertIn("…另有 3 行", rep)
 
+    def test_path_kernel_table_names_what_it_did_not_time(self):
+        """用户 12-21: a card's path→kernel table lists only the cases its acceptance measurement timed (what the
+        milestone changed) and says how many it did not (same path fingerprint, carried; weight 0, not timed); mf report
+        takes every case from its latest timing: the final measurement, the milestone it was carried from (沿用 M1) or
+        the freeze (冻结), and only counts the weight-0 cases."""
+        (self.repo / "bench.py").write_text(
+            "import os\nimport random\n\nimport kernel\n\n"
+            "rng = random.Random(int(os.environ.get('MF_SEED', '0')) ^ os.getpid())\n"
+            "want = set(filter(None, os.environ.get('MF_CASES', '').split(',')))\n"
+            "for case, base_us in (('small', 10.0), ('medium', 100.0), ('large', 1000.0), ('xl', 5000.0)):\n"
+            "    if want and case not in want:\n"
+            "        continue\n"
+            "    s = kernel.SPEED * getattr(kernel, 'SPEED_' + case.upper(), 1.0)\n"
+            "    for _ in range(5):\n"
+            "        print(f'MF_METRIC case={case} value={base_us / s * (1 + rng.gauss(0, 0.002)):.4f} unit=us')\n"
+            "    print(f'MF_KERNEL case={case} path=p_{case} kernel=k us={base_us / s:.4f}')\n")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "per-case speeds", cwd=self.repo)
+        fp = 'for c in small medium large xl; do echo "MF_FP case=$c fp=$(grep "^SPEED_${c^^} = " kernel.py | sha1sum)"; done'
+        self.ok("new", "t1", "--repo", self.repo, "--goal", "toy", "--target", "1.5")
+        self.ok("set", "t1", "commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
+                f"commands.fingerprint={fp}", 'scope.allow=["kernel.py"]', 'scope.protect=["bench.py","test_kernel.py"]',
+                "gpu.pool=none", "verify.pairs=2", "freeze.repeats=2", "lanes.approach=off", 'metric.weights={"medium": 0}')
+        self.ok("brief", "t1", "--ask", "understood?")
+        self.ok("decide", "t1", "--gate", "spec", "yes")
+        self.ok("freeze", "t1")
+        tdir = task_dir_of("t1")
+        self.configure()
+        self.ok("set", "t1", "git.lang=zh")
+        for lane, mid, line in (("L1", "M1", "SPEED_SMALL = 1.25"), ("L2", "M2", "SPEED_LARGE = 1.6")):
+            self.ok("lane", "new", "t1", lane, "--direction", line)
+            k = tdir / "wt" / lane / "kernel.py"
+            k.write_text(k.read_text() + line + "\n")
+            self.ok("try", "t1", "--lane", lane, "--idea", line)
+            if mid == "M1":
+                for m in ("M1", "M2"):
+                    self.ok("ms", "plan", "t1", m, "--title", m, "--type", "perf", "--expect", "1.1", "--goal", "G1")
+            self.ok("ms", "prep", "t1", mid, "--lane", lane)
+            card = (tdir / "milestones" / mid / "card.md").read_text()
+            table = card.split("**路径→kernel 表**（mf 生成", 1)[1].split("\n**", 1)[0]
+            self.assertEqual([x for x in table.splitlines() if x.startswith("| p_")],
+                             ["| p_small | k | small | 10 → 8 | — | — |"] if mid == "M1" else
+                             ["| p_large | k | large | 1000 → 625 | — | — |"])  # not the carried sentinels either
+            self.assertEqual(table.rstrip().splitlines()[-1], "其余 2 个 case 指纹未变、沿用；1 个权重 0 未测")
+            self.review("t1", mid, tdir, tdir / "wt" / "_ms")
+            self.ok("ms", "close", "t1", mid, "--next", "M2" if mid == "M1" else "done")
+        msg = git("log", "-1", "--format=%B", self.st().milestones["M1"]["close"]["commit"], cwd=self.repo)
+        self.assertIn("| p_small | k | small | 10 → 8 | — | — |\n其余 2 个 case 指纹未变、沿用；1 个权重 0 未测", msg)
+        self.ok("report", "t1")
+        rep = (tdir / "REPORT.md").read_text().split("## 路径→kernel 表（mf 生成", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("没计时的 case 取最近一次计时，括号里是来源）", rep)
+        self.assertEqual([x for x in rep.splitlines() if x.startswith("| p_")],
+                         ["| p_small | k | small | 10 → 8（沿用 M1） | — | — |",
+                          "| p_large | k | large | 1000 → 625 | — | — |",
+                          "| p_xl | k | xl | 5000（冻结） | — | — |"])
+        self.assertIn("\n1 个 case 权重 0，不进表\n", rep)
+
     def test_card_length_counts_what_the_writer_wrote(self):
         """12-21: the card's 60-line reminder counts what a person wrote, not mf's own 尝试记录 and 路径→kernel 表; the
         self-check prompt of a milestone that is not the last one points to the approach card template and the common

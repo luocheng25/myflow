@@ -2596,9 +2596,13 @@ def cmd_report(a):
         patch = tdir / "final.patch"
         write_patch(Path(t["repo"]), st.freeze["base"], shipped[0]["close"]["commit"] if shipped else final["commit"], patch)
         L += ["", f"补丁：`{patch}`（git diff 基线..最终提交）", ""]
-        kt = render.kernel_table(st, final.get("kernels"))
-        if kt:  # 用户 12-21 (D1): only when the bench prints MF_KERNEL
-            L += [f"## 路径→kernel 表（mf 生成，V{final.get('n')}：基线 µs → 现在 µs）", "", *kt, ""]
+        krows, kw0 = render.kernel_history(st, final)
+        kt = render.kernel_table(st, krows)
+        if kt:  # 用户 12-21 (D1): only when the bench prints MF_KERNEL; every case from its latest timing
+            n = final.get("n")
+            L += [f"## 路径→kernel 表（mf 生成，V{n}：基线 µs → 现在 µs"
+                  + (f"；V{n} 没计时的 case 取最近一次计时，括号里是来源" if any(r.get("src") for r in krows) else "") + "）",
+                  "", *kt, *([f"{kw0} 个 case 权重 0，不进表"] if kw0 else []), ""]
     elif (st.freeze or {}).get("baseline"):
         # nothing verified against this freeze yet (e.g. just re-frozen on a finer bench): the frozen code per case
         fz = st.freeze

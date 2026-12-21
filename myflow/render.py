@@ -646,24 +646,23 @@ def _us(x) -> str:
     return f"{x:.0f}" if x >= 1000 else f"{x:.4g}"
 
 
-def kernel_table(st: State, kernels, limit: int = KERNEL_ROWS) -> list:
-    """用户 12-21 (D1): the path→kernel table from MF_KERNEL rows, grouped by path: 路径 | kernel | case | µs | TFLOPS 或
-    TB/s | 峰值占比; with a base arm (A of an acceptance measurement) its µs → now (B); at most `limit` rows, then
-    "…另有 N 行". kernels: a run's rows, or an acceptance measurement's {arm: rows}. [] without rows."""
-    now, base = ((kernels.get("B") or [], kernels.get("A") or []) if isinstance(kernels, dict) else (kernels or [], []))
-    if not now:
+def kernel_table(st: State, rows: list, limit: int = KERNEL_ROWS) -> list:
+    """用户 12-21 (D1): the path→kernel table of MF_KERNEL rows [{case, path, kernel, us, [base], [tflops], [tbps],
+    [peak_pct], [src]}], grouped by path (paths and their kernels in the order the bench prints them): 路径 | kernel |
+    case | µs (base → now with a base; a row taken from an earlier record names it in brackets) | TFLOPS 或 TB/s | 峰值占比;
+    at most `limit` rows, then "…另有 N 行". [] without rows."""
+    if not rows:
         return []
-    old = {(r["case"], r["path"], r["kernel"]): r for r in base}
     pk = st.task.get("perf") or {}
-    seen = {}  # paths, and kernels within a path, in the order the bench printed them (a path's kernel sequence)
-    for r in now:
+    seen = {}  # the freeze ran every case: its rows give the bench's order
+    for r in list((st.freeze or {}).get("kernels") or []) + list(rows):
         seen.setdefault(r["path"], len(seen))
         seen.setdefault((r["path"], r["kernel"]), len(seen))
-    rows = sorted(now, key=lambda r: (seen[r["path"]], seen[(r["path"], r["kernel"])], _natural(r["case"])))
+    rows = sorted(rows, key=lambda r: (seen[r["path"]], seen[(r["path"], r["kernel"])], _natural(r["case"])))
     out, last = ["| 路径 | kernel | case | µs | TFLOPS 或 TB/s | 峰值占比 |", "|---|---|---|---|---|---|"], None
     for r in rows[:limit]:
-        a = old.get((r["case"], r["path"], r["kernel"]))
-        us = f"{_us(a['us'])} → {_us(r['us'])}" if a else _us(r["us"])
+        us = (f"{_us(r['base'])} → {_us(r['us'])}" if isinstance(r.get("base"), (int, float)) else _us(r["us"])) + \
+            (f"（{r['src']}）" if r.get("src") else "")
         if isinstance(r.get("tflops"), (int, float)):
             rate, peak, x = f"{_rate(r['tflops'])} TFLOPS", pk.get("peak_tflops"), r["tflops"]
         elif isinstance(r.get("tbps"), (int, float)):
@@ -678,6 +677,54 @@ def kernel_table(st: State, kernels, limit: int = KERNEL_ROWS) -> list:
     if len(rows) > limit:
         out.append(f"…另有 {len(rows) - limit} 行")
     return out
+
+
+def verify_kernel_rows(v: dict, skip=()) -> list:
+    """An acceptance measurement's MF_KERNEL rows: the candidate's (arm B), each with the frozen base's (arm A) µs as
+    base; without the cases in `skip`."""
+    k = (v or {}).get("kernels")
+    if not isinstance(k, dict):
+        return []
+    base, out = {(r["case"], r["path"], r["kernel"]): r["us"] for r in k.get("A") or []}, []
+    for r in k.get("B") or []:
+        key = (r["case"], r["path"], r["kernel"])
+        if r["case"] not in skip:
+            out.append(dict(r, base=base[key]) if key in base else dict(r))
+    return out
+
+
+def kernel_history(st: State, final: dict) -> tuple:
+    """用户 12-21 (D1): the report's path→kernel rows: each frozen case from the latest record that timed it, the final
+    acceptance measurement or, for a case it carried (same path fingerprint), the measurement its numbers came from
+    (src 沿用 M<k>, or V<n> outside a milestone) and so on back to the freeze (src 冻结; through a freeze --add-cases to
+    the freeze it carried from). Weight-0 cases are left out. Returns (rows, the number of weight-0 cases)."""
+    w0 = set(final.get("weight0") or [])
+    byn = {v.get("n"): v for v in st.verifies}
+    label = {((m.get("prep") or {}).get("cum") or {}).get("v"): m["id"] for m in st.closed_ms}
+    freezes = {e["seq"]: dict(e.get("data") or {}, seq=e["seq"]) for e in st.events if e.get("kind") == "freeze"}
+    rows = []
+    for c in case_order((st.freeze or {}).get("baseline") or {}):
+        if c in w0:
+            continue
+        v, src, hops = final, None, set()
+        while v is not None and c in (v.get("carried") or []) and v.get("carried_v") is not None:
+            n = v["carried_v"]
+            if n in hops:
+                v = None
+                break
+            hops.add(n)
+            v, src = byn.get(n), f"沿用 {label.get(n) or f'V{n}'}"
+        if v is None:
+            continue
+        if c not in (v.get("carried") or []):
+            rows += [dict(r, **({"src": src} if src else {})) for r in verify_kernel_rows(v) if r["case"] == c]
+            continue
+        fz, hops = st.freeze, set()  # carried from the frozen base (a two-arm measurement)
+        while fz is not None and c in ((fz.get("added") or {}).get("carried") or []) and fz["seq"] not in hops:
+            hops.add(fz["seq"])
+            fz = freezes.get(fz["added"].get("from_seq"))
+        rows += [dict(r, src="冻结") for r in (fz or {}).get("kernels") or [] if r["case"] == c]
+    return rows, len(w0)
 
 
 def sweep_gaps(cases) -> list:

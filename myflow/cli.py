@@ -2969,7 +2969,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--tentative", action="store_true")
     s.add_argument("--why", help="why this differs from what the last push promised")
     s.add_argument("--final", action="store_true",
-                   help="the task's last milestone: one independent review (the others: the implementer's card)")
+                   help="the task's last milestone: one independent review (the others: the implementer's card); 用户 "
+                        "12-21 R1: a small task's — its only milestone, no approach card touching new-kernel, no --docs — "
+                        "gets the implementer's card too")
+    s.add_argument("--independent-review", action="store_true",
+                   help="with --final: one independent review sub-agent even when the task is small (用户 12-21 R1)")
     s.add_argument("--docs", action="store_true",
                    help="with --final: the task has a new kernel, pipeline or dispatch structure, so the review also "
                         "writes the entry document and kernels.md (用户 12-20)")
@@ -3008,6 +3012,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--card", help="milestone card file (default: milestones/<M>/card.md)")
     s.add_argument("--tests-why", help="why changing or deleting existing tests/bench keeps the test principle "
                                        "(required then; goes into the commit message)")
+    s.add_argument("--independent", action="store_true",
+                   help="用户 12-21 R1: an independent review sub-agent records it (needed when prep chose the "
+                        "implementer's card for a small task and the conditions changed after it)")
     s.add_argument("-m", "--summary", default="", help="one-line conclusion of the review")
     s = ms_cmd("close", "final commit (code = accepted candidate), correctness on it, tag, push")
     s.add_argument("task")

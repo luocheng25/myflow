@@ -536,6 +536,13 @@ def ms_text(st: State, m: dict) -> str:
                 if x.get("v") not in shown:  # 用户 12-21 (B3, B4): its per-case calls and environment
                     shown.add(x.get("v"))
                     L += verify_notes(_verify_n(st, x.get("v")) or {})
+    if prep.get("review"):  # 用户 12-21 (R1): who writes the card: as of now while closing, else as recorded
+        from myflow import ms as _ms
+        why = _ms.review_why(st, m) if m["status"] == "closing" else []
+        indep = bool(why) if m["status"] == "closing" else \
+            (((m.get("roles") or {}).get("review") or {}).get("mode") or prep["review"]) == "independent"
+        L.append("  复核方式：" + ((f"独立复核子 agent（{'；'.join(why)}）" if why else "独立复核子 agent") if indep else
+                                  f"实现者按自检清单写卡片（{_ms.SMALL_TASK + '，用户 12-21 R1' if m.get('final') else '中间里程碑'}）"))
     rv = (m.get("roles") or {}).get("review")
     if rv:
         L.append(f"  复核：会话 {rv.get('session')} · 改 {len(rv.get('changed') or [])} 个文件 · {rv.get('summary', '')}")

@@ -134,6 +134,12 @@ def alerts(st, now=None) -> list:
     if dl:
         add("info", "delegated", f"用户授权至 {time.strftime('%m-%d %H:%M', time.localtime(dl['until']))}：需要确认的问题按默认值"
                                  f"（推荐项）决定，已代决 {len(st.default_decisions())} 项（看板“按默认值代你决定”）")
+    from myflow import ms as _ms
+    for m in st.milestones.values():  # 用户 12-21 (R1): the review prep chose no longer fits (e.g. a new-kernel card)
+        if _ms.review_switched(st, m) and ((m.get("roles") or {}).get("review") or {}).get("mode") != "independent":
+            add("warn", "review_mode", f"{m['id']} 改派独立复核（{'；'.join(_ms.review_why(st, m))}）：prep 时是小任务、由实现者"
+                                       f"自检；现在派 1 个独立复核子 agent（skill myflow-review，不是实现者的会话）写卡片并 "
+                                       f"mf ms review {st.id} {m['id']} --independent … 记录，按自检记的复核不算")
     for ln in st.lanes.values():  # 用户 12-21 (K4): slower than the reference: compare with it, note what differs
         if ln["status"] != "active" or ln.get("probe"):  # a probe lane is slower by design
             continue

@@ -1,6 +1,7 @@
 """Milestones: plan card -> prep (candidate; the acceptance measurement, ABBA or one three-arm run, for what is
-missing; functional tests with the golden; static check; integration worktree) -> one independent review, recorded
-once (mf ms review) -> close (final commit, correctness on it, tag, push).
+missing; functional tests with the golden; static check; integration worktree) -> the review, recorded once (mf ms
+review: the implementer's self-checked card, or one independent sub-agent at the --final milestone of a task that is
+not small, self_review) -> close (final commit, correctness on it, tag, push).
 
 Design: docs/DESIGN.md. Invariants enforced here:
 - the pushed commit is the accepted one: its runtime tree (everything except doc and protected-test files, as
@@ -443,6 +444,67 @@ def writes_docs(m: dict) -> bool:
     return bool(m.get("final")) and m.get("docs") is not False
 
 
+def ancestor_lanes(st: State, candidate: str, parent: str) -> list:
+    """The lanes whose code a candidate contains: its own commits since `parent` include one of their attempts (a lane
+    started --from another, an integration lane, nested ones: whatever git merged in)."""
+    try:
+        own = set(git(["rev-list", candidate, "--not", parent], _repo(st)).split())
+    except MfError:
+        return []
+    return [n for n, ln in st.lanes.items() if any(a.get("commit") in own for a in ln["attempts"])]
+
+
+def _ms_lanes(st: State, m: dict) -> list:
+    """The lanes whose code milestone m ships: once prepared, its candidate lane and the lanes whose attempts the
+    candidate contains (recorded at prep; earlier preps: the lanes that one merged); before that, every lane not
+    abandoned."""
+    prep = m.get("prep") or {}
+    if prep and m["status"] in ("closing", "done"):
+        ln = st.lanes.get(prep.get("lane") or "") or {}
+        names = ([prep["lane"]] if ln else []) + list(prep.get("lanes") or []) + \
+            [x["lane"] for x in ln.get("merge") or []] + ([ln["conflict"].partition("@")[0]] if ln.get("conflict") else [])
+    else:
+        names = [n for n, ln in st.lanes.items() if ln["status"] != "abandoned"]
+    return [st.lanes[n] for n in dict.fromkeys(names) if n in st.lanes]
+
+
+def review_switched(st: State, m: dict) -> bool:
+    """用户 12-21 (R1): prep chose the implementer's card, but the conditions changed (e.g. a new-kernel card): one
+    independent review is due, recorded with mf ms review … --independent."""
+    return m["status"] == "closing" and (m.get("prep") or {}).get("review") == "self" and not self_review(st, m)
+
+
+def review_why(st: State, m: dict) -> list:
+    """用户 12-21 (R1): why the last milestone (--final) gets one independent review sub-agent; [] when its card is the
+    implementer's (self_review)."""
+    if not m.get("final"):
+        return []
+    out = ["计划时标了 --independent-review"] if m.get("independent_review") else []
+    others = sorted(x["id"] for x in st.milestones.values()
+                    if x["id"] != m["id"] and x["status"] not in ("dropped", "revoked"))
+    if others:
+        out.append(f"任务还有其他里程碑 {'、'.join(others[:4])}")
+    nk = [f"lane {ln['name']} 的方案卡 #{c.get('n')}" for ln in _ms_lanes(st, m) for c in ln.get("approaches") or []
+          if c.get("new_kernel") or "new-kernel" in (c.get("touches") or [])]
+    if nk:
+        out.append("、".join(nk[:3]) + " 触及 new-kernel")
+    if writes_docs(m):
+        out.append("计划时标了 --docs（写入口文档与 kernels.md）")
+    return out
+
+
+def self_review(st: State, m: dict) -> bool:
+    """用户 12-20 / 12-21 (R1): is the card written and recorded by the implementer by the self-check list (an
+    integration lane's by the orchestrator from the lanes' reports), the orchestrator looking it over, instead of by one
+    independent review sub-agent? Every milestone that is not the last one; the last one (--final) too when the task is
+    small: it is the task's only milestone (no other that is not dropped or revoked), no approach card of its lanes
+    touches new-kernel, it was planned without --docs — unless planned with --independent-review."""
+    return not review_why(st, m)
+
+
+SMALL_TASK = "小任务（只有 1 个里程碑、没有新 kernel、不写文档）"
+
+
 def docs_due(st: State) -> bool:
     """When the design documents are checked (guard 质量, mf ms review): from the moment the milestone that writes them
     (writes_docs) is being closed; a task that never marked a last milestone (before 12-18): at the report."""
@@ -776,7 +838,8 @@ def plan_line(m: dict) -> str:
     if m.get("commitment") == "tentative":
         s += " · 暂定"
     if m.get("final"):
-        s += " · 最后一个里程碑" + ("（写入口文档与 kernels.md）" if writes_docs(m) else "")
+        s += " · 最后一个里程碑" + ("（写入口文档与 kernels.md）" if writes_docs(m) else "") \
+            + (" · 派独立复核（--independent-review）" if m.get("independent_review") else "")
     return s
 
 
@@ -1354,7 +1417,8 @@ def role_prompts(st: State, m: dict) -> str:
     """What happens after prep. 用户 12-20 (8.4): a milestone that is not the last one gets no independent review: its
     implementer writes the card by a self-check list and adds the missing tests (the orchestrator writes it from the
     lanes' reports when the candidate is an integration lane), the orchestrator looks it over; the last one (--final)
-    gets one independent review sub-agent, which also writes the entry document and kernels.md with --docs."""
+    gets one independent review sub-agent, which also writes the entry document and kernels.md with --docs; 用户 12-21
+    (R1): a small task's last milestone is reviewed like the others (self_review)."""
     prep, mid = m["prep"], m["id"]
     wt, pins = prep["wt"], prep["pins"]
     d = ms_dir(st, mid)
@@ -1382,20 +1446,26 @@ def role_prompts(st: State, m: dict) -> str:
               "（改动或删除了已有用例时加 --tests-why）")
     close = f"{mf} ms close {tid} {mid} --next <已计划的下一个里程碑 id，或 done|report|stop|await-user>"
     tests = "按测试原则补上本里程碑新增或改动的逻辑缺的用例"
-    if not m.get("final"):
+    if self_review(st, m):
         integ = bool(merged)
         who = ("编排者按各条线的实现报告写（候选是集成 lane，实现者分散在多条线）" if integ else
                f"实现者（{'lane ' + lane if lane else 'bootstrap 实现者' if prep.get('bootstrap') else '编排者'}）在自己的会话里写")
+        small = bool(m.get("final"))  # 用户 12-21 (R1)
+        how = (f"{SMALL_TASK}：不派独立复核，提交卡片由{'编排者按各条线的实现报告写' if integ else '实现者按自检清单写'}"
+               "（用户 12-21 R1），编排者过目卡片后收尾。" if small else
+               f"中间里程碑不派独立复核（用户 12-20）：提交卡片由{who}并记录，编排者过目卡片后收尾；下一个里程碑的实现者现在就可以开工"
+               "（流水线：下一个 prep 时 mf 自动合并本次收尾）。")
+        scope = ("本里程碑是任务唯一、也是最后一个里程碑，计划时没标 --docs：只写卡片和用例，不改入口文档与 kernels.md。" if small else
+                 "本里程碑不是最后一个：只写卡片和用例，不改入口文档与 kernels.md（只在最后一个里程碑、且计划时标了 --docs 才写；"
+                 "已有入口文档里 mf 的生成块由 prep 自动刷新）。")
         return "\n".join([
             head,
-            f"中间里程碑不派独立复核（用户 12-20）：提交卡片由{who}并记录，编排者过目卡片后收尾；下一个里程碑的实现者现在就可以开工"
-            "（流水线：下一个 prep 时 mf 自动合并本次收尾）。",
+            how,
             f"{'编排者自己做' if integ else '发给实现者'}：对照改动（{diff}）、{wt} 里的代码与用例和实现报告 {report}，"
             f"读 prep 的三份结果并写进卡片 {card}：{prep_results(st, prep)}。按自检清单（对照方案卡：{cli.APPROACH_HELP}）"
             "把 «…» 换成实际内容，逐条写明："
             f"每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因；{tests}（能改 {tp}）。"
-            "本里程碑不是最后一个：只写卡片和用例，不改入口文档与 kernels.md（只在最后一个里程碑、且计划时标了 --docs 才写；"
-            "已有入口文档里 mf 的生成块由 prep 自动刷新）。只跑新增 / 改动的用例文件（完整功能用例由 mf 收尾时在最终提交上跑），"
+            f"{scope}只跑新增 / 改动的用例文件（完整功能用例由 mf 收尾时在最终提交上跑），"
             f"然后运行：{record}；输出里若有「需要用户确认【…】」，原样带回给编排者",
             f"编排者：过目卡片（{mf} status {tid} {mid}），然后 {close}；收尾后 mf brief 向用户汇报",
         ])
@@ -1415,7 +1485,7 @@ def role_prompts(st: State, m: dict) -> str:
         can = f"能改 {tp}"
     return "\n".join([
         head,
-        "派 1 个独立的复核子 agent（不是实现者的会话），只做一次：",
+        f"最后一个里程碑派独立复核（{'；'.join(review_why(st, m))}）：派 1 个独立的复核子 agent（不是实现者的会话），只做一次：",
         f"子 agent 模型：{cli.SUBAGENT_MODEL}",
         f"prompt：使用 skill myflow-review。任务 {tid} 里程碑 {mid}：对照改动（{diff}）、{wt} 里的代码与用例、"
         f"实现者报告 {report}、`{mf} status {tid} {mid}` 的数据（计划卡、验收数字）。读 prep 的三份结果并写进卡片 {card}："
@@ -1511,6 +1581,8 @@ def cmd_plan(a):
     if getattr(a, "docs", False) and not (a.final or (m or {}).get("final")):
         raise MfError("--docs goes with --final: the last milestone writes the entry document and kernels.md when the task "
                       "has a new kernel, pipeline or dispatch structure")
+    if getattr(a, "independent_review", False) and not (a.final or (m or {}).get("final")):
+        raise MfError("--independent-review goes with --final: only the last milestone gets an independent review")
     over = (not m or m["status"] == "revoked") and _over_count(st, a)  # a new milestone (a revoked id starts over)
     mtype = a.type or (m or {}).get("type") or "perf"
     if mtype == "perf" and a.expect is None and not (m or {}).get("expect"):
@@ -1520,7 +1592,8 @@ def cmd_plan(a):
             "scope": a.scope, "est_h": a.hours, "why": a.why, "round": st.round,
             "commitment": "tentative" if a.tentative else "committed",
             "final": True if a.final else None, "over_limit": (a.over_limit or "").strip(),
-            "docs": True if getattr(a, "docs", False) else (False if a.final else None)}
+            "docs": True if getattr(a, "docs", False) else (False if a.final else None),
+            "independent_review": True if getattr(a, "independent_review", False) else None}  # 用户 12-21 (R1)
     append_event(tdir, "ms.plan", a.title or m["title"], by="agent",
                  **{k: v for k, v in data.items() if v not in (None, "", [])})
     if getattr(a, "ceiling", None):
@@ -1811,6 +1884,9 @@ def cmd_prep(a):
             "verify_why": a.verify_why, "inc": inc, "cum": cum, "wt": str(wt), "bootstrap": bool(a.bootstrap),
             "func": func, "freeze_seq": (st.freeze or {}).get("seq"), "static": static, "golden": gold,
             **({"forbid": forbid} if forbid else {})}
+    # 用户 12-21 (R1): who writes the card, as decided now (guard and close watch for a change)
+    prep["lanes"] = ancestor_lanes(st, candidate, parent)
+    prep["review"] = "self" if self_review(st, dict(m, prep=dict(prep, lane=lane), status="closing")) else "independent"
     entry = t["doc"].get("entry")
     if entry:
         p = wt / entry
@@ -1876,7 +1952,8 @@ def _clear_gates(st: State, prefix: str, keep=None, why: str = "") -> None:
 
 def cmd_review(a):
     """The closing review (user rule 11-21): it adds the missing tests and writes the card (用户 12-20: the implementer
-    by a self-check list before the last milestone, one independent sub-agent at the --final one); at the milestone
+    by a self-check list before the last milestone, one independent sub-agent at the --final one; 用户 12-21 R1: the
+    implementer at a small task's --final one too, self_review); at the milestone
     planned with --final --docs it also writes the entry document (coverage table included) and kernels.md. It may
     change documents and protected tests, never code."""
     tdir = task_dir_of(a.task)
@@ -1903,7 +1980,9 @@ def cmd_review(a):
                         f"（{', '.join(pins['tests']) or '未设置'}）里受 scope.protect 保护的用例文件（bench 除外），"
                         f"但上次记录之后改了：{', '.join(bad[:8])}。在 {wt} 里撤销这些改动"
                         f"（git -C {wt} checkout HEAD -- <文件>，新文件直接删除）后再记录")
-    data = {"id": a.id, "role": "review", "result": "done", "session": a.session, "tree": tree, "changed": changed}
+    # 用户 12-21 (R1): an independent review when prep chose one, or when the reviewer says so (--independent)
+    data = {"id": a.id, "role": "review", "result": "done", "session": a.session, "tree": tree, "changed": changed,
+            "mode": "independent" if getattr(a, "independent", False) or prep.get("review") != "self" else "self"}
     files, tkey, tsum = _oracle_change(st, m, tree)
     if files:
         if not (a.tests_why or "").strip():
@@ -1982,6 +2061,9 @@ def _close_blockers(st: State, m: dict, tree=None) -> list:
         out.append("复核记录之后 worktree 又有改动：让复核重新记录，或撤销")
     if rv and file_hash(d / "card.md") != rv.get("card_hash"):
         out.append("卡片在复核记录之后被改过：让复核重新记录")
+    if review_switched(st, m) and (rv or {}).get("mode") != "independent":  # 用户 12-21 (R1): conditions changed
+        out.append(f"复核方式改成了独立复核（{'；'.join(review_why(st, m))}）：派 1 个独立复核子 agent（skill myflow-review）"
+                   f"写卡片，用 mf ms review {st.id} {m['id']} --independent … 记录")
     files, key, _ = _oracle_change(st, m, tree or m.get("checkpoint") or m["prep"]["tree"])
     if files and not _tests_attested(m, key):
         out.append(f"已有用例 / bench 的改动（{', '.join(files[:4])}）没有说明：复核记录时加 --tests-why")

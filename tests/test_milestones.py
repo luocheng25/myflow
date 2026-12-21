@@ -569,9 +569,9 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(rc, 2, out)
         self.assertIn("--docs goes with --final", out)
         self.ok("ms", "plan", "t1", "M3", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3", "--goal", "G1",
-                "--final")
+                "--final", "--independent-review")  # 用户 12-21 (R1): a small task's would be self-reviewed
         out = self.ok("ms", "prep", "t1", "M3", "--lane", "L1")
-        self.assertIn("派 1 个独立的复核子 agent", out)
+        self.assertIn("最后一个里程碑派独立复核（计划时标了 --independent-review）：派 1 个独立的复核子 agent", out)
         self.assertIn("使用 skill myflow-review", out)
         self.assertIn("本里程碑是任务的最后一个，没有新 kernel、流水线或派发结构变化（计划时没标 --docs）：只写卡片和用例", out)
         self.assertNotIn("teachback", out)
@@ -594,6 +594,100 @@ class MilestoneTest(MilestoneBase):
         self.assertTrue(readme.is_file())  # the skeleton, for the review to write
         self.assertFalse(ms.entry_written(self.st(), tdir / "wt" / "_ms"))
         self.assertIn("最后一个里程碑（写入口文档与 kernels.md）", self.ok("status", "t1", "M4"))
+
+    def test_small_task_last_milestone_is_self_reviewed(self):
+        """用户 12-21 (R1): the last milestone (--final) of a small task — the task's only milestone, no approach card of its
+        lanes touching new-kernel, planned without --docs — is reviewed like the others: the implementer writes and
+        records the card, the prep output and mf status say so; a closed milestone keeps the review it had."""
+        tdir = self.ready()
+        self.configure()
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1", "--final")
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.assertIn("小任务（只有 1 个里程碑、没有新 kernel、不写文档）：不派独立复核，提交卡片由实现者按自检清单写（用户 12-21 R1）", out)
+        self.assertIn("本里程碑是任务唯一、也是最后一个里程碑，计划时没标 --docs：只写卡片和用例", out)
+        self.assertNotIn("myflow-review", out)
+        self.assertEqual(self.st().milestones["M1"]["prep"]["review"], "self")
+        mine = "复核方式：实现者按自检清单写卡片（小任务（只有 1 个里程碑、没有新 kernel、不写文档），用户 12-21 R1）"
+        self.assertIn(mine, self.ok("status", "t1", "M1"))
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")  # the implementer's record
+        self.ok("ms", "close", "t1", "M1", "--next", "done")
+        self.ok("ms", "plan", "t1", "M2", "--title", "more", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        self.assertIn(mine, self.ok("status", "t1", "M1"))  # as it was closed, not as a second milestone would make it
+
+    def test_review_switches_when_a_new_kernel_card_comes_after_prep(self):
+        """用户 12-21 (R1): prep chose the implementer's card for a small task; a new-kernel card after it calls for one
+        independent review: mf reminds at every call and close waits until a review is recorded with --independent
+        (the implementer's own record does not count, whenever it was made)."""
+        tdir = self.ready()
+        self.configure()
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1", "--final")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        card = self.tmp / "approach.md"
+        card.write_text("# 新 kernel\n- 参考：无：按上限推导（notes/reference.md）\n- 瓶颈类型：带宽受限\n- 上限：可达带宽 1 TB/s，现在 30%\n"
+                        "- 做法：另写一个 kernel\n- 怎么验证：mf try --cases large\n")
+        out = self.ok("lane", "approach", "t1", "L1", "--file", card, "--touches", "new-kernel")
+        self.assertIn("M1 改派独立复核（lane L1 的方案卡 #1 触及 new-kernel）：prep 时是小任务、由实现者自检", out)
+        self.assertIn("mf ms review t1 M1 --independent", out)
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")  # the implementer records as prep told it
+        rc, out = mf("ms", "close", "t1", "M1", "--next", "done")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("复核方式改成了独立复核（lane L1 的方案卡 #1 触及 new-kernel）", out)
+        self.assertIn("review_mode", {a["code"] for a in guard.alerts(self.st())})
+        self.assertIn("复核方式：独立复核子 agent（lane L1 的方案卡 #1 触及 new-kernel）", self.ok("status", "t1", "M1"))
+        self.ok("ms", "review", "t1", "M1", "--session", "review-M1", "--independent", "-m", "独立复核")
+        self.assertNotIn("review_mode", {a["code"] for a in guard.alerts(self.st())})
+        self.ok("ms", "close", "t1", "M1", "--next", "done")
+
+    def test_last_milestone_reviewed_independently_and_why(self):
+        """用户 12-21 (R1): the last milestone gets one independent review when the task has another milestone, a lane's
+        approach card touches new-kernel, it was planned with --docs, or with --final --independent-review (whatever
+        the rest); the prep output and the plan card say why; --independent-review goes with --final."""
+        tdir = self.ready()
+        self.configure()
+        rc, out = mf("ms", "plan", "t1", "M1", "--title", "x", "--type", "perf", "--expect", "1.3", "--independent-review")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--independent-review goes with --final", out)
+        out = self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1",
+                      "--final", "--independent-review")
+        self.assertIn("最后一个里程碑 · 派独立复核（--independent-review）", out)
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.assertIn("最后一个里程碑派独立复核（计划时标了 --independent-review）：派 1 个独立的复核子 agent", out)
+        st = self.st()
+        m = st.milestones["M1"]
+        self.assertEqual(m["prep"]["review"], "independent")
+        self.assertTrue(ms.self_review(st, dict(m, independent_review=None)))  # small otherwise
+        self.assertTrue(ms.self_review(st, dict(m, final=None)))  # not the last one: the implementer's
+        self.assertEqual(ms.review_why(st, dict(m, independent_review=None, docs=True)),
+                         ["计划时标了 --docs（写入口文档与 kernels.md）"])
+        self.ok("ms", "plan", "t1", "M2", "--title", "more", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        self.assertEqual(ms.review_why(self.st(), dict(self.st().milestones["M1"], independent_review=None)),
+                         ["任务还有其他里程碑 M2"])
+
+    def test_a_new_kernel_in_any_lane_the_candidate_contains(self):
+        """用户 12-21 (R1): the lanes of the milestone are those whose attempts its candidate contains (a lane started
+        --from another counts): a new-kernel card in any of them means one independent review."""
+        tdir = self.ready()
+        self.configure()
+        card = self.tmp / "approach.md"
+        card.write_text("# 新 kernel\n- 参考：无：按上限推导（notes/reference.md）\n- 瓶颈类型：带宽受限\n- 上限：可达带宽 1 TB/s，现在 30%\n"
+                        "- 做法：另写一个 kernel\n- 怎么验证：mf try --cases large\n")
+        self.ok("lane", "approach", "t1", "L1", "--file", card, "--touches", "new-kernel")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")
+        self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "continued in L2")
+        self.ok("lane", "new", "t1", "L2", "--direction", "on top of L1", "--from", "L1")
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.35")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.35")
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1", "--final")
+        out = self.ok("ms", "prep", "t1", "M1", "--lane", "L2")
+        self.assertIn("最后一个里程碑派独立复核（lane L1 的方案卡 #1 触及 new-kernel）：派 1 个独立的复核子 agent", out)
+        self.assertEqual(self.st().milestones["M1"]["prep"]["lanes"], ["L1", "L2"])
 
     def test_bench_part_follows_what_the_script_entry_runs(self):
         src = ("import json\nimport os\n\nA = 1\nB = 2\n\n\ndef f():\n    return A\n\n\ndef test_x():\n    assert f() == 1\n"

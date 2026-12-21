@@ -13,7 +13,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from myflow import render
-from myflow.core import MfError, State, all_task_dirs, append_event, file_hash, task_dir_of
+from myflow.core import MfError, State, all_task_dirs, append_event, file_hash, flocked, task_dir_of
 
 TEXT_EXT = {".log", ".jsonl", ".json", ".md", ".patch", ".diff", ".txt", ".py", ".sh", ".yaml", ".yml", ".csv", ""}
 
@@ -90,7 +90,8 @@ class Handler(BaseHTTPRequestHandler):
                 if gate == "spec":
                     from myflow import ms
                     extra = {"spec_hash": file_hash(tdir / "SPEC.md"), "push_key": ms.spec_push_key(State(tdir))}
-                append_event(tdir, "decide", text or "批准（网页）", by="user", gate=gate, via="web", **extra)
+                with flocked(tdir / ".asks.lock"):  # 用户 12-21 (A1): not between a default answer's check and record
+                    append_event(tdir, "decide", text or "批准（网页）", by="user", gate=gate, via="web", **extra)
             try:
                 render.render_task(State(tdir))
             except Exception as e:  # rendering must never block recording the user's input

@@ -4,8 +4,10 @@ mf's alerts are pulled: someone has to run `mf status` / `mf await` or open the 
 stuck itself goes unnoticed. `mf watch` scans every unfinished task and pushes each crit / ask alert once per
 --repeat-h hours while it lasts, and again when it comes back after it cleared; 用户 12-21 (A2): also an idle
 orchestrator at warn level (guard's stale: no event for budget.heartbeat_min) when no mf job is running and nothing
-waits for the user; 用户 12-20: and every --digest-h hours each task's digest (mf digest), unless it is the text pushed
-last time. Where to: MF_NOTIFY_URL / MF_NOTIFY_FORMAT, else <home>/notify.json {"url": ..., "format": ...}.
+waits for the user; 用户 12-21 (A1): each pass first records the default answers whose time is up (asks.apply_due), and
+a question taken by its default is the ask alert timeout_default until the user confirms it; 用户 12-20: and every
+--digest-h hours each task's digest (mf digest), unless it is the text pushed last time. Where to: MF_NOTIFY_URL /
+MF_NOTIFY_FORMAT, else <home>/notify.json {"url": ..., "format": ...}.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import time
 import urllib.request
 from pathlib import Path
 
-from myflow import digest, guard
+from myflow import asks, digest, guard
 from myflow.core import PROGRESS_KINDS, PROGRESS_NOTES, State, all_task_dirs, atomic_write, flocked, home, sha16
 
 FORMATS = ("json", "slack", "feishu", "wecom", "ntfy")
@@ -56,7 +58,7 @@ def config() -> dict:
 def _usable(cfg: dict) -> bool:
     """Say how to configure when the webhook is missing or its format unknown."""
     if not cfg["url"]:
-        print("没有配置通知地址。mf watch 把需要人处理的告警（严重 / 需要你 / 空转）推到一个 webhook，任选一种配置：\n"
+        print("没有配置通知地址。mf watch 把需要人处理的告警（严重 / 需要你 / 空转 / 默认答案生效）推到一个 webhook，任选一种配置：\n"
               f"  环境变量：export MF_NOTIFY_URL=<webhook 地址> MF_NOTIFY_FORMAT=<{'|'.join(FORMATS)}>（默认 json）\n"
               f"  文件 {config_path()}：{{\"url\": \"<webhook 地址>\", \"format\": \"feishu\"}}（环境变量优先）\n"
               "  json / slack 发 {\"text\": …}，feishu / wecom 发各自群机器人的文本消息，ntfy 发纯文本\n"
@@ -167,6 +169,8 @@ def scan(cfg: dict, repeat_s: float, now=None) -> list:
                 st = State(d)
                 if st.done():
                     continue
+                if asks.apply_due(d, now):  # 用户 12-21 (A1): pushed below as the ask alert timeout_default
+                    st = State(d)
                 due = due_alerts(st, now)
             except Exception as e:  # one unreadable task must not stop the watch over the others
                 print(f"[mf watch] {d}：读取失败，跳过（{e!r}）", file=sys.stderr, flush=True)
@@ -225,7 +229,7 @@ def cmd_watch(a) -> int:
     if not a.once:  # main() replaced nohup's SIG_IGN: closing the terminal it was started from must not end it
         signal.signal(signal.SIGHUP, signal.SIG_IGN)
     print(f"mf watch：每 {a.interval_s:g} 秒检查所有未完成的任务，严重 / 需要你的告警，以及空转（没有 mf 作业在跑、也不在等你时"
-          f"超过 budget.heartbeat_min 没有任何事件）推到 {cfg['format']} webhook"
+          f"超过 budget.heartbeat_min 没有任何事件）、问题超时按默认答案生效，推到 {cfg['format']} webhook"
           f"（同一条 {a.repeat_h:g} 小时内只推一次，消失后再出现会重新推）"
           + (f"；每 {a.digest_h:g} 小时推一次各任务的简报（mf digest，与上次推送相同就不推）" if a.digest_h > 0 else ""),
           flush=True)
@@ -267,8 +271,9 @@ def cmd_notify(a) -> int:
 def add_parser(cmd_factory) -> None:
     s = cmd_factory("watch", cmd_watch, "push the alerts that need a person (crit / ask; an idle orchestrator: no "
                                         "event for budget.heartbeat_min while no mf job runs and nothing waits for the "
-                                        "user) of all unfinished tasks to a webhook (MF_NOTIFY_URL or "
-                                        "<home>/notify.json); runs until stopped")
+                                        "user; a question taken by its default answer after ask.default_min minutes, "
+                                        "which each pass records) of all unfinished tasks to a webhook (MF_NOTIFY_URL "
+                                        "or <home>/notify.json); runs until stopped")
     s.add_argument("--interval-s", type=float, default=60, help="seconds between scans (default 60)")
     s.add_argument("--repeat-h", type=float, default=2,
                    help="push an alert that lasts again after this many hours (default 2)")

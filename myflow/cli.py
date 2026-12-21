@@ -23,7 +23,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from myflow import __version__, golden, guard, kb, render
+from myflow import __version__, asks, golden, guard, kb, render
 from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, MfError, MfRefused, State,
                          append_event, atomic_write, audit_chain, contract_hash, file_hash, flocked, gate_key, geomean,
                          get_key, goalposts, lang_rule, refreezes, register, registry, save_task, set_key, sha16,
@@ -320,6 +320,11 @@ def cmd_set(a):
             raise MfError(f"expected key=value, got {item!r}")
         k, v = item.split("=", 1)
         pairs.append((k.strip(), _parse_value(v)))
+    asks.check_set(pairs)
+    bad = [k for k, _ in pairs if asks.irreversible_key(k)] if a.by != "user" else []
+    why = asks.refusal(State(tdir), f"mf set {'、'.join(bad)}（改目标、度量契约或放宽验收）") if bad else None
+    if why:  # 用户 12-21 (A1)
+        raise MfRefused(why)
     for key, old, new, refreeze in _set(tdir, pairs, a.why or "", a.by):
         print(f"{key}: {json.dumps(old, ensure_ascii=False)} -> {json.dumps(new, ensure_ascii=False)}"
               + ("   ⚠ 已冻结：度量契约变了，需重新 mf freeze" if refreeze else ""))
@@ -344,6 +349,9 @@ def cmd_brief(a):
         text = text[:600] + "…"
     if (a.ask or a.gate) and a.lane:
         raise MfError("--ask / --gate are task-level (questions belong to the orchestrator), drop --lane")
+    default = (getattr(a, "default", None) or "").strip()  # 用户 12-21 (A1)
+    if default and not a.ask:
+        raise MfError("--default is the recommended answer of a question: use it with --ask")
     phase = "plan" if a.ask and st.freeze and st.phase in ("freeze", "survey") else st.phase
     if a.ask and phase == "plan" and st.freeze:
         from myflow import ms
@@ -365,13 +373,19 @@ def cmd_brief(a):
         g = st.gates.get(key)
         if not g or g.get("state") != "pending":
             raise MfError(f"no pending question '{key}'; pending: {[x['key'] for x in st.pending_gates()] or 'none'}")
-    append_event(tdir, "brief", text, lane=a.lane, by="agent", phase=phase, round=st.round, ask=a.ask)
+    append_event(tdir, "brief", text, lane=a.lane, by="agent", phase=phase, round=st.round, ask=a.ask,
+                 **({"default": default[:300]} if default and a.ask else {}))
     for key in a.gate or []:
         append_event(tdir, "gate.asked", "", by="agent", gate=key, via="chat")
         print(f"【{key}】已转达给用户；用户答复后：{MF} decide {st.id} --gate {key} \"<用户原话>\"")
     if a.ask:
         print(f"gate【{gate_key(phase, st.round)}】已挂起：请向用户展示这段 brief 并等待回复；"
               f"回复后：{MF} decide {st.id} --gate {gate_key(phase, st.round)} \"<用户原话>\"")
+        if default:
+            n = asks.default_min(st)
+            print(f"默认答案「{default[:120]}」：" + (f"{n:g} 分钟（ask.default_min）没答复就由 mf 按它记下决定、可撤回的工作照常继续；"
+                                                   "推送、再冻结、改目标、结束任务等不可撤回的操作仍等用户确认" if n > 0 else
+                                                   "ask.default_min=0：不会自动生效，只是标出来"))
     _after(tdir, a.lane)
 
 
@@ -402,8 +416,13 @@ def cmd_decide(a):
         extra["delegation_t"] = dl["t"]
     else:
         by = a.by or ("user" if gate else "agent")
-    append_event(tdir, "decide", " ".join(a.text).strip(), by=by, gate=gate, quote=quote, **extra)
+    with flocked(tdir / ".asks.lock"):  # 用户 12-21 (A1): never interleaved with a default answer being recorded
+        taken = State(tdir).timeouts.get(gate) or [] if gate else []
+        append_event(tdir, "decide", " ".join(a.text).strip(), by=by, gate=gate, quote=quote, **extra)
     print(f"decision recorded{(' for gate ' + gate) if gate else ''} (by {by})")
+    if taken and by == "user":
+        print(f"【{gate}】用户确认了按默认答案超时生效的决定（默认：{'；'.join('「' + x['text'][:120] + '」' for x in taken)}）："
+              "若与默认答案不同，撤回按默认做的部分")
     _after(tdir)
 
 
@@ -848,6 +867,10 @@ def cmd_freeze(a):
     tdir = task_dir_of(a.task)
     st = State(tdir)
     t = st.task
+    why = asks.refusal(st, "冻结后再冻结" + ("（--add-cases）" if getattr(a, "add_cases", False) else "")) if st.freeze \
+        else None
+    if why:  # 用户 12-21 (A1)
+        raise MfRefused(why)
     for key in ("correctness", "bench"):
         if not t["commands"].get(key):
             raise MfError(f"commands.{key} is empty; set it first (mf set {st.id} commands.{key}='...')")
@@ -2148,16 +2171,27 @@ def _needs_orchestrator(st: State) -> list:
 
 
 def cmd_await(a):
-    """Block until the orchestrator has to act, or --max-min passes. Records nothing (not agent activity).
+    """Block until the orchestrator has to act, or --max-min passes. Records nothing (not agent activity) but the
+    default answers whose time is up (用户 12-21, A1).
 
     Run it as a background command while sub-agents work: it returns when a gate needs relaying, the user left a
-    message, recorded progress is due to be reported, or an agent looks stuck / spinning."""
+    message, recorded progress is due to be reported, an agent looks stuck / spinning, or a question took its default
+    answer (by this loop, mf watch or any other command)."""
     tdir = task_dir_of(a.task)
     end = time.time() + a.max_min * 60
+    seen = {x["seq"] for x in State(tdir).unconfirmed()}
     while True:
+        asks.apply_due(tdir)
         st = State(tdir)
         if st.done():
             print(f"mf await {st.id}: 任务已完成")
+            return 0
+        new = [x for x in st.unconfirmed() if x["seq"] not in seen]
+        if new:
+            print(f"mf await {st.id}: 问题超时，已按默认答案继续（{len(new)} 项）——只做可撤回的部分，处理后再启动 mf await")
+            print("\n".join(f"  {asks.notice(x['gate'], x.get('min') or asks.default_min(st), x['text'])}" for x in new))
+            print(f"  推送、再冻结、改目标 / 度量契约 / 放宽验收、mf ms revoke、mf report --done 等不可撤回的操作仍等用户确认"
+                  f"（{MF} decide {st.id} --gate <key> \"<用户原话>\"）")
             return 0
         why = _needs_orchestrator(st)
         if why:
@@ -2227,6 +2261,13 @@ def cmd_status(a):
                 print(render.roadmap_text(st))
         _after(st.dir, a.lane)  # re-render; and what the reader must react to (messages, alerts)
         return
+    if not a.json:  # 用户 12-21 (A1): record what is due; --json only reads
+        for d in _dirs():
+            try:
+                for x in asks.apply_due(d):
+                    print(f"[mf] {d.name}：{asks.notice(x['gate'], x['min'], x['default'])}", file=sys.stderr)
+            except Exception as e:  # one task must not keep the overview from the others
+                print(f"[mf] ⚠ {d.name}：检查默认答案失败（{e!r}）", file=sys.stderr)
     states = [State(d) for d in _dirs()]
     if a.json:
         print(json.dumps([render.summary(s) for s in states], ensure_ascii=False, indent=1, default=str))
@@ -2393,6 +2434,9 @@ def cmd_report(a):
     tdir = task_dir_of(a.task)
     st = State(tdir)
     t = st.task
+    why = asks.refusal(st, "mf report --done（结束任务）") if a.done else None
+    if why:  # 用户 12-21 (A1)
+        raise MfRefused(why)
     cands = [v for v in st.verifies if v.get("verdict") in ("improved", "no_gain", "regression") and not v.get("against")
              and st.same_epoch(v)]
     if a.lane:
@@ -2700,6 +2744,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("text", nargs="*")
     s.add_argument("--digest", action="store_true", help="report what mf digest shows (printed for relaying to the user)")
     s.add_argument("--ask", action="store_true")
+    s.add_argument("--default", metavar="ANSWER",
+                   help="with --ask: the recommended answer (用户 12-21); after ask.default_min minutes (30) without the "
+                        "user's answer mf takes it (decide by=timeout), only reversible work goes on")
     s.add_argument("--gate", action="append", metavar="KEY", help="a pending question opened by mf that you just asked the user")
     s.add_argument("--lane")
 
@@ -2754,6 +2801,8 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--over-limit", metavar="QUOTE",
                    help="the user's words allowing a milestone beyond milestone.max_count (recorded)")
     s.add_argument("--ask", action="store_true")
+    s.add_argument("--default", metavar="ANSWER",
+                   help="with --ask: the recommended answer, taken after ask.default_min minutes without the user's")
     s = ms_cmd("bootstrap", "new operator: a worktree to build the functional milestones before the freeze")
     s.add_argument("task")
     s.add_argument("--from", dest="start")
@@ -2948,6 +2997,15 @@ def main(argv=None) -> int:
         args.cmd = tail
     if getattr(args, "cmd", None) == "freeze" and args.repeats is None:
         args.repeats = int(State(task_dir_of(args.task)).task["freeze"].get("repeats", 1))
+    if getattr(args, "task", None) and args.func not in (cmd_await, cmd_decide) and \
+            not (args.func is cmd_status and args.json):
+        try:  # 用户 12-21 (A1): what is due is recorded first (mf await does it in its loop; --json only reads)
+            for x in asks.apply_due(task_dir_of(args.task)):
+                print(f"[mf] {asks.notice(x['gate'], x['min'], x['default'])}", file=sys.stderr)
+        except MfError:
+            pass
+        except Exception as e:  # never in the way of the command itself
+            print(f"[mf] ⚠ 检查默认答案失败（{e!r}），照常执行", file=sys.stderr)
     try:
         return args.func(args) or 0
     except BrokenPipeError:  # e.g. `mf status | head`

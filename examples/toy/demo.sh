@@ -56,7 +56,7 @@ q set demo commands.correctness="python3 test_kernel.py" commands.bench="python3
   'scope.allow=["kernel.py"]' 'scope.protect=["bench.py","test_kernel.py"]' gpu.pool=none budget.max_no_improve=6 \
   freeze.idle_machine=false doc.entry=docs/ENTRY.md 'tests.paths=["test_kernel.py"]' \
   git.url="$W/remote.git" git.branch=mf/demo git.lang=zh --why "demo 配置（只用 CPU：冻结前不等整机 GPU 空闲）"
-q brief demo --ask "我理解：只改 kernel.py，用例与 bench 冻结；目标 1.5×，最多两个里程碑。问题：是否允许改数值顺序？"
+q brief demo --ask --default "不允许：输出逐位不变" "我理解：只改 kernel.py，用例与 bench 冻结；目标 1.5×，最多两个里程碑。问题：是否允许改数值顺序？"
 q decide demo --gate spec "确认；数值必须逐位不变；推送目标同意" --quote "可以，但必须逐位一致"
 q freeze demo  # bench once (its noise comes from the first acceptance measurement), golden rows, path fingerprints
 

@@ -848,6 +848,10 @@ def status_md(st: State) -> str:
     dfl = defaults_lines(st)
     if dfl:
         L += [f"## {dfl[0]}"] + [f"- {x}" for x in dfl[1:]] + [""]
+    if st.unconfirmed():  # 用户 12-21 (A1)
+        from myflow import asks
+        L += ["## 问题超时、已按默认答案继续，待你确认（只做了可撤回的部分；推送、再冻结、改目标等等你确认）"]
+        L += [f"- {x}" for x in asks.pending_lines(st)] + [f"确认或改：`mf decide {st.id} --gate <key> \"<你的答复>\"`", ""]
     fz = st.freeze or {}
     base = f"{len(fz.get('baseline', {}))} cases {base_noise_txt(st)} · {gpu_txt(fz.get('gpu'), fz.get('gpus'))} · " \
            f"{str(fz.get('base', ''))[:9]}" if fz else "未冻结"

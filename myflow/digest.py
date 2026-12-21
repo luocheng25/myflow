@@ -122,9 +122,13 @@ def lines(st: State, t0: float) -> list:
         ("自测", _self_tests(st, t0)), ("方案卡", _cards(st, t0)), ("⚠ 违反禁忌", _forbidden(st, t0)),
         ("⚠ 资源", _resources(st, t0)), ("⚠ 回退", _regressions(st, t0)), ("里程碑", _milestones(st, t0))) if xs]
     out = [f"{label}：" + "；".join(xs) for label, xs in items] or ["无新进展"]
-    gates = [f"【{g['key']}】{(g.get('brief') or '')[:60]}" for g in st.pending_gates()]
+    gates = [f"【{g['key']}】{(g.get('brief') or '')[:60]}" + (f"（默认：{g['default'][:40]}）" if g.get("default") else "")
+             for g in st.pending_gates()]
     if gates:
         out.append("等你决定：" + "；".join(gates))
+    taken = [f"【{x['gate']}】默认「{x['text'][:50]}」" for x in st.unconfirmed()]  # 用户 12-21 (A1)
+    if taken:
+        out.append("已按默认答案继续、待你确认：" + "；".join(taken))
     if len(out) > MAX_LINES:
         out = out[:MAX_LINES - 1] + [" ｜ ".join(out[MAX_LINES - 1:])]
     return [_cut(x) for x in out]

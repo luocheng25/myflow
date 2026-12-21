@@ -14,7 +14,7 @@ from myflow.core import (LANG_ZH, MS_TERMINAL, PHASES, audit_chain, file_hash, f
 
 LEVELS = ["crit", "ask", "warn", "info"]
 PHASE_HOURS = {"spec": 4, "survey": 4, "plan": 3}
-ORCHESTRATOR_ONLY = ("gate_unasked", "no_report")  # only the orchestrator talks to the user
+ORCHESTRATOR_ONLY = ("gate_unasked", "no_report", "timeout_default")  # only the orchestrator talks to the user
 
 
 def _measured(v: dict) -> str:
@@ -134,13 +134,17 @@ def alerts(st, now=None) -> list:
     if dl:
         add("info", "delegated", f"用户授权至 {time.strftime('%m-%d %H:%M', time.localtime(dl['until']))}：需要确认的问题按默认值"
                                  f"（推荐项）决定，已代决 {len(st.default_decisions())} 项（看板“按默认值代你决定”）")
+    from myflow import asks
+    dmin = asks.minutes(t)
     for pg in st.pending_gates():
         wait = now - (pg.get("t") or now)
         if pg.get("asked_t"):
             how = f"（{_age(now - pg['asked_t'])} 前已经通过 {pg.get('asked_via') or 'brief'} 问过你）"
         else:
             how = f"（mf 已挂起 {_age(wait)}，agent 尚未转达给你）"
-        add("ask", "gate", f"等待你确认【{pg['key']}】{how}：{pg.get('brief', '')[:160]}")
+        dft = (f"（默认答案：{pg['default'][:80]}" + (f"；{dmin:g} 分钟不答复就按它继续，只做可撤回的部分）" if dmin > 0 else "）")
+               if pg.get("default") else "")  # 用户 12-21 (A1)
+        add("ask", "gate", f"等待你确认【{pg['key']}】{how}：{pg.get('brief', '')[:160]}{dft}")
         if dl:  # the user is away and said: decide by the defaults
             add("crit" if wait > 1800 else "warn", "gate_unasked",
                 f"【{pg['key']}】需要确认：用户授权期内由编排者按默认值决定（仅编排者处理）：mf decide {st.id} --gate {pg['key']} "
@@ -149,6 +153,8 @@ def alerts(st, now=None) -> list:
             add("crit" if wait > 1800 else "warn", "gate_unasked",
                 f"【{pg['key']}】需要用户确认，但编排者 {_age(wait)} 还没问用户（仅编排者处理）：现在就在对话里问用户，"
                 f"不要攒到后面；问完运行 mf brief {st.id} --gate {pg['key']} \"<问了什么>\"")
+    for x in st.unconfirmed():  # 用户 12-21 (A1): taken by the default answer; the user's answer still counts
+        add("ask", "timeout_default", asks.notice(x["gate"], x.get("min") or dmin, x["text"][:160]))
     for s in st.unacked():
         age = now - s["t"]
         lvl = "warn" if age > 600 else "info"
@@ -427,8 +433,11 @@ def direction(st, now=None) -> list:
         unp = [m["id"] for m in closed if not m.get("pushed")]
         if unp:
             waiting = any(k.startswith("push:") and g.get("state") == "pending" for k, g in st.gates.items())
-            sig("unpushed", "未推送", "info" if waiting else "warn",
-                f"{', '.join(unp)} 已收尾未推送" + ("：等你确认推送目标" if waiting else f"：mf ms push {st.id} 重试"))
+            held = bool(st.unconfirmed())  # 用户 12-21 (A1): a push waits for the defaults taken to be confirmed
+            sig("unpushed", "未推送", "info" if waiting or held else "warn",
+                f"{', '.join(unp)} 已收尾未推送" + ("：等你确认推送目标" if waiting else
+                                                  "：等你确认按默认答案超时生效的决定后再推" if held else
+                                                  f"：mf ms push {st.id} 重试"))
         else:
             sig("unpushed", "未推送", "ok")
     return out

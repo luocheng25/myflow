@@ -90,6 +90,10 @@
     "integrate": "notify",
     "report": "notify"
   },
+  "ask": {
+    "_doc": "default_min (用户 12-21: 30): a question asked with a default answer (mf brief <id> --ask --default \"<recommended answer>\" \"<question>\"; mf ms plan ... --ask --default \"...\") takes it after this many minutes without the user's answer: mf records decide by=\"timeout\" (the gate counts as approved, only reversible work goes on), mf await returns, mf watch pushes it; irreversible steps wait until the user confirms (mf decide --gate <key>): any push, a re-freeze (--add-cases too), mf ms revoke, mf report --done, mf set of goal / contract / tolerance keys; a spec gate taken this way does not approve the push target. 0 = never on its own (the default is only shown). Not part of the measurement contract.",
+    "default_min": 30
+  },
   "survey": {
     "repos": [
       "/opt/aiter",

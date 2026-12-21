@@ -173,6 +173,101 @@ class FlowTest(Base):
         self.ok("ms", "plan", "t1", "M9", "--title", "docs", "--type", "maint", "--hours", "1", "--why", "asked for")
         self.assertEqual((self.st().phase, self.st().round, self.st().done()), ("plan", 2, False))
 
+    def test_default_answers_pile_up_and_never_overrule_the_user(self):
+        """用户 12-21 (A1): two questions on one gate taken by their defaults stay listed until the user's answer confirms
+        both (and names both); the user's answer never lands between a default's check and its record (one lock);
+        ask.default_min is minutes: mf set refuses anything else, a hand-edited value counts as 30 and breaks nothing."""
+        from unittest import mock
+        from myflow import asks
+        tdir = self.ready(confirm=False)
+        self.ok("brief", "t1", "--ask", "--default", "按 1.5× 做", "目标 1.5× 对吗？")
+        t0 = time.time()
+        asks.apply_due(tdir, t0 + 31 * 60)
+        self.ok("brief", "t1", "--ask", "--default", "只做 bf16", "要不要 fp8？")
+        asks.apply_due(tdir, t0 + 62 * 60)
+        st = self.st()
+        self.assertEqual([(x["gate"], x["text"]) for x in st.unconfirmed()], [("spec", "按 1.5× 做"), ("spec", "只做 bf16")])
+        self.assertIn("【spec】默认「按 1.5× 做」", asks.refusal(st, "推送"))
+        self.assertIn("「按 1.5× 做」；「只做 bf16」", self.ok("decide", "t1", "--gate", "spec", "都对"))
+        self.assertEqual(self.st().unconfirmed(), [])
+        self.ok("brief", "t1", "--ask", "--default", "继续", "还有吗？")
+        real, proc = asks.State, []
+
+        def racing(d):  # apply_due's second read is under its lock: the user answers right after it
+            st = real(d)
+            if proc == [] and st.pending_gates():
+                proc.append(None)
+            elif proc == [None]:
+                proc[0] = subprocess.Popen([str(ROOT / "bin" / "mf"), "decide", "t1", "--gate", "spec", "不，停"],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(1.5)
+            return st
+
+        with mock.patch.object(asks, "State", racing):
+            asks.apply_due(tdir, time.time() + 31 * 60)
+        self.assertEqual(proc[0].wait(timeout=60), 0)
+        st = self.st()
+        self.assertEqual([(d["by"], d["text"]) for d in st.decisions[-2:]], [("timeout", "继续"), ("user", "不，停")])
+        self.assertEqual((st.unconfirmed(), st.gates["spec"]["by"]), ([], "user"))
+        rc, out = mf("set", "t1", "ask.default_min=30m")
+        self.assertEqual(rc, 2, out)
+        self.assertIn("ask.default_min 是分钟数", out)
+        task = json.loads((tdir / "task.json").read_text())
+        task["ask"]["default_min"] = "30m"
+        (tdir / "task.json").write_text(json.dumps(task))
+        self.ok("status", "t1")
+        self.ok("set", "t1", "ask.default_min=10")
+
+    def test_a_question_takes_its_default_answer_after_ask_default_min(self):
+        """用户 12-21 (A1): mf brief --ask --default; ask.default_min (30) minutes without the user's answer and mf records
+        decide by="timeout" (once, whoever looks first: mf watch, mf await, any command), the gate counts as approved and
+        reversible work goes on; pushed at ask level until the user confirms; mf status and mf digest list it; a spec gate
+        taken that way does not approve the push target; the user's mf decide confirms it; 0 = never on its own."""
+        from unittest import mock
+        from myflow import asks, ms, notify
+        tdir = self.ready(confirm=False)
+        self.ok("set", "t1", "git.url=/nowhere/remote.git", "git.branch=feat/t1")
+        out = self.ok("brief", "t1", "--ask", "--default", "按 1.5× 做", "目标 1.5× 对吗？")
+        self.assertIn("默认答案「按 1.5× 做」：30 分钟（ask.default_min）没答复就由 mf 按它记下决定", out)
+        gate = self.st().gates["spec"]
+        self.assertEqual((gate["state"], gate["default"]), ("pending", "按 1.5× 做"))
+        self.assertIn("（默认答案：按 1.5× 做；30 分钟不答复就按它继续，只做可撤回的部分）",
+                      " ".join(a["msg"] for a in guard.alerts(self.st())))
+        rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x")
+        self.assertEqual(rc, 3, out)  # still waiting
+        t0, sent = time.time(), []
+        cfg = {"url": "https://hooks.example/x", "format": "json"}
+        with mock.patch.object(notify, "send", lambda text, cfg=None: sent.append(text) or True):
+            notify.scan(cfg, 7200, t0 + 29 * 60)
+            self.assertEqual(self.st().unconfirmed(), [])
+            pushed = [al["code"] for _, al, _ in notify.scan(cfg, 7200, t0 + 31 * 60)]  # mf watch takes it
+        self.assertIn("timeout_default", pushed)  # (and stale: nobody did anything for 31 minutes)
+        self.assertTrue(any(x.startswith("mf t1：【spec】30 分钟未答复，已按默认答案继续（只做可撤回的部分）：按 1.5× 做；"
+                                         "你的答复仍然有效\n需要你") for x in sent), sent)
+        self.assertEqual(asks.apply_due(tdir, t0 + 40 * 60), [])  # once
+        st = self.st()
+        self.assertEqual([(d["by"], d["text"]) for d in st.decisions], [("timeout", "按 1.5× 做")])
+        self.assertEqual((st.gates["spec"]["state"], st.gates["spec"]["by"]), ("approved", "timeout"))
+        self.assertNotIn(ms.spec_push_key(st), st.gates)  # the push target stays the user's to approve
+        self.ok("try", "t1", "--lane", "L1", "--idea", "reversible work goes on")
+        self.assertIn("已按默认答案继续、待你确认：【spec】默认「按 1.5× 做」", self.ok("digest", "t1"))
+        self.assertIn("问题超时、已按默认答案继续，待你确认", render.status_md(self.st()))
+        out = self.ok("decide", "t1", "--gate", "spec", "对，1.5×", "--quote", "对")
+        self.assertIn("若与默认答案不同，撤回按默认做的部分", out)
+        st = self.st()
+        self.assertEqual((st.unconfirmed(), st.gates[ms.spec_push_key(st)]["state"]), ([], "approved"))
+        # mf await returns when a default answer takes effect (here after 0.06 s)
+        self.ok("set", "t1", "ask.default_min=0.001")
+        self.ok("brief", "t1", "--ask", "--default", "继续", "要不要加一档？")
+        out = self.ok("await", "t1", "--max-min", "0.5", "--poll-s", "0.05")
+        self.assertIn("问题超时，已按默认答案继续（1 项）", out)
+        self.assertIn("【spec】0.001 分钟未答复，已按默认答案继续（只做可撤回的部分）：继续", out)
+        self.ok("decide", "t1", "--gate", "spec", "好")
+        self.ok("set", "t1", "ask.default_min=0")  # 0: the default is only shown
+        self.ok("brief", "t1", "--ask", "--default", "不加", "还要不要？")
+        self.assertEqual(asks.apply_due(tdir, time.time() + 9999), [])
+        self.assertIn("（默认答案：不加）", " ".join(a["msg"] for a in guard.alerts(self.st())))
+
     def test_lane_writes_an_approach_card_before_it_tries(self):
         """用户 12-20: mf try waits for the lane's approach card (≤15 non-empty lines, recorded in full); one that adds a
         new kernel opens gate approach:<lane> (relayed by the orchestrator, or decided by the default under a delegation)

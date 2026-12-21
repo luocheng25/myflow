@@ -107,6 +107,10 @@ DEFAULTS = {
     # only "ask" has an effect: that phase waits for the user's answer (mf brief --ask, then mf decide); any other
     # value (notify) is the same as leaving the key out
     "gates": {"spec": "ask", "plan": "ask", "integrate": "notify", "report": "notify"},
+    # default_min (用户 12-21, A1): a question asked with a default answer (mf brief --ask --default, mf ms plan --ask
+    # --default) takes it after this many minutes without the user's answer (decide by="timeout"; only reversible work
+    # goes on, myflow/asks.py); 0 = never on its own, the default is only shown. Not part of the contract
+    "ask": {"default_min": 30},
     "survey": {"repos": []},
     # milestones (docs/DESIGN.md): the push target (url + branch) is approved with the requirements (spec gate), else
     # at the first push; push=ask asks at every push
@@ -491,11 +495,13 @@ class State:
         self.revoked = []  # closed milestones taken back (mf ms revoke); their ids can be planned again
         self.bootstrap = None
         self.delegation = None  # user: "decide by the defaults until <time>" (mf decide --delegate)
+        self.timeouts = {}  # 用户 12-21 (A1): gate -> its decisions taken by default answers, until the user confirms
         self.checks = {}  # correctness passes in clean worktrees, by code+tests key (user request 11-22: run once)
         self.teachbacks = []  # mf teachback prep / check records, in order
         self.progress_ts, self.last_report_t = [], None
         self.created_t = self.events[0]["t"] if self.events else time.time()
-        worker = [e["t"] for e in self.events if e.get("by") != "user"]  # user messages are not agent liveness
+        # user messages are not agent liveness, nor is mf taking a default answer on a timeout (用户 12-21)
+        worker = [e["t"] for e in self.events if e.get("by") not in ("user", "timeout")]
         self.last_agent_t = worker[-1] if worker else self.created_t
         self.corrupt = 0
         self.now = None
@@ -520,7 +526,8 @@ class State:
                 # push-replace) still has to be relayed to the user by the orchestrator (mf brief --gate)
                 self.gates[gate_key(item["phase"], item["round"])] = {
                     "state": "pending", "brief": item["text"], "t": ev["t"], "phase": item["phase"],
-                    "asked_t": ev["t"] if ev["by"] != "mf" else None}
+                    "asked_t": ev["t"] if ev["by"] != "mf" else None,
+                    **({"default": d["default"]} if d.get("default") else {})}  # 用户 12-21 (A1)
         elif k == "gate.asked":
             g = self.gates.get(d.get("gate"))
             if g:
@@ -534,6 +541,10 @@ class State:
             item = {"t": ev["t"], "text": ev.get("title", ""), "by": ev["by"], "gate": d.get("gate"),
                     "quote": d.get("quote", ""), "spec_hash": d.get("spec_hash")}
             self.decisions.append(item)
+            if ev["by"] == "timeout" and item["gate"]:  # 用户 12-21 (A1): taken by the default answer
+                self.timeouts.setdefault(item["gate"], []).append(dict(item, seq=ev["seq"], min=d.get("default_min")))
+            elif ev["by"] == "user" and item["gate"]:  # the user's answer confirms it (or overrules it)
+                self.timeouts.pop(item["gate"], None)
             if d.get("push_key"):  # the push target was part of the requirements the user approved
                 self.gates[d["push_key"]] = {"phase": "push", "brief": "推送目标随需求一起确认", "state": "approved",
                                              "decision": item["text"], "by": ev["by"], "t": ev["t"], "t_dec": ev["t"],
@@ -777,6 +788,10 @@ class State:
         """The user's standing delegation (mf decide --delegate) if still in force: questions are decided by the defaults."""
         d = self.delegation
         return d if d and (now if now is not None else time.time()) < d["until"] else None
+
+    def unconfirmed(self) -> list:
+        """用户 12-21 (A1): decisions mf took by a default answer on a timeout that the user has not confirmed yet."""
+        return sorted((x for xs in self.timeouts.values() for x in xs), key=lambda x: x["seq"])
 
     def default_decisions(self) -> list:
         """Decisions taken by the defaults under the latest delegation: what the user should look over."""

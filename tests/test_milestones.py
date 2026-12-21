@@ -1129,6 +1129,42 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(log.count("\n- A"), 1)  # only what came after M1's prep
         self.assertIn("- A18 1.6 → 1.", log)
 
+    def test_irreversible_steps_wait_for_the_user_to_confirm_a_default(self):
+        """用户 12-21 (A1): while a decision taken by a default answer is unconfirmed, the irreversible steps wait: any push
+        (mf ms push; mf ms close keeps the milestone and leaves its push), a re-freeze (--add-cases too), mf ms revoke,
+        mf report --done, mf set of goal / contract / tolerance keys (the user's own mf set --by user goes); reversible
+        work goes on; the user's mf decide confirms it."""
+        from myflow import asks
+        tdir, wt, c1 = self.milestone1()  # M1 closed and pushed, M2 planned
+        self.ok("brief", "t1", "--ask", "--default", "M2 做 prefetch", "M2 做 prefetch 还是 tile？")
+        key = self.st().pending_gates()[0]["key"]
+        self.assertEqual([x["gate"] for x in asks.apply_due(tdir, time.time() + 31 * 60)], [key])
+        self.ok("lane", "new", "t1", "L2", "--direction", "prefetch")  # reversible work goes on
+        self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
+        self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
+        self.ok("ms", "prep", "t1", "M2", "--lane", "L2")
+        self.review("t1", "M2", tdir, wt)
+        out = self.ok("ms", "close", "t1", "M2", "--next", "done")
+        self.assertIn(f"⏸ 没有推送：推送不可撤回，要等用户确认按默认答案超时生效的决定：【{key}】默认「M2 做 prefetch」", out)
+        self.assertEqual((self.st().milestones["M2"]["status"], self.st().milestones["M2"]["pushed"]), ("done", False))
+        for args, what in ((("ms", "push", "t1"), "推送"), (("freeze", "t1"), "冻结后再冻结"),
+                           (("freeze", "t1", "--add-cases"), "冻结后再冻结（--add-cases）"),
+                           (("ms", "revoke", "t1", "M2", "--why", "x"), "撤销 M2（集成分支回退、删 tag）"),
+                           (("report", "t1", "--done"), "mf report --done（结束任务）"),
+                           (("set", "t1", "metric.target=1.3"), "mf set metric.target（改目标、度量契约或放宽验收）"),
+                           (("set", "t1", "tests.golden_growth=5"), "mf set tests.golden_growth（改目标、度量契约或放宽验收）"),
+                           (("set", "t1", "commands.bench=python3 bench.py --all"),
+                            "mf set commands.bench（改目标、度量契约或放宽验收）")):
+            rc, out = mf(*args)
+            self.assertEqual(rc, 3, (args, out))
+            self.assertIn(f"{what}不可撤回，要等用户确认", out)
+            self.assertIn("mf decide t1 --gate <key>", out)
+        self.ok("set", "t1", "doc.max_lines=200")  # nothing irreversible
+        self.ok("set", "t1", "metric.min_improve=0.03", "--by", "user")  # the user's own word
+        self.assertIn("若与默认答案不同，撤回按默认做的部分", self.ok("decide", "t1", "--gate", key, "做 prefetch"))
+        self.assertIn("已推送 M2", self.ok("ms", "push", "t1"))
+        self.ok("report", "t1", "--done")
+
     def test_report_states_the_shipped_milestone_not_the_best_verify(self):
         """The final result is the latest closed milestone's cumulative verify (the code that was pushed); a faster
         verify that never closed (or a later milestone traded speed away with approval) is only mentioned."""

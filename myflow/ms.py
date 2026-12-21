@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from pathlib import Path, PurePosixPath
 
-from myflow import cli, docgen, golden, guard, render
+from myflow import asks, cli, docgen, golden, guard, render
 from myflow.core import (DEFAULTS, LANG_ZH, MS_TERMINAL, PASS, PKG_ROOT, MfError, MfRefused, State, append_event,
                          atomic_write, cjk_share, file_hash, gate_key, lang_rule, sha16, task_dir_of, verify_valid)
 from myflow.gitops import (DEFAULT_IGNORE, commit_tree, delete_tag, ensure_worktree, git, github_web, is_ancestor,
@@ -1435,6 +1435,8 @@ def cmd_plan(a):
         raise MfRefused(f"{a.id} 正在收尾，计划卡不能再改（类型、验收会影响收尾要求）：先 mf ms drop，再用新编号计划")
     if not m and not a.title:
         raise MfError("--title is required for a new milestone")
+    if (getattr(a, "default", None) or "").strip() and not a.ask:
+        raise MfError("--default is the recommended answer of the plan question: use it with --ask")
     if getattr(a, "docs", False) and not (a.final or (m or {}).get("final")):
         raise MfError("--docs goes with --final: the last milestone writes the entry document and kernels.md when the task "
                       "has a new kernel, pipeline or dispatch structure")
@@ -1475,9 +1477,15 @@ def cmd_plan(a):
         mine = [x for x in st.milestones.values() if x["status"] == "planned" and x.get("round") == st.round]
         text = f"R{st.round} 计划：" if st.freeze else "功能版计划："
         text += "；".join(plan_line(x) for x in mine)
-        append_event(tdir, "brief", text[:600], by="agent", phase=phase, round=st.round, ask=True)
+        default = (getattr(a, "default", None) or "").strip()  # 用户 12-21 (A1)
+        append_event(tdir, "brief", text[:600], by="agent", phase=phase, round=st.round, ask=True,
+                     **({"default": default[:300]} if default else {}))
         print(f"gate【{key}】已挂起：把计划卡给用户看并等待回复；回复后 "
               f"{cli.MF} decide {st.id} --gate {key} \"<用户原话>\"")
+        if default:
+            n = asks.default_min(st)
+            print(f"默认答案「{default[:120]}」：" + (f"{n:g} 分钟（ask.default_min）没答复就按它继续，只做可撤回的部分"
+                                                   if n > 0 else "ask.default_min=0：不会自动生效"))
     cli._after(tdir)
 
 
@@ -2084,6 +2092,11 @@ def push_pending(st: State, strict: bool = True) -> str:
             append_event(st.dir, "brief", f"请确认推送目标：{url} 分支 {br}（含 tag {', '.join(tag_name(st, i) for i in ids)}）。{later}。",
                          by="mf", phase=key, round=st.round, ask=True)
         return (f"⏸ 需要用户确认推送目标【{key}】：{url} · 分支 {br}。{relay_hint(st, key)}；批准后 {cli.MF} ms push {st.id}")
+    why = asks.refusal(st, "推送")
+    if why:  # 用户 12-21 (A1): mf ms push refuses; mf ms close keeps the milestone and leaves the push
+        if strict:
+            raise MfRefused(why)
+        return f"⏸ 没有推送：{why}；确认后 {cli.MF} ms push {st.id}"
     repo, last = _repo(st), st.last_ms_commit
     local = ref_sha(repo, f"refs/heads/{int_branch(st)}")
     tags = [m["close"]["tag"] for m in st.closed_ms]
@@ -2179,6 +2192,9 @@ def cmd_revoke(a):
         raise MfRefused(f"只能撤销最近收尾的里程碑（现在是 {st.last_ms['id']}）：后面的里程碑建在它上面，先撤销后面的")
     if st.open_ms:
         raise MfRefused(f"{st.open_ms['id']} 正在收尾：先收尾或 mf ms drop")
+    why = asks.refusal(st, f"撤销 {a.id}（集成分支回退、删 tag）")
+    if why:  # 用户 12-21 (A1)
+        raise MfRefused(why)
     close = m["close"]
     if st.freeze and st.freeze["t"] > close["t"]:
         raise MfRefused("冻结基线是在这个里程碑之后建立的：撤销会让基线和验收值失效。先和用户确认，再撤销并重新冻结")

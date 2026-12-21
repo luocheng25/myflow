@@ -465,10 +465,12 @@ def auto_phase(st: State, phase: str, why: str) -> None:
 # ---------------------------------------------------------------- measurement
 
 
-def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, timeout: int, cases=None) -> dict:
+def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, timeout: int, cases=None,
+           refs: bool = False) -> dict:
     """One frozen bench invocation with idle gates around it. Raw log + parsed metrics stay in out_dir. cases (用户
     12-20): time only these, MF_CASES=<a,b,...> tells the bench; a bench that ignores it times all, and mf keeps only
-    these (res["cases"])."""
+    these (res["cases"]). refs (用户 12-21): MF_REFS=1, the bench also times its reference implementation (MF_REF):
+    the freeze's runs only."""
     t = st.task
     cmd = t["commands"].get(cmd_key)
     if not cmd:
@@ -478,6 +480,8 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
     env = build_env(t, ctx)
     if cases is not None:
         env["MF_CASES"] = ",".join(sorted(cases))
+    if refs:
+        env["MF_REFS"] = "1"
     target = lease.gpus if len(lease.gpus) > 1 else lease.gpu  # a multi-GPU lease gates every GPU
     before = gate_snapshot(target, t["gpu"], settle_s=float(t["gpu"].get("settle_s", 30)))
     hook_rc = None
@@ -851,7 +855,7 @@ def _freeze_bench(st: State, a, ctx: dict, run_dir: Path, timeout: int, cases=No
     with Lease(_pool(st), exclusive=True, who=_who(st, "_baseline", "freeze"), gpu_cfg=t["gpu"], prefer=a.gpu,
                wait_s=t["gpu"].get("wait_s", 3600)) as L:
         for i in range(a.repeats):
-            b = _bench(st, ctx, "bench", L, run_dir / f"bench{i + 1}", timeout, cases=cases)
+            b = _bench(st, ctx, "bench", L, run_dir / f"bench{i + 1}", timeout, cases=cases, refs=True)
             envs.append({"arm": f"第 {i + 1} 遍", "env": b.get("env") or {}, "kernels": b.get("kernels")})
             if b["rc"] != 0 or b["timeout"]:
                 raise MfError(f"bench failed on baseline (rc={b['rc']}): {b['log']}\n{tail(b['log'])}")
@@ -960,7 +964,7 @@ def cmd_freeze(a):
                  correctness_log=c["log"], **({"golden": gold} if gold else {}), **({"fp": fps} if fps is not None else {}),
                  **({"env": fz_env} if fz_env else {}),
                  **({"env_mismatch": f"测量环境不一致：{env_bad}"} if env_bad else {}),
-                 **({"kernels": kernels} if kernels else {}), **extra)
+                 **({"kernels": kernels} if kernels else {}), refs=True, **extra)  # refs (用户 12-21): MF_REFS=1
     st = State(tdir)
     if fps is not None:
         fp_store(st, base, fps, run_dir / "fingerprint" / "out.log")
@@ -1489,7 +1493,8 @@ def _try_locked(a, st: State, ln: dict, kind: str):
                  if fpi["same"] else ""))
     if data.get("per_case"):
         print(f"  cases: {_cases_line(data['per_case'])}")
-        line = render.perf_line(st, render.perf_of(st, [data["bench"]["log"]])) if data.get("bench") else ""
+        fill = kind != "quick" and render.fills_ref(st)  # 用户 12-21: the reference numbers come from the freeze
+        line = render.perf_line(st, render.perf_of(st, [data["bench"]["log"]], fill)) if data.get("bench") else ""
         if line:
             print(f"  对照 / 吞吐: {line}")
     if data.get("slower"):
@@ -1767,7 +1772,7 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
                 data["redone"] = info["redone"]
             if carried:
                 data["carried"] = sorted(carried)
-            for key in ("sentinels", "fp_distrust", "refined", "weight0"):
+            for key in ("sentinels", "fp_distrust", "refined", "weight0", "no_ref"):
                 if info.get(key):
                     data[key] = info[key]
             if info.get("fp_distrust"):  # 用户 12-21 (B3)
@@ -1905,6 +1910,8 @@ def _record_verify(st: State, lane, at: dict, data: dict, verdict, reason, again
         print(f"  {render.W0_CELL}：{len(w0)} 个 case（{'、'.join(w0[:6])}{' …' if len(w0) > 6 else ''}），只靠功能用例与路径指纹")
     if data.get("regressed"):
         print(f"  ⚠ 变慢超阈值的 case: {', '.join(data['regressed'][:8])}")
+    if data.get("no_ref"):  # 用户 12-21
+        print("  没有 MF_REF：不查机器状态")
     print(f"  run {run_dir}")
 
 
@@ -2053,6 +2060,9 @@ def _rounds(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int
                 have.update({c: 1 for c in sent})
                 carried = {}
     info.update(carried=carried, redone=redone, **({"weight0": w0} if w0 else {}))
+    ran = [x for x in arms if x["rc"] == 0 and x["gate_ok"]]
+    if ran and not any(isinstance(x.get("regime"), (int, float)) for x in ran):
+        info["no_ref"] = True  # 用户 12-21: the reference is timed only at the freeze: no machine-state check
     return verdict, reason, arms, info
 
 
@@ -2121,7 +2131,7 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
                 common["redone"] = info["redone"]
             if carried:
                 common.update(carried=sorted(carried), carried_v=carry["v"])
-            for key in ("sentinels", "fp_distrust", "refined", "weight0"):
+            for key in ("sentinels", "fp_distrust", "refined", "weight0", "no_ref"):
                 if info.get(key):
                     common[key] = info[key]
             if info.get("fp_distrust"):  # 用户 12-21 (B3)

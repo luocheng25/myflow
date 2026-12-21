@@ -1074,6 +1074,7 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual({c: fz["baseline"][c] for c in fz0["baseline"]}, fz0["baseline"])
         self.assertAlmostEqual(fz["baseline"]["huge"], 3000, delta=30)
         self.assertIn("# MF_CASES=huge", (Path(fz["run"]) / "bench1" / "out.log").read_text())
+        self.assertEqual(sorted(render.frozen_refs(self.st())), ["huge", "large", "medium", "small"])  # carried: earlier
         self.ok("set", "t1", f"commands.fingerprint=python3 {fp} medium")  # the fingerprint of medium changed
         out = self.ok("freeze", "t1", "--add-cases")
         self.assertIn("沿用 3 个 case（指纹未变），计时 1 个（新增 0、指纹变了 1）", out)
@@ -2058,6 +2059,16 @@ class CliAndDirectionTest(Base):
         with mock.patch.object(cli, "_bench", fake_bench), mock.patch.object(cli.time, "sleep"):
             r = cli._bench_steady(st, {}, None, self.tmp / "v" / "06A", 60, {}, [])  # no MF_REF at freeze: no check
         self.assertNotIn("regime", r)
+
+        def no_ref_bench(st_, ctx, key, lease, out_dir, timeout, cases=None):  # 用户 12-21: MF_REF at the freeze only
+            out_dir.mkdir(parents=True, exist_ok=True)
+            (out_dir / "out.log").write_text("MF_METRIC case=c0 value=1 unit=us\n")
+            return {"rc": 0, "timeout": False, "gate_ok": True, "log": str(out_dir / "out.log"), "metrics": {"c0": 1.0}}
+
+        redone = []
+        with mock.patch.object(cli, "_bench", no_ref_bench), mock.patch.object(cli.time, "sleep") as slept:
+            r = cli._bench_steady(st, {}, None, self.tmp / "v" / "07B", 60, ref0, redone)
+        self.assertEqual((r.get("regime"), r.get("regime_failed"), redone, slept.call_count), (None, None, [], 0))
 
     def test_quality_signal_is_the_entry_document_budget(self):
         """User request 11-22: the entry document is a design document a tech lead reads in 10 minutes: within its line

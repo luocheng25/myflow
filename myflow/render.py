@@ -769,9 +769,53 @@ def _log_perf(st: State, log) -> dict:
     return _PERF_CACHE[key]
 
 
-def perf_of(st: State, logs) -> dict:
-    """Per-case throughput over the raw bench logs of one implementation (median over runs)."""
-    return combine_perf([_log_perf(st, x) for x in logs or []])
+def perf_of(st: State, logs, fill: bool = False) -> dict:
+    """Per-case throughput over the raw bench logs of one implementation (median over runs). fill (fills_ref): a case
+    the runs timed without MF_REF takes the reference numbers of the freeze that timed it (ref_frozen); its ratio =
+    this time / that reference time."""
+    perf = combine_perf([_log_perf(st, x) for x in logs or []])
+    if not fill or all(d.get("ref_us") for d in perf.values()):
+        return perf
+    refs = frozen_refs(st)
+    for c, d in perf.items():
+        if not d.get("ref_us") and c in refs:
+            d.update(refs[c], ref_frozen=True)
+            if d.get("us"):
+                d["ratio"] = d["us"] / d["ref_us"]
+    return perf
+
+
+REF_KEYS = ("ref_us", "ref_tbps", "ref_tflops", "ref_impl")
+
+
+def fills_ref(st: State, rec=None) -> bool:
+    """用户 12-21: the reference implementation is timed only at the freeze (MF_REFS=1; such a freeze is marked refs):
+    do the runs of `rec` (an attempt or an acceptance measurement; None: the run being made now) show the freeze's
+    reference numbers? Only under such a freeze, for its own epoch, and not for a quick bench (another bench)."""
+    fz = st.freeze or {}
+    if not fz.get("refs"):
+        return False
+    if rec is None:
+        return True
+    if rec.get("kind") == "quick":
+        return False
+    return rec["freeze_seq"] == fz.get("seq") if "freeze_seq" in rec else rec.get("seq", -1) > fz.get("seq", 0)
+
+
+def frozen_refs(st: State) -> dict:
+    """Per case, the reference numbers (REF_KEYS) of the freeze that timed it: the current one; for a case a freeze
+    --add-cases carried, the freeze it came from (and so on)."""
+    freezes = {e["seq"]: dict(e.get("data") or {}, seq=e["seq"]) for e in st.events if e.get("kind") == "freeze"}
+    out, fz, hops = {}, st.freeze, set()
+    while fz and fz.get("seq") not in hops:
+        hops.add(fz.get("seq"))
+        timed = set(fz["cases"]) if fz.get("cases") is not None else None
+        run = fz.get("run")
+        for c, d in (perf_of(st, sorted(Path(run).glob("bench*/out.log"))) if run else {}).items():
+            if c not in out and d.get("ref_us") and (timed is None or c in timed):
+                out[c] = {k: d[k] for k in REF_KEYS if k in d}
+        fz = freezes.get((fz.get("added") or {}).get("from_seq"))
+    return out
 
 
 def verify_perf(st: State, v: dict) -> tuple:
@@ -780,8 +824,8 @@ def verify_perf(st: State, v: dict) -> tuple:
         arms = json.loads((Path(v["run"]) / "abba.json").read_text())["arms"]
     except (OSError, ValueError, KeyError, TypeError):
         return {}, {}
-    ref = "P" if v.get("arms") == 3 and v.get("against") else "A"
-    return tuple(perf_of(st, [x["log"] for x in arms if x.get("arm") == k]) for k in (ref, "B"))
+    ref, fill = ("P" if v.get("arms") == 3 and v.get("against") else "A"), fills_ref(st, v)
+    return tuple(perf_of(st, [x["log"] for x in arms if x.get("arm") == k], fill) for k in (ref, "B"))
 
 
 def freeze_perf(st: State) -> dict:
@@ -822,7 +866,8 @@ def perf_cols(st: State, cases, base: dict, new: dict, labels=("基线", "新"))
     impl = next((d["ref_impl"] for d in new.values() if d.get("ref_impl")), None)
     peaks = "、".join(x for x in (f"带宽 {tb:g} TB/s" if tb else "", f"算力 {tf:g} TFLOPS" if tf else "") if x)
     legend = ("TB/s、TFLOPS = bench 给出的每次调用数据量 / 运算量 ÷ 中位耗时" + (f"，括号内占峰值（{peaks}）" if peaks else "")
-              + (f"；对照 = {impl}（MF_REF，同一 bench 进程、同一协议）" if impl else ""))
+              + (f"；对照 = {impl}（MF_REF，" + ("冻结时测，比值 = 本次耗时 ÷ 冻结时的对照耗时" if any(
+                  d.get("ref_frozen") for d in new.values()) else "同一 bench 进程、同一协议") + "）" if impl else ""))
     return [s[0] for s in spec], cells, legend
 
 
@@ -1046,7 +1091,8 @@ def text_attempt(st: State, n: int) -> str:
         L.append(f"  路径指纹: {fpi['note']}" if fpi.get("note") else
                  f"  路径指纹: {fpi.get('changed')} 个 case 计时，{fpi.get('same')} 个未变（指纹相同，沿用{fpi.get('ref')}的数）")
     if a.get("per_case"):
-        pb = perf_of(st, [(a.get("bench") or {}).get("log")] if (a.get("bench") or {}).get("log") else [])
+        pb = perf_of(st, [(a.get("bench") or {}).get("log")] if (a.get("bench") or {}).get("log") else [],
+                     fills_ref(st, a))
         carried = a.get("carried") or {}
         L.append(f"  自测加速比（对冻结基线，未配对）: {fx(a.get('speedup'))}")
         for c, s in sorted(a["per_case"].items(), key=lambda kv: kv[1]):
@@ -1278,7 +1324,8 @@ def _per_case_table(st: State, a: dict) -> str:
     base = (st.freeze or {}).get("baseline", {})
     log = (a.get("bench") or {}).get("log")
     cs = [c for c, _ in sorted(pc.items(), key=lambda kv: kv[1])]
-    heads, extra, legend = perf_cols(st, cs, freeze_perf(st), perf_of(st, [log] if log else []), ("基线", "本次"))
+    heads, extra, legend = perf_cols(st, cs, freeze_perf(st), perf_of(st, [log] if log else [], fills_ref(st, a)),
+                                     ("基线", "本次"))
     rows = "".join(f"<tr><td>{esc(c)}</td><td class='num'>{base.get(c, '')}</td><td class='num'>{(a.get('metrics') or {}).get(c, '')}</td>"
                    f"<td class='num'>{fx(pc[c])}</td>" + "".join(f"<td class='num'>{esc(x)}</td>" for x in extra[c]) + "</tr>"
                    for c in cs)

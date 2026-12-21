@@ -452,6 +452,35 @@ class FlowTest(Base):
         self.assertIn("路径指纹全部相同：没有受影响的 case", out)
         self.assertEqual(self.st().attempts, [])
 
+    def test_reference_implementation_is_timed_only_at_the_freeze(self):
+        """用户 12-21: mf sets MF_REFS=1 for the freeze's bench runs only; every other run (try, acceptance measurement,
+        ab, prep) has it cleared like MF_CASES, so the bench times its reference implementation (MF_REF) once; the try
+        line and the report tables take the freeze's reference numbers (only under such a freeze, marked refs, for its
+        own runs, not a quick bench's); an acceptance measurement without MF_REF does not check the machine state."""
+        os.environ["MF_REFS"] = "1"  # left in the shell: cleared
+        tdir = self.ready()
+        logs = sorted(Path(self.st().freeze["run"]).glob("bench*/out.log"))
+        self.assertTrue(logs and all("MF_REF " in p.read_text() for p in logs))
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.5")
+        out = self.ok("try", "t1", "--lane", "L1", "--idea", "1.5")
+        self.assertNotIn("MF_REF ", Path(self.st().attempt(1)["bench"]["log"]).read_text())
+        self.assertRegex(out, r"small 0\.5\d\d×对照")  # 6.67 µs against the frozen reference's 12 µs
+        out = self.verify("L1")
+        self.assertIn("没有 MF_REF：不查机器状态", out)
+        v = self.st().verifies[-1]
+        self.assertEqual((v["verdict"], v.get("no_ref")), ("improved", True))
+        arms = json.loads((Path(v["run"]) / "abba.json").read_text())["arms"]
+        self.assertEqual([x["arm"] for x in arms if "MF_REF " in Path(x["log"]).read_text()], [])
+        st, a = self.st(), self.st().attempt(1)
+        self.assertEqual((render.fills_ref(st, a), render.fills_ref(st, dict(a, kind="quick")),
+                          render.fills_ref(st, dict(a, seq=0))), (True, False, False))  # quick; before the freeze
+        st.freeze.pop("refs")  # a freeze by an earlier mf: its runs printed their own MF_REF
+        self.assertNotIn("ratio", render.perf_of(st, [a["bench"]["log"]], render.fills_ref(st, a))["small"])
+        self.ok("report", "t1")
+        report = (tdir / "REPORT.md").read_text()
+        self.assertIn("对照 = ref（MF_REF，冻结时测，比值 = 本次耗时 ÷ 冻结时的对照耗时）", report)
+        self.assertIn("| 12.00 | 0.5", next(x for x in report.splitlines() if x.startswith("| small |")))
+
     def test_bench_environment_is_recorded_and_compared(self):
         """用户 12-21 (B4): a bench may print `MF_ENV <key>=<value> ...` every run; mf records it with the run (freeze,
         try, each arm of an acceptance measurement), warns and records 测量环境不一致 when the arms of an acceptance

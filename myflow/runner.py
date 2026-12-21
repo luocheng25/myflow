@@ -31,6 +31,7 @@ def expand(s: str, ctx: dict) -> str:
 def build_env(task: dict, ctx: dict) -> dict:
     env = dict(os.environ)
     env.pop("MF_CASES", None)  # only mf sets it, for a bench run that times some cases (_bench)
+    env.pop("MF_REFS", None)  # 用户 12-21: only mf sets it, for the freeze's bench runs (the reference timed once)
     env["PYTHONDONTWRITEBYTECODE"] = "1"  # never measure a stale .pyc (same-second, same-size edits look fresh)
     for k, v in (task.get("env") or {}).items():
         env[k] = expand(str(v), ctx)

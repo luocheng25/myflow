@@ -5,7 +5,9 @@
 # Usage: make_repo.sh <dir>     task settings for it:
 #   commands.correctness = pytest test_rmsnorm.py -m basic     commands.verify_extra = pytest test_rmsnorm.py -m "not basic"
 #   commands.bench = python test_rmsnorm.py     tests.golden = true     scope.protect = ["test_rmsnorm.py", "pytest.ini"]
-#   tests.paths = ["test_rmsnorm.py"]     scope.allow = ["kernel.py"]     perf.peak_tbps = 5.3 (MI300X HBM)
+#   tests.paths = ["test_rmsnorm.py"]     scope.allow = ["kernel.py"]
+#   perf.peak_tbps = the copy bandwidth skills/myflow-kernel-opt/peak.py measures (RMSNorm reads and writes about
+#   equally; MI300X: about 3.8 TB/s), not the datasheet's 5.3
 set -euo pipefail
 d="${1:?usage: make_repo.sh <dir>}"
 mkdir -p "$d" && cd "$d" && git init -q
@@ -129,17 +131,24 @@ def time_us(fn, xs, w, flush, reps=30):
 
 
 def bench():
-    """One MF_REF (torch's fused rms_norm, timed the same way in the same process) and one MF_METRIC line per case,
-    with the work of one call: read x and w, write y (bf16); about 4 flops per element."""
+    """One MF_METRIC line per case, with the work of one call: read x and w, write y (bf16); about 4 flops per element.
+    MF_CASES (set by mf): only these cases. MF_REFS=1 (mf sets it for the freeze's runs only): also the reference,
+    torch's fused rms_norm timed the same way in the same process (MF_REF), so it is measured once, at the freeze."""
     torch.manual_seed(int(os.environ.get("MF_SEED", "0")))
+    want = set(filter(None, os.environ.get("MF_CASES", "").split(",")))
+    refs = os.environ.get("MF_REFS") == "1"
     flush = torch.empty(FLUSH_BYTES, dtype=torch.uint8, device=DEV)
     for n, m in SIZES:
+        case = f"n{n}_m{m}"
+        if want and case not in want:
+            continue
         xs = [torch.randn(m, n, device=DEV, dtype=DTYPE) for _ in range(4)]
         w = torch.randn(n, device=DEV, dtype=DTYPE)
         work = f"flops={4 * m * n} bytes={(2 * m * n + n) * 2}"
-        ref = time_us(lambda x, w: F.rms_norm(x, (n,), w, kernel.EPS), xs, w, flush)
-        print(f"MF_REF case=n{n}_m{m} impl=torch_rms_norm value={ref:.3f} unit=us {work}", flush=True)
-        print(f"MF_METRIC case=n{n}_m{m} value={time_us(kernel.rmsnorm, xs, w, flush):.3f} unit=us {work}", flush=True)
+        if refs:
+            ref = time_us(lambda x, w: F.rms_norm(x, (n,), w, kernel.EPS), xs, w, flush)
+            print(f"MF_REF case={case} impl=torch_rms_norm value={ref:.3f} unit=us {work}", flush=True)
+        print(f"MF_METRIC case={case} value={time_us(kernel.rmsnorm, xs, w, flush):.3f} unit=us {work}", flush=True)
 
 
 if __name__ == "__main__":

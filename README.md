@@ -37,7 +37,8 @@ examples/toy/demo.sh                          # 可选：约 18 秒的 CPU 演�
 计划卡只通知你、不等批准，想改就说。
 
 其余只在例外时问你：新 kernel 的方案卡（见下）、偏离已推送承诺或换方向的计划、单例慢过约定上限且调不回来、输出语义变了、用例改动违反测试原则、超预算、覆盖远端。
-每个问题都带默认值：agent 问完先按默认值做可逆的部分，推送、删路径这类不可逆的才等你。
+每个问题都带默认答案：agent 问完先按默认做可逆的部分；30 分钟（`ask.default_min`）没答复，mf 按默认记下决定并推送给你，之后只继续可撤回的工作。
+推送、冻结后再冻结、删分支、结束任务、改目标或度量契约、放宽验收照样等你确认，推送目标也只认你亲自批准的需求；你之后的答复就是确认，与默认不同时 agent 撤回按默认做的部分。
 
 **3. 里程碑按需：小任务 1 个，至多 3 个（超出要你同意）。** 例如一个新算子：
 - **M0 功能版**：实现者在 bootstrap worktree 做出功能正确的版本，带用例和 bench，须过支持范围两端的用例。收尾后 `mf freeze` 等整机空闲（含别的容器的作业），
@@ -67,7 +68,7 @@ examples/toy/demo.sh                          # 可选：约 18 秒的 CPU 演�
 | 最近有什么变化、要不要我看 | 简报（≤5 行：数字的变化、新方案卡、违反禁忌、回退）：每 2 小时与关键事件推给你；随时 `mf digest <任务>` |
 | 整体设计、关键取舍、覆盖了哪些情况、基线从哪来 | 入口文档（有新 kernel、流水线或派发结构变化时，最后一个里程碑写；试点：`src/pyhip/ops/moe/flydsl/a8w4_ptpc/README.md`） |
 | 某个 kernel 的任务划分与流水线 | 入口文档同目录的 `kernels.md`（入口文档顶部「读法」和第 7 节有链接） |
-| 现在在做什么、有没有跑偏 | `mf status <任务>`：路线图（✅ 已推送 · 🔄 收尾中 · ⏳ 承诺）、方向检查（承诺兑现、预测偏差、规模、收益曲线…）、提醒 |
+| 现在在做什么、有没有跑偏 | `mf status <任务>`：路线图（✅ 已推送 · 🔄 收尾中 · ⏳ 承诺）、方向检查（承诺兑现、预测偏差、规模、收益曲线…）、提醒、超时按默认生效待你确认的决定 |
 | 某个里程碑 / 某次尝试的细节 | `mf status <任务> M3` · `mf status <任务> A7` |
 | 网页 | `mf serve`：看板、渲染 Markdown、直接批准问题、给 agent 留言（VS Code Remote 需在 Ports 面板转发端口） |
 
@@ -89,7 +90,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 
 | 情况 | 你说 / 做 | mf 里的记录 |
 |---|---|---|
-| agent 问你问题（每问带默认值） | 回答；不回时它先按默认值做可逆的部分 | `mf decide <任务> --gate <key> "<决定>" --quote "<你的原话>"` |
+| agent 问你问题（每问带默认答案） | 回答；30 分钟不回就按默认生效、只做可撤回的部分，之后再答即确认或改 | `mf decide <任务> --gate <key> "<决定>" --quote "<你的原话>"` |
 | 新 kernel 的方案卡（≤15 行） | 点头，或说改哪里 | `mf decide <任务> --gate approach:<lane> "<决定>" --quote "<你的原话>"`；批准前这条 lane 不能 `mf try` |
 | 想知道现在怎样 | 问「状态」 | agent 直接用最新的简报（`mf digest`）作答，不打断正在干活的子 agent |
 | 补充要求或纠正方向 | 直接告诉 agent，或 `mf steer <任务> "…"` | agent 处理后回执 `mf note <任务> --ack N "…"` |
@@ -110,14 +111,14 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `serve` | 网页看板：渲染 Markdown、批准问题、留言 |
 | | `steer <任务> "…" [--stop]` | 给 agent 留言；`--stop` 结束工作 |
 | | `revive start\|stop\|status\|check <任务>` | 编排会话意外停止时，由 GitHub Copilot CLI 自动接手（见下） |
-| | `digest <任务> [--since-h H]` | ≤5 行简报：数字的变化、新方案卡、违反禁忌、回退；默认从上次汇报（不带 `--lane` 的 brief 或 `mf watch` 推送的简报）算起，`--since-h` 改为只看最近 H 小时 |
+| | `digest <任务> [--since-h H]` | ≤5 行简报：数字的变化、新方案卡、违反禁忌、回退，以及超时按默认生效、待你确认的决定；默认从上次汇报（不带 `--lane` 的 brief 或 `mf watch` 推送的简报）算起，`--since-h` 改为只看最近 H 小时 |
 | | `watch [--interval-s 60] [--repeat-h 2] [--digest-h 2] [--once]` · `notify "…"` | 把需要人处理的告警（含编排者空转）推到 webhook（飞书、企业微信、Slack、ntfy……），`--digest-h` 每 H 小时推一次简报；`notify` 试发一条（见下） |
 | 编排者 | `new` · `set key=value [--why]` | 建任务；改 task.json（目标、预算、范围、推送目标……，改动显示在看板） |
-| | `brief ["…"] [--digest] [--ask] [--gate KEY]` | 向你汇报；`--digest` 用 `mf digest` 作正文（引号里的是补充）；`--ask` 提问；`--gate`：已把 mf 挂起的问题转达给你 |
+| | `brief ["…"] [--digest] [--ask --default "…"] [--gate KEY]` | 向你汇报；`--digest` 用 `mf digest` 作正文（引号里的是补充）；`--ask` 提问，`--default` 给默认答案（`ask.default_min` 分钟没答复就按它生效）；`--gate`：已把 mf 挂起的问题转达给你 |
 | | `decide "…" [--gate KEY\|auto] [--quote] [--default] [--delegate H]` | 记录你的答复；授权期内按默认值代决；记录授权 |
 | | `freeze [--base C] [--add-cases]` | 冻结基线：等整机空闲，跑基本用例并录金标，bench 跑 `freeze.repeats`（1）遍，有指纹工具时录路径指纹；改 bench 后在新提交上重冻，lane 从它开工、不单独发布里程碑；运行时代码不变、只加了 case 时 `--add-cases` 只测新增或指纹变了的 case |
-| | `ms plan\|bootstrap\|prep\|review\|close\|push\|drop\|revoke` | 里程碑：计划（`--final` 标最后一个，`--docs` 表示要写入口文档与 kernels.md；超过 `milestone.max_count` 要 `--over-limit`）→ 收线验收（`prep`，lane 自己发起）→ 卡片记录 → 提交推送；放弃 / 撤回 |
-| | `await [--max-min N]` | 后台等到需要编排者处理（问题待转达、留言、该汇报、卡住），最多等 N 分钟（默认 180） |
+| | `ms plan\|bootstrap\|prep\|review\|close\|push\|drop\|revoke` | 里程碑：计划（`--final` 标最后一个，`--docs` 表示要写入口文档与 kernels.md；`--ask --default "…"` 带默认答案问你；超过 `milestone.max_count` 要 `--over-limit`）→ 收线验收（`prep`，lane 自己发起）→ 卡片记录 → 提交推送；放弃 / 撤回 |
+| | `await [--max-min N]` | 后台等到需要编排者处理（问题待转达、留言、该汇报、卡住、默认答案超时生效），最多等 N 分钟（默认 180） |
 | | `teachback prep\|check <任务> [--tag T] [--rev R] [--questions F]` | 设计文档的听讲测试（可选，`doc.teachback`）：`prep` 生成全文版、展开层版与三级派发 prompt，`check` 判定并留档（状态信号「听讲」） |
 | | `doc gen <文件>… [--check]` | kernels.md 的完整流程：按主路径图与改动包生成每个变体的流程，折叠嵌进任务划分表（写法见 `templates/KERNELS.md`）；`--check` 只查是否最新、改动包能否叠上、是否都嵌进了表格 |
 | | `report [--done]` | 报告 + 审计；`--done` 结束任务 |
@@ -143,7 +144,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 
 **告警推送**：告警平时要有人去看（`mf status`、`mf await`、看板），编排者自己卡住时没人知道。`mf watch` 常驻，每分钟检查所有未完成的任务，
 把严重（如「agent N 小时无任何活动」）和需要你（如「等待你确认」）的告警推到一个 webhook，每条是 `mf <任务>：<告警>` 加状态 / 看板命令；
-编排者空转（`stale`：`budget.heartbeat_min` 30 分钟没有任何活动，又没有进行中的 mf 作业、也不在等你）虽然只是 warn，也推；
+编排者空转（`stale`：`budget.heartbeat_min` 30 分钟没有任何活动，又没有进行中的 mf 作业、也不在等你）虽然只是 warn，也推；问题超时按默认生效时也推；
 同一条告警 `--repeat-h`（默认 2）小时内只推一次，消失后再出现会重新推（去重记录在 `~/.myflow/notify_state.json`）；另外每 `--digest-h`（默认 2）小时把简报（`mf digest`）推到同一个 webhook。
 ```bash
 export MF_NOTIFY_URL=<webhook 地址> MF_NOTIFY_FORMAT=feishu  # 或写 ~/.myflow/notify.json：{"url": "…", "format": "feishu"}；环境变量优先
@@ -190,6 +191,7 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "verify":   {"pairs": 4, "pairs_maint": 2, "sentinels": 2, "decide_lo": 0.01, "decide_hi": 0.04, "max_case_regress": 0.02, "max_noise": 0.03, "max_regime": 0.02}
              // 先 2 轮，增量 |Δ| 在 decide_lo 与 decide_hi 之间（或整体离门槛不到 decide_lo）的才补到 pairs 轮；维护型 pairs_maint 轮不补
 "gates":    {"spec": "ask", "plan": "ask"}   "survey": {"repos": []}   // plan：只在偏离已推送的承诺时问，第一次计划只通知
+"ask":      {"default_min": 30}   // 带默认答案的问题多少分钟没答复就按默认生效（只做可撤回的部分）；0 = 不自动生效
 "git":      {"url": "https://github.com/<you>/<repo>.git", "branch": "<you>/<task>", "push": "first-ask", "lang": "en"}   // 仓库是 pyhip 时 mf new 自动设为 zh
 "doc":      {"entry": "<算子目录>/README.md", "paths": ["<算子目录>/**/*.md"], "lang": "zh", "max_lines": 150, "max_line_chars": 120, "teachback": false}
 "tests":    {"paths": ["<测试文件>"], "golden": true, "golden_growth": 2.0}   // golden：mf new 设为 true，用例写金标行（见 skill myflow-bench）

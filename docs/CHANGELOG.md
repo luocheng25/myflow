@@ -94,7 +94,7 @@
 | 12-20 | 中间里程碑不派复核：实现者按自检清单（每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因）写提交卡片，`mf ms review --session <本会话>`，编排者过目；独立复核只留给最后一个里程碑 | 每个里程碑一个独立复核 | skill `myflow-lane`、`myflow-review`；DESIGN 3.4 |
 | 12-20 | 文档按需：只有新 kernel、流水线或派发结构变化时，最后一个里程碑带 `--docs`，复核才写入口文档与 kernels.md；听讲可选（`doc.teachback`，默认 false） | 最后一个里程碑必写设计文档、必做听讲 | `mf ms plan --docs`；`templates/TEACHBACK.md` |
 | 12-20 | 报告由 mf 生成，摘要 ≤3 行；经验卡有新发现才写 | 报告阶段照例沉淀经验卡 | skill `myflow-learn` |
-| 12-20 | agent 做法：问用户时每个问题带默认值、先做可逆的部分；回答先一句结论、再 file:line、需要时表或图，不用没定义过的代号 | — | kernel-opt 第 11 条 |
+| 12-20 | agent 做法：问用户时每个问题带默认值、先做可逆的部分；回答先一句结论、再 file:line、需要时表或图，不用没定义过的代号 | — | kernel-opt 第 11 条；12-21 加默认答案超时生效（`ask.default_min`） |
 | 12-20 | 不做：mf 机械事实卡（内容太多，看不过来）、PR 描述草稿（只在专门的 PR 任务里写）；结对模式可选 | — | DESIGN「未做」 |
 | 12-21 | 长任务默认在 Copilot CLI 里编排（tmux + `mf revive`），VS Code 只用来对话；占卡的重活交给后台工人，等待只用带超时的终端命令或 `mf await --max-min`；`mf watch` 也推送编排者空转（warn 级的 `stale`）；来源：mynotebook 验证（12-21） | 在 VS Code 对话里编排，`mf watch` 只推 crit / ask | kernel-opt 第 8 条；`mf watch`；DESIGN 第 5 节 |
 | 12-21 | 用户问「状态」时直接用 `mf digest`（或 STATUS.md）作答，不打断正在跑的子 agent；来源：mynotebook 验证（12-21） | 「状态」也回简报（没写不打断子 agent） | kernel-opt 第 7 条；DESIGN 2.4 |
@@ -111,6 +111,7 @@
 | 12-21 | 权重为 0 的 case 不进验收测量；`mf freeze --add-cases` 增量冻结（运行时代码不变、只加了 case 时只测新增或指纹变了的）；来源：mynotebook 验证（12-21） | 验收测量计时全部 case；加 case 整体重冻 | `mf freeze`、`mf ms prep`；DESIGN 3.2 |
 | 12-21 | 收益判定：配对比值的 IQR 跨过 1 记「持平」；指纹没变却测出差异标「测量问题」，哨兵偏离标「测量可疑」；来源：mynotebook 验证（12-21） | 只看中位数与门槛 | `mf ms prep`、`mf ab`；DESIGN 3.2 |
 | 12-21 | 提交卡片：实际怎么改写成 ≤20 行伪代码（变量名对齐代码），流水线、layout、多卡分工变了附一张图；里程碑写 `M<k>`、批大小写 `M=<k>`；`--idea` 写成「假设：…；改动：…」，mf 生成「尝试记录」；来源：mynotebook 验证（12-21） | 卡片只有文字 | skill `myflow-lane`、`myflow-review`；DESIGN 3.4 |
+| 12-21 | 默认答案：问用户用 `mf brief --ask --default "<推荐答案>" "<问题>"`（`mf ms plan --ask --default` 同）；`ask.default_min`（默认 30，0 = 不自动）分钟没答复，mf 记 `by="timeout"` 的决定并推送，只继续可撤回的工作，`mf await` 返回，`mf status`、`mf digest` 列出未确认的超时决定；push（含 ms close 推送）、冻结后再冻结或 `--add-cases`、删分支、`mf report --done`、`mf set` 改目标 / 度量契约或放宽验收（REFREEZE_KEYS、GOALPOST_KEYS）照样等确认；spec 按默认生效不算批准推送目标；之后的 `mf decide --gate` 即确认，与默认不同就撤回按默认做的部分；来源：用户 12-21 | 带默认值，但答复前一直等（12-20） | kernel-opt 第 2、11 条；`mf brief`、`mf ms plan`；DESIGN 2.5 |
 
 ## 旧命令对照（11-22 命令精简）
 

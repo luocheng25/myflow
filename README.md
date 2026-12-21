@@ -60,8 +60,8 @@ mf 自己挂的门（方案卡等点头、推送确认）不会超时生效，�
    先 2 轮，看不清的补到 4 轮，得到验收值；配对比值的 IQR 跨过 1 记持平，指纹没变却测出差异的标「测量问题」。性能型必须比上一个里程碑快；没过当场修。自测数字复现不了的（例如靠未提交的文件变快）会被识破。
 2. **复核**：中间里程碑由实现者按自检清单（每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因、最终 ISA 与常见错误查过没有）写提交卡片，编排者过目；
    最后一个里程碑派 1 个独立的复核子 agent（skill `myflow-review`）写卡片、补缺的用例，带 `--docs` 时再写设计文档与覆盖表。
-   小任务不派（用户 12-21）：只有一个里程碑、各 lane 的方案卡都没触及 `new-kernel`、计划没带 `--docs` 时，和中间里程碑一样由实现者写卡片；
-   条件变了（如后来有方案卡触及 `new-kernel`）就改派独立复核，想强制派就在计划时加 `--independent-review`，prep 的输出写明走哪种。
+   小任务不派（用户 12-21）：只有一个里程碑、各 lane 的方案卡都没触及 `new-kernel`、计划没带 `--docs` 时，和中间里程碑一样由实现者写卡片；想强制派就在计划时加 `--independent-review`。
+   prep 的输出与 `mf status <任务> M<k>` 的「复核方式」写明走哪种；prep 之后条件变了（如有方案卡触及 `new-kernel`），mf 每次都提醒改派独立复核，收尾要等 `mf ms review … --independent` 的记录。
 3. `mf ms close`：提交 + tag + 推送，提交信息写明下一步。
 
 收线验收之后，下一个里程碑已经开工（流水线）。听讲测试（没看过代码的 agent 只读设计文档答固定题）可选，默认不做（`doc.teachback`）。
@@ -124,7 +124,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `brief ["…"] [--digest] [--ask --default "…"] [--gate KEY]` | 向你汇报；`--digest` 用 `mf digest` 作正文（引号里的是补充）；`--ask` 提问，`--default` 给默认答案（只能跟 `--ask`；`ask.default_min` 分钟没答复就按它生效）；`--gate`：已把 mf 挂起的问题转达给你 |
 | | `decide "…" [--gate KEY\|auto] [--quote] [--default] [--delegate H]` | 记录你的答复；授权期内按默认值代决；记录授权 |
 | | `freeze [--base C] [--add-cases]` | 冻结基线：等整机空闲，跑基本用例并录金标，bench 跑 `freeze.repeats`（1）遍，有指纹工具时录路径指纹；改 bench 后在新提交上重冻，lane 从它开工、不单独发布里程碑；运行时代码不变、只加了 case 时 `--add-cases` 只测新增或指纹变了的 case（新 case 要有 `commands.fingerprint` 打印的 MF_FP） |
-| | `ms plan\|bootstrap\|prep\|review\|close\|push\|drop\|revoke` | 里程碑：计划（`--final` 标最后一个，`--docs` 表示要写入口文档与 kernels.md，`--independent-review` 强制派独立复核（小任务默认不派）；`--ask --default "…"` 带默认答案问你；超过 `milestone.max_count` 要 `--over-limit`）→ 收线验收（`prep`，lane 自己发起）→ 卡片记录 → 提交推送；放弃 / 撤回 |
+| | `ms plan\|bootstrap\|prep\|review\|close\|push\|drop\|revoke` | 里程碑：计划（`--final` 标最后一个，`--docs` 表示要写入口文档与 kernels.md，`--independent-review` 强制派独立复核（只能跟 `--final`；小任务默认不派）；`--ask --default "…"` 带默认答案问你；超过 `milestone.max_count` 要 `--over-limit`）→ 收线验收（`prep`，lane 自己发起）→ 卡片记录（`review`；复核子 agent 记录独立复核时加 `--independent`，改派之后必须带）→ 提交推送；放弃 / 撤回 |
 | | `await [--max-min N]` | 后台等到需要编排者处理（问题待转达、留言、该汇报、卡住、默认答案超时生效），最多等 N 分钟（默认 180） |
 | | `teachback prep\|check <任务> [--tag T] [--rev R] [--questions F]` | 设计文档的听讲测试（可选，`doc.teachback`）：`prep` 生成全文版、展开层版与三级派发 prompt，`check` 判定并留档（状态信号「听讲」） |
 | | `doc gen <文件>… [--check]` | kernels.md 的完整流程：按主路径图与改动包生成每个变体的流程，折叠嵌进任务划分表（写法见 `templates/KERNELS.md`）；`--check` 只查是否最新、改动包能否叠上、是否都嵌进了表格 |

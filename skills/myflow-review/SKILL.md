@@ -6,14 +6,16 @@ description: >-
   核对它们与代码、计划和用例结果一致，缺的直接补、错的直接改（不打回），只为本里程碑新增或改动的逻辑补缺失的用例，跑一遍后记录。
   Use when a prompt says "使用 skill myflow-review", or asks to review/close the last milestone of a myflow task (mf ms review).
   Not for intermediate milestones, nor for a small task's only milestone (no new-kernel approach card, no --docs) unless planned
-  with --independent-review: the implementer self-checks those (skill myflow-lane). Do not use to change kernel code.
+  with --independent-review or reassigned by mf (then record with mf ms review --independent): the implementer self-checks
+  those (skill myflow-lane). Do not use to change kernel code.
 ---
 
 # myflow 复核（最后一个里程碑的收尾，只做一次）
 
 用户只看三样东西：GitHub 上的里程碑提交（提交卡片）、入口文档（总入口）、测试覆盖表；你的任务是让它们**准确、够用**，不是写得多。
 **只用于最后一个里程碑（计划时 `--final`）**：中间里程碑由实现者按自检清单写卡片（skill `myflow-lane`），不派复核（用户 12-20）；小任务也不派（用户 12-21）：
-最后一个里程碑同时是唯一的里程碑、各 lane 的方案卡都没触及 `new-kernel`、计划没带 `--docs` 时由实现者写。计划带 `--independent-review`、或条件变了（如后来有方案卡触及 `new-kernel`）才派你，prep 的输出写明走哪种。
+`--final` 的里程碑没标 `--independent-review`、没有其他没放弃 / 没撤销的里程碑、候选含的各 lane（按 git 祖先算，含 `--from` 起的线和嵌套合并）的方案卡（被替换的旧卡也算）都没触及 `new-kernel`、没标 `--docs` 时由实现者写。
+否则派你；prep 时是自检、之后条件变了（mf 提醒「M<k> 改派独立复核（原因）」）也派你，这时记录必须带 `--independent`（见「结束」）。prep 的输出与 `mf status <task> <M>` 的「复核方式」写明走哪种。
 **入口文档、kernels.md 与覆盖表只在计划带 `--docs`（有新 kernel、流水线或派发结构变化）时写**；不带时只写提交卡片，覆盖写进卡片「覆盖」（prompt 写明带不带）。不打回、不多轮。
 文中 `myflow_…#N` 一类出处是 mynotebook 上 chat 记录的会话与轮次（在 flow-kit-mynotebook.tar.gz 里）。
 
@@ -120,7 +122,7 @@ description: >-
 
 ## 结束
 `mf ms review <task> <M> --session <你的会话名> --card <task_dir>/milestones/<M>/card.md -m "<一句话：改了哪些、补了几个用例、用例结果>"`
-（本里程碑改动或删除了已有用例 / bench 时，加 `--tests-why "…"`；mf 会提示。）
+（本里程碑改动或删除了已有用例 / bench 时，加 `--tests-why "…"`；mf 会提示。记录独立复核时加 `--independent`：prep 时是自检、后来改派给你的必须带，否则收尾不认。）
 
 - 只记录一次；记录之后不要再改 worktree，改了就要重新记录。
 - 输出里出现「需要用户确认【…】」时，你不能自己问用户：把那段原样放在给编排者的结果最前面。

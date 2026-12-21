@@ -38,7 +38,7 @@ description: >-
     规则规定由用户决定的事（第 11 条的清单），一律问用户，编排者不自己下结论。
 11. 收尾与提问（用户 11-21 / 11-22 / 12-20）：中间里程碑由实现者按自检清单（每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因、改完是否核对过最终 ISA、`common-mistakes.md` 逐条）写提交卡片并记录（集成 lane 由你按各线的实现报告写），你过目后 close；
     最后一个里程碑派 1 个独立的复核子 agent（skill `myflow-review`），只做一次，发现问题直接改、不打回；派前先按实现报告里的偏差逐条决定或问用户，并 `mf decide` 记录。
-    小任务不派（用户 12-21）：最后一个里程碑同时是唯一的里程碑、各 lane 的方案卡都没触及 `new-kernel`、计划没带 `--docs` 时，和中间里程碑一样由实现者写卡片、你过目后收尾；条件变了（如后来有方案卡触及 `new-kernel`）就改派独立复核，要强制派用 `mf ms plan … --final --independent-review`；走哪种看 prep 的输出。
+    小任务不派（用户 12-21）：`--final` 的里程碑没标 `--independent-review`、没有其他没放弃 / 没撤销的里程碑、候选含的各 lane（按 git 祖先算，含 `--from` 起的线和嵌套合并）的方案卡（被替换的旧卡也算）都没触及 `new-kernel`、没标 `--docs` 时，和中间里程碑一样由实现者写卡片（集成 lane 由你按各线的实现报告写）、你过目后收尾；走哪种看 prep 的输出与 `mf status <id> M<k>` 的「复核方式」。要强制派用 `mf ms plan … --final --independent-review`（不带 `--final` 报错）。prep 之后条件变了（如有方案卡触及 `new-kernel`），mf 每次调用都提醒「M<k> 改派独立复核（原因）」：派复核子 agent，收尾要等它用 `mf ms review … --independent` 记录，实现者的记录不算；独立复核随时可以顶替自检，反过来不提醒。
     **只在这些时候问用户**：需求确认（一张表单问齐：需求、性能目标与参照实现、精度参考、推送目标、实现禁忌与支持范围）；触及 `lanes.approach_gate` 类别（默认访存、layout、通信方式、对外接口）的方案卡；偏离已推送承诺或换方向的计划（第一次计划只通知）；
     单例慢过约定上限且调不回来；输出语义变了（如 inf / NaN 的处理）；违反测试原则的用例改动（第 13 条）；超预算；覆盖远端。功能与 ISA 的变化按第 17 条自动判，只在报告里列出（用户 12-18）。
     问用户时每个问题带默认答案（用户 12-21）：`mf brief <id> --ask --default "<推荐答案>" "<问题>"`（计划卡 `mf ms plan … --ask --default "…"`；`--default` 只能跟 `--ask`），问完先按默认做可逆的部分；`ask.default_min`（默认 30 分钟，0 = 不自动）内没答复，mf 记 `by="timeout"` 的决定（门算通过）并推送给用户，`mf await` 返回，之后只继续可撤回的工作。
@@ -85,7 +85,7 @@ description: >-
 | 5 | lane 循环 | lane 照用户的开发流程（偏好档案第 17 条）：按瓶颈类型从清单挑思路 → 快测 `mf try --cases`（每个尺寸档 1 个代表；不计入最佳与停滞计数、不进验收值，照常占尝试预算）或 `mf ab` → 要保留的候选（或判断接受 / 到顶时）抓 ATT 对预期、其他变体看快测（`mf note --kind att`，解释得了离可达峰值的差距就接受）→ 比参考慢就对照双方 ISA（`mf note --kind ref`）；要收线时整套 `mf try`：基本用例 + 金标 + 禁忌检查（不过判 `forbidden`）+ 资源告警 + bench（路径指纹与 lane 起点相同的 case 沿用起点的数）；同时活跃的 lane ≤ `lanes.max_active`（2），各改不同文件；不单独做逐位核对；你只看 `mf status` 与提醒，不替 lane 改代码 | lane：`mf try <id> --lane L1 --cases a,b --idea "…"` → `mf note <id> --lane L1 --kind att "…"` → `mf try <id> --lane L1 --idea "…"`；你：后台 `mf await <id>` |
 | 6 | 简报 | 全程：每 2 小时及关键事件 ≤5 行（第 7 条）；用户回一句纠偏就照做（第 5、10 条），不回就继续 | `mf brief <id> --digest ["补充"]` |
 | 7 | 收线验收 | 有效 lane 做完就由它自己发起；多条有效 lane 时你先建集成 lane（`lane new int --merge L1,L2`，不用 `mf try`）在它上面做，派 lane 时写明由谁发起。干净 worktree 里：功能用例 + 金标、禁忌检查 + 静态核对、验收测量（三方交替：冻结基线 / 上一里程碑 / 候选；只测指纹变了的 case，另抽哨兵；先 2 轮，看不清的补到 4 轮，维护型 2 轮不补）；运行时代码相同的结果复用；没过当场修 | `mf ms prep <id> M<k> --lane L` |
-| 8 | 复核 | 中间里程碑与小任务的唯一里程碑：实现者按自检清单写提交卡片（第 11 条），你过目。其余最后一个里程碑：复核子 agent（不是实现者的会话）读收线验收的三份结果（功能含金标摘要、性能、静态核对），按第 17 条与计划卡判定、写卡片、补用例；带 `--docs` 才写入口文档与 kernels.md | `mf ms review <id> M<k> --session … --card …`；复核的 prompt 用 prep 打印的那句，附第 13 条原文 |
+| 8 | 复核 | 中间里程碑与小任务的唯一里程碑：实现者按自检清单写提交卡片（第 11 条），你过目。其余最后一个里程碑：复核子 agent（不是实现者的会话）读收线验收的三份结果（功能含金标摘要、性能、静态核对），按第 17 条与计划卡判定、写卡片、补用例；带 `--docs` 才写入口文档与 kernels.md | `mf ms review <id> M<k> --session … --card …`（复核子 agent 记录独立复核时加 `--independent`，改派之后必须带）；复核的 prompt 用 prep 打印的那句，附第 13 条原文 |
 | 9 | 推送 | 提交（提交卡片即提交信息）、tag、推送；收线验收之后就派下一个里程碑的实现者（流水线） | `mf ms close <id> M<k> --next M<k+1>` |
 | 10 | 听讲 | 可选，默认不做（`doc.teachback=true` 时）：最后一个里程碑的复核记录后、close 前测一次，没过补写一轮、重新记录，不重测 | `mf teachback prep` → 三个子 agent → `mf teachback check` |
 | 11 | 报告 | mf 生成报告（性能表、路径→kernel 表（bench 打印 MF_KERNEL 时）、数值有变化的形状与原因、ISA 变了的 kernel 与证据、代决事项），摘要 ≤3 行；经验卡有新发现才写（skill `myflow-learn`） | `mf note <id> --kind summary "…"` → `mf report <id>` → 用户确认后 `mf report <id> --done` |

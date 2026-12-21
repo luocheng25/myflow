@@ -269,46 +269,66 @@ class FlowTest(Base):
         self.assertIn("（默认答案：不加）", " ".join(a["msg"] for a in guard.alerts(self.st())))
 
     def test_lane_writes_an_approach_card_before_it_tries(self):
-        """用户 12-20: mf try waits for the lane's approach card (≤15 non-empty lines, recorded in full); one that adds a
-        new kernel opens gate approach:<lane> (relayed by the orchestrator, or decided by the default under a delegation)
-        and the lane's try waits for it; a later card replaces it. Integration and probe lanes, and lanes.approach=off,
-        need none."""
-        self.ready()
+        """用户 12-20: mf try waits for the lane's approach card (≤15 non-empty lines, recorded in full); a later card
+        replaces it; integration and probe lanes, and lanes.approach=off, need none. 用户 12-21 (B1): --touches is
+        required (none = nothing); a card touching a category of lanes.approach_gate (access, layout, comm, api) opens gate
+        approach:<lane> (relayed by the orchestrator, or decided by the default under a delegation) and the lane's try
+        waits; new-kernel and numerics are only notified (--new-kernel is an alias); 瓶颈类型, 三层上限 and 访存方式 are
+        required (the bytes per lane when the access changes); an access or layout change without its category is
+        warned; a card recorded before 12-21 that added a new kernel still waits (the rule then)."""
+        tdir = self.ready()
         self.ok("set", "t1", "lanes.approach=on")
         rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x")
         self.assertEqual(rc, 3, out)
         self.assertIn("lane L1 还没有方案卡", out)
         card = self.tmp / "card.md"
-        card.write_text("# 向量化\n" + "".join(f"- 第 {i} 行\n" for i in range(15)))
-        rc, out = mf("lane", "approach", "t1", "L1", "--file", card)
+        req = "- 瓶颈类型：带宽受限\n- 三层上限：峰值 2× · 指令模型 1.8× · 实测 1.6×\n"
+        card.write_text("# 向量化\n" + req + "- 访存方式：不变\n" + "".join(f"- 第 {i} 行\n" for i in range(12)))
+        rc, out = mf("lane", "approach", "t1", "L1", "--file", card, "--touches", "none")
         self.assertEqual(rc, 3, out)
         self.assertIn("方案卡 16 行（不含空行），上限 15 行", out)
         card.write_text("# 向量化：unroll x4\n\n- 做什么：向量 load\n<!-- 提示不算行 -->\n- 风险：寄存器\n")
-        out = self.ok("lane", "approach", "t1", "L1", "--file", card, "--new-kernel")
-        self.assertIn("需要用户确认【approach:L1】", out)
+        rc, out = mf("lane", "approach", "t1", "L1", "--file", card)
+        self.assertEqual(rc, 2, out)
+        self.assertIn("--touches is required", out)
+        rc, out = mf("lane", "approach", "t1", "L1", "--file", card, "--touches", "access")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("方案卡缺必填项：「- 瓶颈类型：」；「- 三层上限：」；「- 访存方式：」", out)
+        self.assertIn("templates/APPROACH.md", out)
+        card.write_text("# 向量化：unroll x4\n\n- 做什么：向量 load\n<!-- 提示不算行 -->\n" + req
+                        + "- 访存方式：buffer_load_dwordx4\n- 风险：寄存器\n")
+        rc, out = mf("lane", "approach", "t1", "L1", "--file", card, "--touches", "access")
+        self.assertEqual(rc, 3, out)
+        self.assertIn("「- 访存方式：」有变化，要写每 lane 每次访存的字节数", out)
+        card.write_text(card.read_text().replace("buffer_load_dwordx4", "buffer_load_dwordx4，每 lane 每次 16 B"))
+        out = self.ok("lane", "approach", "t1", "L1", "--file", card, "--touches", "access,new-kernel")
+        self.assertIn("需要用户确认【approach:L1】：lane L1 的方案卡触及访存方式（lanes.approach_gate）", out)
         st = self.st()
-        self.assertEqual((st.lanes["L1"]["approach"]["title"], st.gates["approach:L1"]["state"]),
-                         ("向量化：unroll x4", "pending"))
-        self.assertIn("- 风险：寄存器", st.lanes["L1"]["approach"]["text"])
+        c1 = st.lanes["L1"]["approach"]
+        self.assertEqual((c1["title"], c1["touches"], c1["gated"], st.gates["approach:L1"]["state"]),
+                         ("向量化：unroll x4", ["access", "new-kernel"], True, "pending"))
+        self.assertIn("lane L1 的方案卡 #1 触及访存方式（等你点头）", st.gates["approach:L1"]["brief"])
+        self.assertIn("- 风险：寄存器", c1["text"])
         self.assertIn("gate_unasked", {a["code"] for a in guard.alerts(st)})  # mf opened it: the orchestrator relays it
         rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x")
         self.assertEqual(rc, 3, out)
         self.assertIn("用户还没点头（gate approach:L1）", out)
         out = self.ok("status", "t1", "--lane", "L1")
         self.assertIn("方案卡 #1（", out)
-        self.assertIn("新 kernel：等用户点头", out)
+        self.assertIn("触及访存方式、新 kernel：等用户点头", out)
         self.assertIn("    - 做什么：向量 load", out)
         self.ok("decide", "t1", "--delegate", "2", "有问题按默认值进行")
-        self.ok("decide", "t1", "--gate", "approach:L1", "--default", "同意加新 kernel（推荐项）")
+        self.ok("decide", "t1", "--gate", "approach:L1", "--default", "同意改成每 lane 16 B（推荐项）")
         self.ok("try", "t1", "--lane", "L1", "--idea", "x")
         good = self.st().attempts[-1]["n"]
-        self.ok("lane", "approach", "t1", "L1", "--file", card, "--new-kernel")  # asked again for the new card
+        self.ok("lane", "approach", "t1", "L1", "--file", card, "--touches", "access")  # asked again for the new card
         self.assertEqual(self.st().gates["approach:L1"]["state"], "pending")
         self.assertEqual(mf("try", "t1", "--lane", "L1", "--idea", "x")[0], 3)
-        card.write_text("# 不加新 kernel：只调参数\n")
-        self.ok("lane", "approach", "t1", "L1", "--file", card)
+        out = self.ok("lane", "approach", "t1", "L1", "--file", card, "--new-kernel")  # a new kernel alone: notified only
+        self.assertIn("「访存方式：」写了变化（buffer_load_dwordx4，每 lane 每次 16 B），--touches 却没有 access", out)
         st = self.st()
         self.assertEqual((st.gates["approach:L1"]["state"], st.lanes["L1"]["approach"]["n"]), ("superseded", 3))
+        self.assertIn("触及新 kernel：只通知，不需要批准", self.ok("status", "t1", "--lane", "L1"))
         self.ok("try", "t1", "--lane", "L1", "--idea", "y")
         self.ok("lane", "set", "t1", "L1", "--status", "done", "--reason", "ok")
         self.ok("lane", "new", "t1", "int", "--merge", f"L1@{good}", "--direction", "merge")
@@ -319,9 +339,16 @@ class FlowTest(Base):
         self.ok("set", "t1", "lanes.approach=off")
         self.ok("lane", "new", "t1", "L3", "--direction", "third", "--over-limit", "测试")
         self.ok("try", "t1", "--lane", "L3", "--idea", "no card needed")
-        self.ok("lane", "approach", "t1", "L3", "--file", card, "--new-kernel")  # a question for the user ...
+        self.ok("lane", "approach", "t1", "L3", "--file", card, "--touches", "layout")  # a question for the user ...
         self.ok("lane", "set", "t1", "L3", "--status", "abandoned", "--reason", "not worth it")
         self.assertEqual(self.st().gates["approach:L3"]["state"], "superseded")  # ... that ends with its lane
+        self.ok("set", "t1", "lanes.approach=on")
+        self.ok("lane", "new", "t1", "L4", "--direction", "old card", "--over-limit", "测试")
+        append_event(tdir, "lane.approach", "旧卡", lane="L4", by="agent", n=1, text="# 旧卡", file="x", new_kernel=True)
+        rc, out = mf("try", "t1", "--lane", "L4", "--idea", "x")  # recorded before 12-21: waits as it did then
+        self.assertEqual(rc, 3, out)
+        self.assertIn("要加新 kernel，用户还没点头", out)
+        self.assertIn("新 kernel：未批准", self.ok("status", "t1", "--lane", "L4"))
 
     def test_digest_tells_what_happened_since_the_last_report(self):
         """用户 12-20: mf digest prints at most 5 lines on what happened since the last report (mf brief without --lane):
@@ -339,8 +366,8 @@ class FlowTest(Base):
         self.assertIn("no_report", {a["code"] for a in guard.alerts(self.st(), now + 125 * 60)})
         self.ok("set", "t1", "lanes.approach=on")
         card = self.tmp / "card.md"
-        card.write_text("# 只调参数\n- 风险：无\n")
-        self.ok("lane", "approach", "t1", "L1", "--file", card)
+        card.write_text("# 只调参数\n- 瓶颈类型：带宽受限\n- 三层上限：峰值 2×\n- 访存方式：不变\n- 风险：无\n")
+        self.ok("lane", "approach", "t1", "L1", "--file", card, "--touches", "none")
         append_event(tdir, "attempt", "x", lane="L1", by="mf", counter="attempt", status="forbidden", kind="full",
                      problems=["违反实现禁忌（commands.forbid rc=1）：kernel k1 has buffer_load"])
         self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 0.8")
@@ -350,10 +377,10 @@ class FlowTest(Base):
         self.ok("ms", "plan", "t1", "M1", "--title", "speed 1.3", "--type", "perf", "--expect", "1.3")
         self.ok("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", "1")
         self.ok("lane", "new", "t1", "L2", "--direction", "a new kernel")
-        self.ok("lane", "approach", "t1", "L2", "--file", card, "--new-kernel")
+        self.ok("lane", "approach", "t1", "L2", "--file", card, "--touches", "access")
         body = self.ok("digest", "t1").splitlines()
         self.assertEqual(len(body), 5, body)
-        for i, head in enumerate(("自测：L1 —→", "方案卡：L1 #1「只调参数」；L2 #1「只调参数」（新 kernel，等你点头）",
+        for i, head in enumerate(("自测：L1 —→", "方案卡：L1 #1「只调参数」；L2 #1「只调参数」（触及访存方式，等你点头）",
                                   "⚠ 违反禁忌：A2 [L1] kernel k1 has buffer_load", "⚠ 回退：A3 [L1] 自测比冻结基线慢：",
                                   "里程碑：M1 收尾开始（累计 1.")):
             self.assertTrue(body[i].startswith(head), (i, body))

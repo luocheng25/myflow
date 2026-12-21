@@ -2,7 +2,8 @@
 # Build a demo task the way a task runs now (skill myflow-kernel-opt, the 12-20 flow with the 12-21 additions), CPU
 # only, about 19 s (measured): requirements and push target asked once; the baseline (bench once) with golden rows and
 # path fingerprints; the first plan only shown: two milestones, the last one --final --docs; every lane writes its
-# approach card first (a new kernel waits for the user's nod); at most two lanes at a time (a bug, a broken
+# approach card first (templates/APPROACH.md; touching the access width, a layout, the communication or an interface
+# waits for the user's nod, a new kernel is only notified); at most two lanes at a time (a bug, a broken
 # implementation rule, a resource warning, a quick A/B before a full try, a timeout, a stall, an overclaim the
 # acceptance measurement in prep catches); digests as the reports; prep's forbid and static checks; M1's card by its
 # implementer (self-check, with mf's attempt log), M2 (the last one) by an independent review that writes the entry
@@ -21,12 +22,12 @@ T="$W/home/tasks/demo"
 q() { "$MF" "$@" >/dev/null 2>&1 || { echo "[demo] ✖ mf $*" >&2; exit 1; }; }
 refused() { if "$MF" "$@" >/dev/null 2>&1; then echo "[demo] ✖ expected a refusal: mf $*" >&2; exit 1; fi; }
 speed() { sed -i "s/^SPEED = .*/SPEED = $2/" "$T/wt/$1/kernel.py"; }
-# a lane writes its approach card (≤15 lines) before it changes code: approach <lane> [--new-kernel] <line>...
+# a lane writes its approach card (≤15 lines, templates/APPROACH.md: 瓶颈类型, 三层上限, 访存方式 required) before it
+# changes code, and says what it touches: approach <lane> <access,layout,comm,api,new-kernel,numerics | none> <line>...
 approach() {
-  local lane=$1 nk=""; shift
-  if [ "$1" = "--new-kernel" ]; then nk=$1; shift; fi
+  local lane=$1 touches=$2; shift 2
   mkdir -p "$W/cards" && printf '%s\n' "$@" > "$W/cards/$lane.md"
-  q lane approach demo "$lane" --file "$W/cards/$lane.md" $nk
+  q lane approach demo "$lane" --file "$W/cards/$lane.md" --touches "$touches"
 }
 # the closing review fills the «…» of the card skeleton prep wrote (milestones/<M>/card.md)
 card() {
@@ -71,9 +72,15 @@ q brief demo "计划（只通知）：M1 向量化，预期 1.4×；M2 prefetch�
 # ---- 3 implementers: two lanes at a time (lanes.max_active = 2)
 q lane new demo vec --direction "向量化（unroll + 向量 load）：预期三个 case 都 ≥1.3×"
 q lane new demo tile --direction "分块（tile）：预期 large case +10%"
-approach vec "# 向量化：unroll x4 + 向量 load" "- 做什么：kernel.run 一次处理 4 个元素，load 改向量 load" \
-  "- 为什么：逐元素访存受指令发射限制" "- 怎么验证：三个 case 自测 ≥1.3×，金标逐位不变" "- 风险：寄存器压力"
-approach tile "# 分块（tile 64–256）" "- 做什么：按 tile 处理，复用局部数据" "- 风险：toy kernel 没有数据复用，收益可能很小"
+approach vec access "# 向量化：unroll x4 + 向量 load" "- 做法：kernel.run 一次处理 4 个元素，load 改向量 load" \
+  "- 访存方式：buffer_load_dword → buffer_load_dwordx4，每 lane 每次 16 B" "- 瓶颈类型：带宽受限（逐元素访存受指令发射限制）" \
+  "- 三层上限：带宽峰值 1.8× · 指令模型 1.6× · 同读写量实测 1.5×" "- 怎么验证：三个 case 自测 ≥1.3×，金标逐位不变" \
+  "- 风险：寄存器压力"
+refused try demo --lane vec --idea "too early"  # it changes the access width: waits for the user's nod (approach:vec)
+q brief demo --gate approach:vec "vec 要把 load 改成每 lane 16 B 的向量 load，同意吗？"
+q decide demo --gate approach:vec "同意改成每 lane 16 B" --quote "可以"
+approach tile none "# 分块（tile 64–256）" "- 做法：按 tile 处理，复用局部数据" "- 访存方式：不变" \
+  "- 瓶颈类型：带宽受限" "- 三层上限：同 vec 的估计（带宽峰值 1.8×）" "- 风险：toy kernel 没有数据复用，收益可能很小"
 speed vec 1.18; q try demo --lane vec --idea "unroll x2"
 speed tile 1.04; q try demo --lane tile --idea "tile 64"
 speed vec 1.33; q try demo --lane vec --idea "unroll x4 + 向量 load"
@@ -100,7 +107,8 @@ q steer demo --lane tile "tile 方向收益太小，停掉，名额给本地缓�
 q note demo --lane tile --ack 1 "停掉 tile"
 q lane set demo tile --status abandoned --reason "到顶：四次只到 1.04–1.06×"
 q lane new demo boost --direction "本地缓存技巧：预期再快 30%"
-approach boost "# 本地缓存预热" "- 做什么：第一次调用前预热缓存" "- 风险：可能只是本地环境的效果"
+approach boost none "# 本地缓存预热" "- 做法：第一次调用前预热缓存" "- 访存方式：不变" "- 瓶颈类型：延迟受限" \
+  "- 三层上限：带宽峰值 1.8×" "- 风险：可能只是本地环境的效果"
 speed boost 1.01; touch "$T/wt/boost/.boost"  # git-ignored, never committed
 q try demo --lane boost --idea "本地缓存预热"
 
@@ -127,11 +135,9 @@ q brief demo --digest "下一步 M2 prefetch"  # the digest is the report
 # ---- 6 M2, the last milestone: its plan follows what M1 promised, so mf only notes it (no second question)
 q ms plan demo M2 --hours 2
 q lane new demo pf --direction "prefetch：隐藏 large case 的访存延迟"
-approach pf --new-kernel "# prefetch：新 kernel，提前发出下一组的 load" "- 为什么：large case 受访存延迟限制" \
-  "- 怎么验证：large case 自测 ≥1.08×，金标逐位不变"
-refused try demo --lane pf --idea "too early"  # a new kernel waits for the user's nod (gate approach:pf)
-q brief demo --gate approach:pf "pf 要加 prefetch 新 kernel，同意吗？"
-q decide demo --gate approach:pf "同意加 prefetch kernel" --quote "可以"
+approach pf new-kernel "# prefetch：新 kernel，提前发出下一组的 load" "- 访存方式：不变（仍是每 lane 16 B）" \
+  "- 瓶颈类型：延迟受限（large case）" "- 三层上限：带宽峰值 1.8× · 指令模型 1.65×" "- 为什么：large case 受访存延迟限制" \
+  "- 怎么验证：large case 自测 ≥1.08×，金标逐位不变"  # a new kernel alone is only notified (用户 12-21)
 speed pf 1.58; q try demo --lane pf --idea "prefetch 下一组 + 向量 load"
 q lane set demo pf --status done --reason "达标：自测 1.58×"
 q ms prep demo M2 --lane pf  # one three-arm run (frozen base / M1 / candidate) gives both numbers

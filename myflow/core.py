@@ -30,6 +30,10 @@ PROGRESS_KINDS = ("attempt", "verify", "freeze", "lane.new", "lane.set", "lane.a
                   "teachback.prep", "teachback", "ab")
 PROGRESS_NOTES = ("finding", "survey", "plan", "summary", "deadend", "lesson")
 PASS = "pass"
+# 用户 12-21 (B1): what an approach card touches (mf lane approach --touches); a card touching one of lanes.approach_gate
+# waits for the user's nod, the others are only notified
+TOUCHES = {"access": "访存方式", "layout": "layout", "comm": "通信方式", "api": "对外接口", "new-kernel": "新 kernel",
+           "numerics": "确定性 / 数值行为"}
 VALID_VERDICTS = ("improved", "no_gain", "regression")
 
 
@@ -121,7 +125,9 @@ DEFAULTS = {
     # max_active: lanes in status active at a time, probe and integration lanes included; more only with
     # mf lane new --over-limit "<reason>"; 0 = no limit (用户 12-18). approach (用户 12-20): "on" = a lane's mf try
     # needs its approach card first (mf lane approach; integration and probe lanes need none); "off" = no cards
-    "lanes": {"max_active": 2, "approach": "on"},
+    # approach_gate (用户 12-21): the categories of mf lane approach --touches that wait for the user's nod; the others
+    # (new-kernel, numerics) are only notified
+    "lanes": {"max_active": 2, "approach": "on", "approach_gate": "access,layout,comm,api"},
     # max_lines: entry document budget without mf's generated blocks (user request 11-22: easy to read, not long);
     # teachback (用户 12-20): the teach-back of the design documents is optional, for when the design goes to someone
     # else to maintain: false = the prompts do not ask for it and the report does not warn that it was not taken
@@ -564,7 +570,8 @@ class State:
                                 "approach": None, "approaches": [], "abs": []}
         elif k == "lane.approach" and lane in self.lanes:  # 用户 12-20: the lane's approach card; the latest one counts
             card = {"n": d.get("n"), "title": ev.get("title", ""), "text": d.get("text", ""), "file": d.get("file"),
-                    "new_kernel": bool(d.get("new_kernel")), "t": ev["t"], "seq": ev["seq"]}
+                    "new_kernel": bool(d.get("new_kernel")), "t": ev["t"], "seq": ev["seq"],
+                    "touches": d.get("touches"), "gated": d.get("gated")}  # 用户 12-21 (B1); None before
             self.lanes[lane]["approach"] = card
             self.lanes[lane]["approaches"].append(card)
         elif k == "lane.set" and lane in self.lanes:

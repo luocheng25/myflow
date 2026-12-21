@@ -130,8 +130,9 @@
     "max_count": 3
   },
   "lanes": {
-    "_doc": "max_active: lanes in status active at a time, probe and integration lanes included (用户 12-18); one more only after mf lane set ends one, or with mf lane new --over-limit \"<reason>\"; 0 = no limit. approach (用户 12-20: \"on\"): a lane's mf try needs its approach card first (mf lane approach <id> <lane> --file <card.md> [--new-kernel], ≤15 non-empty lines; --new-kernel waits for the user, gate approach:<lane>); integration and probe lanes need none; \"off\": no cards.",
+    "_doc": "max_active: lanes in status active at a time, probe and integration lanes included (用户 12-18); one more only after mf lane set ends one, or with mf lane new --over-limit \"<reason>\"; 0 = no limit. approach (用户 12-20: \"on\"): a lane's mf try needs its approach card first (mf lane approach <id> <lane> --file <card.md> --touches <categories>, ≤15 non-empty lines, templates/APPROACH.md: 瓶颈类型, 三层上限 and 访存方式 lines required, with the bytes per lane per access when the access changes); integration and probe lanes need none; \"off\": no cards. approach_gate (用户 12-21: \"access,layout,comm,api\"): a card whose --touches (access, layout, comm, api, new-kernel, numerics; none) includes one of these waits for the user's nod (gate approach:<lane>), the others are only notified; --new-kernel is an alias of --touches new-kernel.",
     "max_active": 2,
-    "approach": "on"
+    "approach": "on",
+    "approach_gate": "access,layout,comm,api"
   }
 }

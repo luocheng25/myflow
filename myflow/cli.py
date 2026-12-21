@@ -24,7 +24,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from myflow import __version__, asks, golden, guard, kb, render
-from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, MfError, MfRefused, State,
+from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES, TOUCHES, MfError, MfRefused, State,
                          append_event, atomic_write, audit_chain, contract_hash, file_hash, flocked, gate_key, geomean,
                          get_key, goalposts, lang_rule, refreezes, register, registry, save_task, set_key, sha16,
                          task_dir_of, CONFIG_KEYS, config_path, load_config, setting, tasks_root)
@@ -43,6 +43,8 @@ SUBAGENT_MODEL = 'Claude Opus 5.5、推理强度 max（runSubagent 传 model="Cl
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,63}$")
 LANE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 APPROACH_MAX_LINES = 15  # 用户 12-20: an approach card is read at a glance
+APPROACH_REQUIRED = ("瓶颈类型", "三层上限", "访存方式")  # 用户 12-21 (B1): lines of templates/APPROACH.md a card must fill
+APPROACH_HELP = "模板 templates/APPROACH.md，常见错误 skills/myflow-kernel-opt/common-mistakes.md"
 
 
 # ---------------------------------------------------------------- helpers
@@ -1146,15 +1148,92 @@ def approach_exempt(st: State, ln: dict) -> str:
     return "探测 lane" if ln.get("probe") else ""
 
 
+def touch_names(touches) -> str:
+    return "、".join(TOUCHES.get(x, x) for x in touches) or "不触及"
+
+
+def approach_gate_set(st: State) -> list:
+    """用户 12-21 (B1): the categories whose approach cards wait for the user (lanes.approach_gate)."""
+    raw = (st.task.get("lanes") or {}).get("approach_gate", "access,layout,comm,api")
+    items = raw if isinstance(raw, list) else str(raw or "").split(",")
+    return [x.strip() for x in items if x.strip() in TOUCHES]
+
+
+def card_gated(card: dict) -> bool:
+    """Does this card wait for the user's nod? Cards from before 12-21 carry only new_kernel (the rule then)."""
+    return bool(card.get("gated") if card.get("touches") is not None else card.get("new_kernel"))
+
+
+def parse_touches(raw, new_kernel=False) -> list:
+    """用户 12-21 (B1): --touches a,b (required; none = nothing); --new-kernel is --touches new-kernel."""
+    items = [x.strip().lower() for x in str(raw or "").split(",") if x.strip()]
+    if new_kernel and "new-kernel" not in items:
+        items = [x for x in items if x != "none"] + ["new-kernel"]
+    if not items:
+        raise MfError("--touches is required: what the approach touches, comma-separated, of "
+                      f"{', '.join(TOUCHES)}; nothing of these: --touches none")
+    bad = [x for x in items if x not in TOUCHES and x != "none"]
+    if bad:
+        raise MfError(f"unknown --touches {', '.join(bad)}: use {', '.join(TOUCHES)} or none")
+    if "none" in items and len(items) > 1:
+        raise MfError("--touches none goes alone")
+    return [] if items == ["none"] else list(dict.fromkeys(items))
+
+
+def _card_fields(text: str) -> dict:
+    """The `- <label>：<value>` lines of an approach card (comments dropped): {label: value}, the first of each."""
+    out = {}
+    for m in re.finditer(r"^\s*(?:[-*]\s*)?([^\s：:<>#][^：:\n]{0,20}?)\s*[：:]\s*(.*?)\s*$",
+                         re.sub(r"<!--.*?-->", "", text, flags=re.S), re.M):
+        out.setdefault(m.group(1).strip().lower(), m.group(2))
+    return out
+
+
+def _unchanged(value: str) -> bool:
+    return value.startswith(("不变", "不涉及"))
+
+
+def approach_missing(text: str) -> list:
+    """用户 12-21 (B1): the required lines of an approach card that are missing, empty or still «…»; and the bytes per
+    lane per access when the access line names a change."""
+    f, out = _card_fields(text), []
+    for label in APPROACH_REQUIRED:
+        v = f.get(label, "")
+        if not v or "«" in v:
+            out.append(f"「- {label}：」")
+    v = f.get("访存方式", "")
+    if v and "«" not in v and not _unchanged(v) and not re.search(r"\d+(?:\.\d+)?\s*(?:B(?![A-Za-z])|字节|bytes?\b)", v):
+        out.append("「- 访存方式：」有变化，要写每 lane 每次访存的字节数（如 16 B）")
+    return out
+
+
+def approach_warnings(text: str, touches) -> list:
+    """用户 12-21 (B1): the access or layout line names a change, but --touches lacks its category (warn only)."""
+    f, out = _card_fields(text), []
+    for label, key in (("访存方式", "access"), ("layout", "layout")):
+        v = f.get(label, "")
+        if v and "«" not in v and not _unchanged(v) and key not in touches:
+            out.append(f"「{label}：」写了变化（{v[:40]}），--touches 却没有 {key}")
+    return out
+
+
 def approach_refusal(st: State, ln: dict):
-    """用户 12-20: a lane tries only after its approach card; one that adds a new kernel only after the user's nod
-    (gate approach:<lane>, opened by mf lane approach --new-kernel). None when it may try."""
+    """用户 12-20: a lane tries only after its approach card; 用户 12-21 (B1): one touching a category of
+    lanes.approach_gate only after the user's nod (gate approach:<lane>, opened by mf lane approach). None when it may
+    try. A card recorded before 12-21 waits when it added a new kernel (the rule then)."""
     if approach_exempt(st, ln):
         return None
     card, name, key = ln.get("approach"), ln["name"], approach_gate(ln["name"])
     if not card:
-        return (f"lane {name} 还没有方案卡：动手前先写 ≤{APPROACH_MAX_LINES} 行的方案卡（做什么、为什么、怎么验证、风险），"
-                f"`{MF} lane approach {st.id} {name} --file <方案卡.md>`；要加新 kernel 时加 --new-kernel（等用户点头）")
+        return (f"lane {name} 还没有方案卡：动手前先写 ≤{APPROACH_MAX_LINES} 行的方案卡（瓶颈类型、三层上限、访存方式三行必填；"
+                f"{APPROACH_HELP}），`{MF} lane approach {st.id} {name} --file <方案卡.md> --touches <类别,…>`"
+                f"（都不触及写 none；触及 lanes.approach_gate 的类别等用户点头）")
+    if card.get("touches") is not None:
+        if card_gated(card) and (st.gates.get(key) or {}).get("state") != "approved":
+            return (f"lane {name} 的方案卡 #{card.get('n')}（{card.get('title', '')[:60]}）触及{touch_names(card['touches'])}，"
+                    f"用户还没点头（gate {key}）：编排者转达用户，用户同意后 `{MF} decide {st.id} --gate {key} "
+                    "\"<用户原话>\"`；改了方案就重交一张方案卡")
+        return None
     if card.get("new_kernel") and (st.gates.get(key) or {}).get("state") != "approved":
         return (f"lane {name} 的方案卡 #{card.get('n')}（{card.get('title', '')[:60]}）要加新 kernel，用户还没点头（gate {key}）："
                 f"编排者转达用户，用户同意后 `{MF} decide {st.id} --gate {key} \"<用户原话>\"`；不加新 kernel 就重交一张不带 "
@@ -1169,7 +1248,12 @@ def approach_lines(st: State, ln: dict) -> list:
     if not card:
         return [f"  方案卡：不需要（{why}）" if why else
                 f"  方案卡：还没有（mf try 会拒绝；{MF} lane approach {st.id} {ln['name']} --file <方案卡.md>）"]
-    if card.get("new_kernel"):
+    if card.get("touches") is not None:  # 用户 12-21 (B1)
+        g = (st.gates.get(approach_gate(ln["name"])) or {}).get("state")
+        names = touch_names(card["touches"])
+        state = (f"触及{names}：" + {"approved": "用户已点头", "pending": "等用户点头"}.get(g, "未批准") if card_gated(card) else
+                 f"触及{names}：只通知，不需要批准" if card["touches"] else "不触及要点头的类别：不需要批准")
+    elif card.get("new_kernel"):
         g = (st.gates.get(approach_gate(ln["name"])) or {}).get("state")
         state = {"approved": "新 kernel：用户已点头", "pending": "新 kernel：等用户点头"}.get(g, "新 kernel：未批准")
     else:
@@ -1180,11 +1264,15 @@ def approach_lines(st: State, ln: dict) -> list:
 
 def cmd_lane_approach(a):
     """用户 12-20: before changing code a lane writes its approach card (≤15 non-empty lines); mf records it in full
-    (event lane.approach). With --new-kernel it opens gate approach:<lane> (the orchestrator relays it, or decides it
-    by the default under a delegation) and the lane's mf try waits for it; a later card replaces the earlier one."""
+    (event lane.approach); a later card replaces the earlier one. 用户 12-21 (B1): --touches says which categories it
+    touches (access, layout, comm, api, new-kernel, numerics; none); one of lanes.approach_gate (access,layout,comm,api)
+    opens gate approach:<lane> (the orchestrator relays it, or decides it by the default under a delegation) and the
+    lane's mf try waits for it, the others are only notified (--new-kernel = --touches new-kernel). The card must fill
+    瓶颈类型, 三层上限 and 访存方式 (with the bytes per lane per access when that changes)."""
     tdir = task_dir_of(a.task)
     st = State(tdir)
     ln = _lane(st, a.lane)
+    touches = parse_touches(getattr(a, "touches", None), a.new_kernel)
     src = Path(a.file).expanduser()
     if not src.is_file():
         raise MfError(f"{src} not found")
@@ -1193,28 +1281,36 @@ def cmd_lane_approach(a):
     if not lines:
         raise MfError(f"方案卡 {src} 是空的")
     if len(lines) > APPROACH_MAX_LINES:
-        raise MfRefused(f"方案卡 {len(lines)} 行（不含空行），上限 {APPROACH_MAX_LINES} 行：只写做什么、为什么、怎么验证、风险，"
-                        "细节放实现报告")
+        raise MfRefused(f"方案卡 {len(lines)} 行（不含空行），上限 {APPROACH_MAX_LINES} 行：每项一行，细节放实现报告"
+                        f"（{APPROACH_HELP}）")
+    missing = approach_missing(text)
+    if missing:
+        raise MfRefused(f"方案卡缺必填项：{'；'.join(missing)}（行首写「- 瓶颈类型：」「- 三层上限：」「- 访存方式：」，"
+                        f"值不能空着或留 «…»；{APPROACH_HELP}）")
     title = re.sub(r"^#+\s*", "", lines[0]).strip()[:120]
     n = len(ln.get("approaches") or []) + 1
     dst = tdir / "lanes" / a.lane / f"approach-{n}.md"
     atomic_write(dst, text + "\n")
     key = approach_gate(a.lane)
+    hit = [x for x in touches if x in approach_gate_set(st)]
     append_event(tdir, "lane.approach", title, lane=a.lane, by="agent", n=n, text=text, file=str(dst),
-                 new_kernel=bool(a.new_kernel))
+                 new_kernel="new-kernel" in touches, touches=touches, gated=bool(hit))
     st = State(tdir)
-    print(f"lane {a.lane} 方案卡 #{n}：{title}（{len(lines)} 行）→ {dst}")
-    if a.new_kernel:  # asked again for every such card, even after an earlier one was approved
-        append_event(tdir, "brief", f"lane {a.lane} 要加新 kernel（方案卡 #{n}）：{title}。同意就开工；"
+    print(f"lane {a.lane} 方案卡 #{n}：{title}（{len(lines)} 行，触及：{touch_names(touches)}）→ {dst}")
+    for w in approach_warnings(text, touches):
+        print(f"[mf] ⚠ {w}：确实触及就补上类别重交（照实写，不为免等点头而漏写）", file=sys.stderr)
+    if hit:  # asked again for every such card, even after an earlier one was approved
+        append_event(tdir, "brief", f"lane {a.lane} 的方案卡 #{n} 触及{touch_names(hit)}（等你点头）：{title}。同意就开工；"
                                     f"全文：mf status {st.id} --lane {a.lane}", by="mf", phase=key, round=st.round, ask=True)
         from myflow import ms
-        print(f"⏸ 需要用户确认【{key}】：lane {a.lane} 要加新 kernel；用户点头前本线的 mf try 会被拒绝。{ms.relay_hint(st, key)}")
+        print(f"⏸ 需要用户确认【{key}】：lane {a.lane} 的方案卡触及{touch_names(hit)}（lanes.approach_gate）；用户点头前本线的 "
+              f"mf try 会被拒绝。{ms.relay_hint(st, key)}")
     else:
         if (st.gates.get(key) or {}).get("state") == "pending":
-            append_event(tdir, "gate.clear", "新方案卡不加新 kernel：不再等批准", by="mf", gate=key)
+            append_event(tdir, "gate.clear", "新方案卡不触及要点头的类别：不再等批准", by="mf", gate=key)
         why = approach_exempt(st, ln)
-        print("不加新 kernel：不需要批准，可以开工（方案卡会出现在 mf digest 里）"
-              + (f"；本线本来就不需要方案卡（{why}）" if why else ""))
+        print(f"{'触及' + touch_names(touches) + '，' if touches else ''}不触及 lanes.approach_gate 的类别：只通知、不需要批准，"
+              "可以开工（方案卡会出现在 mf digest 里）" + (f"；本线本来就不需要方案卡（{why}）" if why else ""))
     _after(tdir, a.lane)
 
 
@@ -2894,12 +2990,18 @@ def build_parser() -> argparse.ArgumentParser:
                                                        "optimization): exempt from stall detection and the best self-test")
     s.add_argument("--over-limit", metavar="REASON",
                    help="why one more lane may be active beyond lanes.max_active (recorded)")
-    s = lane_cmd("approach", "the lane's approach card (≤15 lines) before it changes code; a later card replaces it; "
-                             "--new-kernel: the lane's mf try waits for the user (gate approach:<lane>)", cmd_lane_approach)
+    s = lane_cmd("approach", "the lane's approach card (≤15 lines, templates/APPROACH.md) before it changes code; a "
+                             "later card replaces it; touching a category of lanes.approach_gate (access, layout, comm, "
+                             "api) makes the lane's mf try wait for the user (gate approach:<lane>)", cmd_lane_approach)
     s.add_argument("task")
     s.add_argument("lane")
-    s.add_argument("--file", required=True, help="the card (Markdown, ≤15 non-empty lines; the first line is its title)")
-    s.add_argument("--new-kernel", action="store_true", help="the approach adds a new kernel: the user approves it first")
+    s.add_argument("--file", required=True, help="the card (Markdown, ≤15 non-empty lines; the first line is its title; "
+                                                 "瓶颈类型, 三层上限 and 访存方式 lines required)")
+    s.add_argument("--touches", metavar="CATEGORIES",
+                   help="required: what it touches, comma-separated: access (access width / mode), layout, comm "
+                        "(communication), api (external interface), new-kernel, numerics (determinism / numerics); "
+                        "none = nothing of these (用户 12-21)")
+    s.add_argument("--new-kernel", action="store_true", help="alias of --touches new-kernel (only notified since 12-21)")
     s = lane_cmd("set", "set lane status (at the end: done / abandoned / blocked with the reason)", cmd_lane_set)
     s.add_argument("task")
     s.add_argument("lane")

@@ -2002,7 +2002,7 @@ class ToyDemoTest(Base):
         self.assertIn(ms.FIRST_PLAN, [d["text"] for d in st.decisions])
         self.assertEqual({n: bool(ln["approach"]) for n, ln in st.lanes.items()},
                          {"vec": True, "tile": True, "boost": True, "pf": True})
-        self.assertEqual(st.gates["approach:pf"]["state"], "approved")
+        self.assertEqual((st.gates["approach:vec"]["state"], "approach:pf" in st.gates), ("approved", False))  # 12-21
         self.assertEqual([a["lane"] for a in st.attempts if a["status"] == "forbidden"], ["vec"])
         self.assertTrue(any(b["text"].startswith("自测：") and "补充：下一步 M2 prefetch" in b["text"] for b in st.briefs))
         self.assertEqual(st.milestones["M1"]["roles"]["review"]["session"], "demo-lane-vec")

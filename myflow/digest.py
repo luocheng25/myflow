@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import time
 
-from myflow.core import PASS, State, home
+from myflow.core import PASS, TOUCHES, State, home
 
 MAX_LINES = 5
 LINE_CHARS = 200
@@ -64,8 +64,13 @@ def _cards(st: State, t0: float) -> list:
         for c in ln.get("approaches") or []:
             if c["t"] > t0:
                 g = (st.gates.get(f"approach:{ln['name']}") or {}).get("state")
-                wait = "（新 kernel，等你点头）" if c.get("new_kernel") and g == "pending" and c is ln.get("approach") else \
-                    "（新 kernel）" if c.get("new_kernel") else ""
+                if c.get("touches") is not None:  # 用户 12-21 (B1): the categories it touches, gated or only notified
+                    names = "、".join(TOUCHES.get(x, x) for x in c["touches"])
+                    wait = f"（触及{names}，等你点头）" if c.get("gated") and g == "pending" and c is ln.get("approach") \
+                        else f"（触及{names}）" if names else ""
+                else:
+                    wait = "（新 kernel，等你点头）" if c.get("new_kernel") and g == "pending" and c is ln.get("approach") \
+                        else "（新 kernel）" if c.get("new_kernel") else ""
                 out.append(f"{ln['name']} #{c.get('n')}「{c.get('title', '')[:50]}」{wait}")
     return out
 

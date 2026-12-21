@@ -1108,11 +1108,18 @@ class MilestoneTest(MilestoneBase):
         self.ok("decide", "t1", "--gate", "plan@R2", "go")
         out = self.ok("ms", "prep", "t1", "M2", "--lane", "L2")
         self.assertIn("不信指纹，全部计时", out)
-        inc = self.st().verifies[-1]
+        cum, inc = self.st().verifies[-2:]
         self.assertIn("哨兵", inc["fp_distrust"])
         self.assertNotIn("carried", inc)
         self.assertAlmostEqual(inc["speedup"], 1.2, delta=0.05)
-        self.assertIn("哨兵偏离：全部计时", render.how_measured(inc))
+        self.assertIn("哨兵偏离：全部计时（测量可疑）", render.how_measured(inc))
+        # 用户 12-21 (B3): the measurement is suspect; the fingerprints just proved wrong, so the differences count as
+        # measured (no measurement problems: a slower case still gates the prep); the verdict is as before
+        self.assertTrue(inc["suspect"].startswith("测量可疑：哨兵"))
+        self.assertEqual((inc.get("fp_problem"), inc["faster"], cum.get("fp_problem")),
+                         (None, ["large", "medium", "small"], None))
+        self.assertIn("⚠ 测量可疑：哨兵", out)
+        self.assertNotIn("测量问题", out)
         self.ok("ms", "drop", "t1", "M2", "measured; redo the honest way")
         self.ok("lane", "set", "t1", "L2", "--status", "abandoned", "--reason", "fingerprints missed it")
         # an honest change: only the large case is timed, the others are carried from M1 (sentinels agree)

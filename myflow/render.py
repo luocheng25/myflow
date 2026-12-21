@@ -21,7 +21,7 @@ from myflow import golden, guard
 from myflow.core import (MS_TERMINAL, PASS, PHASE_ZH, PHASES, MfError, State, all_task_dirs, atomic_write, home,
                          verify_valid)
 from myflow.gitops import github_web, is_ancestor
-from myflow.runner import combine_perf, parse_perf
+from myflow.runner import FP_PROBLEM, combine_perf, parse_perf
 
 ICON = {"crit": "✖", "warn": "⚠", "ask": "?", "info": "·", "ok": "●"}
 LANE_COLORS = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2",
@@ -381,14 +381,19 @@ def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
         out = (f"{what} {lo} {unit}" if lo == hi else f"{what} {lo}–{hi} {unit}（先粗后细）") if hi else f"{what}只测了哨兵"
         if carried:
             out += f"，{carried} 个 case 指纹未变、沿用 V{n}" if n else f"，{carried} 个 case 与冻结基线指纹相同（记 1.000）"
-        return out + ("，哨兵偏离：全部计时" if x.get("fp_distrust") else "")
+        out += "，哨兵偏离：全部计时" if x.get("fp_distrust") else ""
+        out += "（测量可疑）" if x.get("suspect") else ""  # 用户 12-21 (B3)
+        return out + (f"，{len(x['fp_problem'])} 个 case {FP_PROBLEM}" if x.get("fp_problem") else "")
     what, unit = ("three-arm", "rounds") if arms == 3 else ("ABBA", "pairs")
     out = (f"{what}, {lo} {unit}" if lo == hi else f"{what}, {lo}-{hi} {unit} (coarse to fine)") if hi else \
         f"{what}, sentinels only"
     if carried:
         out += (f", {carried} cases carried from V{n} (same path fingerprint)" if n else
                 f", {carried} cases with the frozen base's path fingerprint (1.000)")
-    return out + (", sentinels off: all timed" if x.get("fp_distrust") else "")
+    out += ", sentinels off: all timed" if x.get("fp_distrust") else ""
+    out += " (suspect)" if x.get("suspect") else ""
+    return out + (f", {len(x['fp_problem'])} cases with a measurement problem (same path fingerprint)"
+                  if x.get("fp_problem") else "")
 
 
 def ms_status(st: State, m: dict, current=None) -> str:
@@ -937,10 +942,25 @@ def text_attempt(st: State, n: int) -> str:
         what = f"增量 V{v.get('n')}（对 {v.get('against_ms') or str(v.get('against'))[:9]}）" if v.get("against") else f"验收测量 V{v.get('n')}"
         L.append(f"  {what}: {STATUS_ZH.get(v.get('verdict'), v.get('verdict'))} {fx(v.get('speedup'))} "
                  f"噪声{pct(v.get('noise'))} {how_measured(v)} {gpu_txt(v.get('gpu'), v.get('gpus'))} {v.get('reason', '')}")
+        L += verify_notes(v)
     if a.get("note"):
         L.append(f"  备注: {a['note']}")
     L.append(f"  运行目录: {_rel(st, a.get('run'))}")
     return "\n".join(L)
+
+
+def verify_notes(v: dict) -> list:
+    """用户 12-21 (B3): what a verify's record says about its per-case calls, for the detail views."""
+    out = []
+    if "faster" in v:
+        calls = [d.get("call") for d in (v.get("per_case") or {}).values()]
+        out.append(f"    逐 case：变快 {calls.count('faster')} · 持平 {calls.count('flat')} · 变慢 {calls.count('slower')}"
+                   + (f"（IQR 跨过 1.0、记持平：{'、'.join(v['iqr_flat'][:6])}）" if v.get("iqr_flat") else ""))
+    if v.get("fp_problem"):
+        out.append(f"    ⚠ {FP_PROBLEM}：{'、'.join(v['fp_problem'][:8])}（不算收益或回退）")
+    if v.get("suspect"):
+        out.append(f"    ⚠ {v['suspect']}")
+    return out
 
 
 def _gate_txt(g) -> str:

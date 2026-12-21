@@ -466,11 +466,12 @@ def iqr(values) -> tuple:
 
 
 CALL_ZH = {"faster": "快", "flat": "持平", "slower": "慢"}
+FP_PROBLEM = "测量问题（指纹未变）"  # 用户 12-21 (B3): call "fp", neither gain nor regression
 
 
 def case_call(ratios, sp: float, up: float, down: float) -> str:
     """用户 12-21 (B3): one case of a paired comparison (ratios > 1 = the candidate is better): "faster" when the
-    median paired ratio sp is at least 1 + up, "slower" when at most 1 - down, else "flat"; and "flat" whatever the
+    median paired ratio sp is at least 1 + up, "slower" when below 1 - down, else "flat"; and "flat" whatever the
     median when the ratios' IQR (min–max under 4 values) crosses 1.0: neither faster nor slower."""
     if ratios:
         lo, hi = iqr(ratios)
@@ -478,7 +479,7 @@ def case_call(ratios, sp: float, up: float, down: float) -> str:
             return "flat"
     if sp >= 1 + up:
         return "faster"
-    if sp <= 1 - down:
+    if sp < 1 - down:
         return "slower"
     return "flat"
 _TO_US = {"ns": 1e-3, "us": 1.0, "ms": 1e3, "s": 1e6}
@@ -622,7 +623,8 @@ def analyze_rounds(arms: list, ref: str, cand: str, metric: dict, cases, carried
         ratios = [(x / y) if direction == "min" else (y / x) for x, y in vals[c]]
         per_case[c] = measured[c] = {"speedup": statistics.median(ratios), "ratios": [round(r, 4) for r in ratios],
                                      "a": statistics.median(a), "b": statistics.median(b),
-                                     "noise": spread(a) if len(a) > 1 else 0.0, "rounds": len(a)}
+                                     "noise": spread(a) if len(a) > 1 else 0.0, "rounds": len(a),
+                                     "iqr": [round(x, 4) for x in iqr(ratios)]}  # 用户 12-21 (B3)
     sp = {c: v["speedup"] for c, v in per_case.items()}
     agg = aggregate(sp, {c: v["a"] for c, v in per_case.items()}, {c: v["b"] for c, v in per_case.items()},
                     direction, metric.get("aggregate", "geomean"), metric.get("weights") or {})

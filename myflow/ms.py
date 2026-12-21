@@ -857,7 +857,8 @@ def _vsum(v) -> dict:
     return {"v": v.get("n"), "speedup": v.get("speedup"), "verdict": v.get("verdict"), "noise": v.get("noise"),
             "pairs": v.get("pairs"), **({"arms": v["arms"]} if v.get("arms") else {}), "gpu": v.get("gpu"),
             **({"gpus": v["gpus"]} if v.get("gpus") else {}),
-            **{k: v[k] for k in ("rounds", "carried", "carried_v", "fp_distrust") if v.get(k)},  # 用户 12-20
+            **{k: v[k] for k in ("rounds", "carried", "carried_v", "fp_distrust", "fp_problem", "suspect", "iqr_flat")
+               if v.get(k)},  # 用户 12-20, 12-21 (B3)
             "regressed": v.get("regressed") or [], "against_ms": v.get("against_ms")}
 
 

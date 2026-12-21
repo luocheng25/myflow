@@ -316,6 +316,13 @@ class FlowTest(Base):
         out = self.ok("ab", "t1", "--lane", "L1", "--idea", "by fingerprint", "--rounds", "4")
         self.assertEqual(self.st().abs[-1]["cases"], ["small"])
         self.assertIn("比哪些 case：路径指纹变了的 1 个 case（其余 2 个两版相同）", out)
+        # 用户 12-21 (B3): medium has the same fingerprint in both, yet measures faster: a measurement problem
+        out = self.ok("ab", "t1", "--lane", "L1", "--idea", "two cases", "--cases", "small,medium", "--rounds", "4")
+        ab = self.st().abs[-1]
+        self.assertEqual({c: d["call"] for c, d in ab["per_case"].items()}, {"small": "faster", "medium": "fp"})
+        self.assertEqual(ab["fp_problem"], ["medium"])
+        self.assertIn("快 1 · 持平 0 · 慢 0 · 测量问题 1", out)
+        self.assertIn("⚠ 测量问题（指纹未变）：两版指纹相同，不算收益或回退", out)
         self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.0")
         rc, out = mf("ab", "t1", "--lane", "L1", "--idea", "back to 1.0")
         self.assertEqual(rc, 2, out)
@@ -747,6 +754,29 @@ class UnitTest(Base):
         self.assertEqual(case_call([0.90, 0.97, 1.06, 1.08, 1.30], 1.06, 0.02, 0.02), "flat")  # IQR across 1.0
         self.assertEqual(case_call([0.97, 1.05], 1.01, 0.02, 0.02), "flat")  # min–max across 1.0
         self.assertEqual(case_call([1.01, 1.012, 1.011, 1.013], 1.0115, 0.02, 0.02), "flat")  # below the bar
+
+    def test_acceptance_cases_across_one_are_flat_and_same_paths_are_measurement_problems(self):
+        """用户 12-21 (B3): the verdict of an acceptance measurement is as before, but a case whose paired ratios' IQR
+        (min–max under 4 values) crosses 1.0 is flat, neither regressed nor faster; one whose path fingerprint is the
+        compared code's and still measures beyond the bars is a measurement problem, neither gain nor regression."""
+        import copy
+        from myflow.core import DEFAULTS
+
+        def entry(*ratios):
+            return {"speedup": sorted(ratios)[len(ratios) // 2] if len(ratios) % 2 else sum(ratios) / len(ratios),
+                    "ratios": list(ratios), "a": 10.0, "b": 10.0, "noise": 0.0, "rounds": len(ratios)}
+
+        res = {"speedup": 1.0, "noise": 0.0, "missing": [],
+               "per_case": {"small": entry(0.90, 1.02), "medium": entry(0.95, 0.95), "large": entry(1.10, 1.10)}}
+        t, data = copy.deepcopy(DEFAULTS), {}
+        self.assertEqual(cli._judge(res, t, data, None), ("no_gain", "|Δ| < max(min_improve 2%, 2×noise 0.0%)"))
+        self.assertEqual(data["regressed"], ["medium"])  # small's median is 4% slower, its min–max crosses 1.0
+        self.assertEqual((data["faster"], data["iqr_flat"]), (["large"], ["small"]))
+        self.assertEqual(data["per_case"]["small"]["call"], "flat")
+        data = {}
+        cli._judge(res, t, data, None, {"large", "small"})
+        self.assertEqual((data["faster"], data["fp_problem"], data["per_case"]["large"]["call"]), ([], ["large"], "fp"))
+        self.assertIn("1 个 case 测量问题（指纹未变）", render.how_measured(dict(data, pairs=2)))
 
     def test_exclusive_lease_serializes(self):
         order = []

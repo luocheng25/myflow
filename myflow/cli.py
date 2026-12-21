@@ -31,9 +31,10 @@ from myflow.core import (DEFAULTS, LANG_ZH, PASS, PHASES, PKG_ROOT, LOOP_PHASES,
 from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_worktree, git, is_ancestor, is_repo, merge,
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
                            tree_blobs, write_patch)
-from myflow.runner import (CALL_ZH, Lease, analyze_abba, analyze_rounds, build_env, case_call, combine_runs, expand,
-                           gate_passes, gate_snapshot, install_signal_handlers, iqr, lease_holders, parse_ab, parse_fp,
-                           parse_metrics, parse_perf, parse_pool, purge_pycache, run_cmd, smi_snapshot, speedup, tail)
+from myflow.runner import (CALL_ZH, FP_PROBLEM, Lease, analyze_abba, analyze_rounds, build_env, case_call,
+                           combine_runs, expand, gate_passes, gate_snapshot, install_signal_handlers, iqr,
+                           lease_holders, parse_ab, parse_fp, parse_metrics, parse_perf, parse_pool, purge_pycache,
+                           run_cmd, smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
 # user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
@@ -1262,24 +1263,29 @@ def cmd_ab(a):
 
 
 def _ab_cases(st: State, a, wts: dict, ctx: dict, run_dir: Path, ref: str, commit: str) -> tuple:
-    """The cases mf ab compares and why: --cases; else (commands.fingerprint) those whose path fingerprint differs
-    between the reference and the candidate; else every frozen case."""
+    """(cases, why these, cases whose path fingerprint is known to be the same in both) of mf ab: --cases; else
+    (commands.fingerprint) those whose fingerprint differs between the reference and the candidate; else every frozen
+    case. With commands.fingerprint both versions' fingerprints are taken (cached by runtime tree): 用户 12-21 (B3) a
+    case of the same fingerprint that measures faster or slower is a measurement problem."""
     given = [c.strip() for c in (a.cases or "").split(",") if c.strip()]
-    if given:
-        return list(dict.fromkeys(given)), "--cases"
     frozen = render.case_order(st.freeze["baseline"])
+    fa = fb = None
+    if fp_cmd(st):
+        fa, how = fp_of(st, ref, wt=wts["A"], ctx=ctx["A"], out_dir=run_dir / "fingerprint-A")
+        if fa is not None:
+            fb, how = fp_of(st, commit, wt=wts["B"], ctx=ctx["B"], out_dir=run_dir / "fingerprint-B")
+    same = {c for c in set(frozen) | set(given) if fa and fb and fa.get(c) and fa[c] == fb.get(c)}
+    if given:
+        return list(dict.fromkeys(given)), "--cases", same
     if not fp_cmd(st):
-        return frozen, "全部冻结的 case（没有 commands.fingerprint）"
-    fa, how_a = fp_of(st, ref, wt=wts["A"], ctx=ctx["A"], out_dir=run_dir / "fingerprint-A")
-    fb, how_b = fp_of(st, commit, wt=wts["B"], ctx=ctx["B"], out_dir=run_dir / "fingerprint-B") if fa is not None else \
-        (None, "")
+        return frozen, "全部冻结的 case（没有 commands.fingerprint）", same
     if fa is None or fb is None:
-        return frozen, f"全部冻结的 case（指纹算不出：{how_a if fa is None else how_b}）"
-    changed = [c for c in frozen if not (fa.get(c) and fa[c] == fb.get(c))]
+        return frozen, f"全部冻结的 case（指纹算不出：{how}）", same
+    changed = [c for c in frozen if c not in same]
     if not changed:
         raise MfError("参照与候选的路径指纹全部相同：没有受影响的 case（同样的 kernel、ISA 与 launch 参数不会变快或变慢）；"
                       "确实要比就用 --cases a,b 指定")
-    return changed, f"路径指纹变了的 {len(changed)} 个 case（其余 {len(frozen) - len(changed)} 个两版相同）"
+    return changed, f"路径指纹变了的 {len(changed)} 个 case（其余 {len(frozen) - len(changed)} 个两版相同）", same
 
 
 def _ab_locked(a, st: State, ln: dict):
@@ -1315,7 +1321,7 @@ def _ab_locked(a, st: State, ln: dict):
                             run_dir / f"setup-{k}" / "out.log", timeout)
                 if r["rc"] != 0:
                     raise MfError(f"setup 在 {wts[k].name} 失败（rc={r['rc']}）：{r['log']}\n{tail(r['log'])}")
-        cases, data["selected"] = _ab_cases(st, a, wts, ctx, run_dir, ref, commit)
+        cases, data["selected"], same = _ab_cases(st, a, wts, ctx, run_dir, ref, commit)
         data["cases"] = cases
         with Lease(_pool(st), exclusive=True, who=_who(st, a.lane, "ab"), gpu_cfg=t["gpu"],
                    wait_s=t["gpu"].get("wait_s", 3600)) as L:
@@ -1323,7 +1329,7 @@ def _ab_locked(a, st: State, ln: dict):
     finally:
         append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
     data.update(_slim(r))
-    per, missing = _ab_compare(st, parse_ab(Path(r["log"]).read_text(encoding="utf-8", errors="replace")), cases)
+    per, missing = _ab_compare(st, parse_ab(Path(r["log"]).read_text(encoding="utf-8", errors="replace")), cases, same)
     status = "timeout" if r["timeout"] else "error" if r["rc"] != 0 else PASS
     if status == PASS and not per:
         status, data["problems"] = "error", ["没有解析到 MF_AB 行（每轮每个 case 一行 MF_AB case=<名> a=<参照值> b=<候选值>）"]
@@ -1334,6 +1340,8 @@ def _ab_locked(a, st: State, ln: dict):
     sp = {c: d["speedup"] for c, d in per.items()}
     data.update(per_case=per, missing=missing, geomean=round(geomean(sp.values()), 6) if sp else None,
                 calls={k: sum(1 for d in per.values() if d["call"] == k) for k in CALL_ZH})
+    if any(d["call"] == "fp" for d in per.values()):  # 用户 12-21 (B3)
+        data["fp_problem"] = [c for c, d in per.items() if d["call"] == "fp"]
     ev = append_event(tdir, "ab", a.idea[:200], lane=a.lane, by="mf", counter="ab", status=status, **data)
     _ab_print(st, ev["data"], a.lane)
     _after(tdir, a.lane)
@@ -1359,10 +1367,11 @@ def _ab_run(st: State, ctx: dict, lease: Lease, wts: dict, cases: list, rounds: 
     return res
 
 
-def _ab_compare(st: State, pairs: dict, cases: list) -> tuple:
+def _ab_compare(st: State, pairs: dict, cases: list, same=()) -> tuple:
     """Per case of mf ab: the median paired ratio (> 1 = the candidate is better, by metric.direction), its IQR (min–max
-    under 4 values), the medians of both sides and 快 / 持平 / 慢 (case_call: at least metric.min_improve faster, at
-    least verify.max_case_regress slower, and an IQR not across 1.0). ({case: entry}, missing cases)."""
+    under 4 values), the medians of both sides and 快 / 持平 / 慢 (case_call: at least metric.min_improve faster, more
+    than verify.max_case_regress slower, and an IQR not across 1.0); "fp" (用户 12-21, B3) for a case whose path
+    fingerprint is the same in both (same) and still came out faster or slower. ({case: entry}, missing cases)."""
     t = st.task
     d = t["metric"].get("direction", "min")
     up, down = float(t["metric"].get("min_improve", 0.02)), float(t["verify"].get("max_case_regress", 0.02))
@@ -1377,12 +1386,15 @@ def _ab_compare(st: State, pairs: dict, cases: list) -> tuple:
         per[c] = {"speedup": round(sp, 6), "iqr": [round(lo, 4), round(hi, 4)], "n": len(ratios),
                   "a": statistics.median(x for x, _ in vals), "b": statistics.median(y for _, y in vals),
                   "call": case_call(ratios, sp, up, down)}
+        if per[c]["call"] != "flat" and c in same:
+            per[c]["call"] = "fp"
     return per, [c for c in cases if c not in per]
 
 
 def _ab_print(st: State, d: dict, lane: str) -> None:
     calls = d.get("calls") or {}
-    head = " · ".join(f"{CALL_ZH[k]} {calls.get(k, 0)}" for k in CALL_ZH)
+    head = " · ".join(f"{CALL_ZH[k]} {calls.get(k, 0)}" for k in CALL_ZH) + \
+        (f" · 测量问题 {len(d['fp_problem'])}" if d.get("fp_problem") else "")
     lbl, ref = d["ref_label"], d["ref"]
     where = ref[:10] if ref.startswith(lbl) else f"{lbl} {ref[:10]}"
     print(f"AB{d['n']} [{lane}] {render.STATUS_ZH.get(d['status'], d['status'])} {head}（对 {where}，每个 case "
@@ -1391,7 +1403,7 @@ def _ab_print(st: State, d: dict, lane: str) -> None:
     w = max([render.dw(c) for c in d.get("per_case") or {}] + [8])
     for c, x in (d.get("per_case") or {}).items():
         print(f"  {render.pad(c, w)} {render.fx(x['speedup'])}  IQR {x['iqr'][0]:.3f}–{x['iqr'][1]:.3f}（{x['n']} 轮）  "
-              f"{CALL_ZH.get(x['call'], x['call'])}")
+              + ("⚠ " + FP_PROBLEM + "：两版指纹相同，不算收益或回退" if x["call"] == "fp" else CALL_ZH.get(x["call"], x["call"])))
     if d.get("missing"):
         print(f"  ⚠ 没有 MF_AB 输出的 case：{'、'.join(d['missing'][:8])}{' …' if len(d['missing']) > 8 else ''}")
     if d.get("geomean"):
@@ -1481,6 +1493,8 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
             for key in ("sentinels", "fp_distrust", "refined"):
                 if info.get(key):
                     data[key] = info[key]
+            if info.get("fp_distrust"):  # 用户 12-21 (B3)
+                data["suspect"] = f"测量可疑：{info['fp_distrust']}"
             atomic_write(run_dir / "abba.json", json.dumps(
                 {"order": [x["arm"] for x in arms], "arms": arms, "redone": info["redone"], "rounds": True,
                  "carried": sorted(carried), "sentinels": info.get("sentinels") or {},
@@ -1490,7 +1504,7 @@ def _verify_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, aga
                                      {c: dict(e, carried=True) for c, e in carried.items()})
                 n = [d["rounds"] for d in res["per_case"].values() if not d.get("carried")]
                 data["rounds"] = {"min": min(n), "max": max(n)} if n else {"min": 0, "max": 0}
-                verdict, reason = _judge(res, t, data, against)
+                verdict, reason = _judge(res, t, data, against, set(carry.get("same_a") or []))
     finally:
         append_event(tdir, "run.end", "", lane=a.lane, by="mf", run=run_dir.name)
     _record_verify(st, a.lane, at, data, verdict, reason, against, against_ms, run_dir)
@@ -1521,8 +1535,29 @@ def _checked(st: State, lane, commit: str, ctx: dict, wt, run_dir: Path, timeout
     return None, ""
 
 
-def _judge(res: dict, t: dict, data: dict, against) -> tuple:
-    """Verdict of one comparison from its paired runs; fills speedup, noise, per-case numbers into `data`."""
+def case_calls(res: dict, t: dict, fp_same=()) -> tuple:
+    """用户 12-21 (B3): per case of a comparison, faster / flat / slower (case_call: beyond metric.min_improve or
+    verify.max_case_regress, each at least 2 × the case's noise, with the paired ratios' IQR not across 1.0); "fp" for
+    a timed case whose path fingerprint is known to be the compared code's (fp_same) and still came out faster or
+    slower: a measurement problem, neither gain nor regression. Returns ({case: call}, [cases the IQR made flat])."""
+    mi, mcr = float(t["metric"].get("min_improve", 0.02)), float(t["verify"].get("max_case_regress", 0.02))
+    calls, iqr_flat = {}, []
+    for c, d in res["per_case"].items():
+        n2, sp = 2 * (d.get("noise") or 0.0), d["speedup"]
+        call = case_call(d.get("ratios") or [], sp, max(mi, n2), max(mcr, n2))
+        if call == "flat" and (sp >= 1 + max(mi, n2) or sp < 1 - max(mcr, n2)):
+            iqr_flat.append(c)
+        if call != "flat" and c in fp_same and not d.get("carried"):
+            call = "fp"
+        calls[c] = call
+    return calls, iqr_flat
+
+
+def _judge(res: dict, t: dict, data: dict, against, fp_same=()) -> tuple:
+    """Verdict of one comparison from its paired runs; fills speedup, noise, per-case numbers into `data`. 用户 12-21
+    (B3): the verdict is as before; the per-case lists (regressed, faster) leave out a case whose paired IQR crosses 1.0
+    (iqr_flat: 持平) and one whose fingerprint is the compared code's yet measured a difference (fp_problem), unless the
+    sentinels already showed the fingerprints wrong (fp_distrust): then the differences count as measured."""
     sp, noise = res["speedup"], res["noise"] or 0.0
     mi = float(t["metric"].get("min_improve", 0.02))
     data.update(speedup=sp, noise=noise, missing=res["missing"],
@@ -1542,8 +1577,15 @@ def _judge(res: dict, t: dict, data: dict, against) -> tuple:
         verdict = "regression"
     else:
         verdict, reason = "no_gain", f"|Δ| < max(min_improve {render.pctg(mi)}, 2×noise {2 * noise:.1%})"
-    mcr = float(t["verify"].get("max_case_regress", 0.02))
-    data["regressed"] = [c for c, d in res["per_case"].items() if d["speedup"] < 1 - max(mcr, 2 * d["noise"])]
+    calls, iqr_flat = case_calls(res, t, () if data.get("fp_distrust") else fp_same)  # sentinels off: not trusted
+    for c, x in calls.items():
+        data["per_case"][c]["call"] = x
+    data["regressed"] = [c for c, x in calls.items() if x == "slower"]
+    data["faster"] = [c for c, x in calls.items() if x == "faster"]
+    if iqr_flat:
+        data["iqr_flat"] = iqr_flat
+    if "fp" in calls.values():
+        data["fp_problem"] = [c for c, x in calls.items() if x == "fp"]
     if data.get("claim") and sp and not against:  # the claim is vs the frozen base, not vs a milestone
         data["mismatch"] = data["claim"] > sp * (1 + max(0.05, 3 * noise))
     return verdict, reason
@@ -1566,6 +1608,17 @@ def _record_verify(st: State, lane, at: dict, data: dict, verdict, reason, again
         line = "" if against else render.perf_line(st, render.verify_perf(st, data)[1])
         if line:
             print(f"  对照 / 吞吐: {line}")
+    if "faster" in data:  # 用户 12-21 (B3)
+        calls = [d.get("call") for d in (data.get("per_case") or {}).values()]
+        print(f"  逐 case：变快 {calls.count('faster')} · 持平 {calls.count('flat')} · 变慢 {calls.count('slower')}"
+              + (f"（配对比值的 IQR 跨过 1.0、记持平：{'、'.join(data['iqr_flat'][:6])}"
+                 f"{' …' if len(data['iqr_flat']) > 6 else ''}）" if data.get("iqr_flat") else ""))
+    if data.get("fp_problem"):
+        fp = data["fp_problem"]
+        print(f"  ⚠ {FP_PROBLEM}：{'、'.join(fp[:8])}{' …' if len(fp) > 8 else ''}"
+              "（路径指纹与比较对象相同，却测出超过门槛的差异：不算收益或回退）")
+    if data.get("suspect"):
+        print(f"  ⚠ {data['suspect']}")
     if data.get("regressed"):
         print(f"  ⚠ 变慢超阈值的 case: {', '.join(data['regressed'][:8])}")
     print(f"  run {run_dir}")
@@ -1595,7 +1648,10 @@ def _verify_carry(st: State, wts: dict, ctx: dict, run_dir: Path, commit: str, p
     pc, cases = pv.get("per_case") or {}, list(st.freeze["baseline"])
     cum = {c: dict(pc[c]) for c in cases
            if (pc.get(c) or {}).get("speedup") and fp_b.get(c) and fp_b[c] == fp_p.get(c)}
-    return {"cum": cum, "v": n, "same": len(cum), "changed": len(cases) - len(cum)}
+    fp_a = (st.freeze or {}).get("fp") or fp_cached(st, st.freeze["base"]) or {}
+    return {"cum": cum, "v": n, "same": len(cum), "changed": len(cases) - len(cum),  # 用户 12-21 (B3): known equal
+            "same_p": [c for c in cases if fp_b.get(c) and fp_b[c] == fp_p.get(c)],
+            "same_a": [c for c in cases if fp_b.get(c) and fp_b[c] == fp_a.get(c)]}
 
 
 def _base_carry(st: State, wt, ctx: dict, run_dir: Path, commit: str, fixed: bool) -> dict:
@@ -1619,7 +1675,7 @@ def _base_carry(st: State, wt, ctx: dict, run_dir: Path, commit: str, fixed: boo
     base = fz["baseline"]
     cum = {c: {"speedup": 1.0, "a": base[c], "b": base[c], "noise": 0.0} for c in base
            if fps.get(c) and fps[c] == base_fp.get(c)}
-    return {"cum": cum, "same": len(cum), "changed": len(base) - len(cum)}
+    return {"cum": cum, "same": len(cum), "changed": len(base) - len(cum), "same_a": sorted(cum)}
 
 
 def _unclear(st: State, arms: list, carried: dict, cases: list, ref: str) -> list:
@@ -1779,6 +1835,8 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
             for key in ("sentinels", "fp_distrust", "refined"):
                 if info.get(key):
                     common[key] = info[key]
+            if info.get("fp_distrust"):  # 用户 12-21 (B3)
+                common["suspect"] = f"测量可疑：{info['fp_distrust']}"
             atomic_write(run_dir / "abba.json", json.dumps(
                 {"order": [x["arm"] for x in arms], "arms": arms, "redone": info["redone"], "rounds": True,
                  "carried": sorted(carried), "carried_v": carry.get("v") if carried else None,
@@ -1792,7 +1850,7 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
             res = analyze_rounds(arms, ref, "B", t["metric"], st.freeze["baseline"], carried_entries(carried, against))
             n = [d["rounds"] for d in res["per_case"].values() if not d.get("carried")]
             data["rounds"] = {"min": min(n), "max": max(n)} if n else {"min": 0, "max": 0}
-            v, why = _judge(res, t, data, against)
+            v, why = _judge(res, t, data, against, set(carry.get("same_p" if against else "same_a") or []))
         _record_verify(st, a.lane, at, data, v, why, against, against_ms, run_dir)
     _after(tdir, a.lane)
 

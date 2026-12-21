@@ -1174,6 +1174,42 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual((inc["rounds"], inc.get("refined")), ({"min": 3, "max": 3}, None))
         self.assertIn("审计通过", self.ok("report", "t1"))
 
+    def test_first_milestone_measurement_skips_and_refines_too(self):
+        """用户 12-20: the two-arm measurement against the frozen base (the first milestone after the freeze: its previous
+        milestone is the frozen base) does not time the cases whose path fingerprint is the base's either (cumulative =
+        incremental = 1.000, carried; verify.sentinels of them timed in the first pair), times the others one round
+        trip (A B, B A) and only the unclear ones up to verify.pairs; an explicit --pairs N times every case N pairs."""
+        knob_repo(self.repo)
+        tdir = self.ready()
+        self.configure()
+        self.ok("set", "t1", "commands.fingerprint=python3 fp.py", "verify.pairs=4")
+        self.ok("freeze", "t1")
+        self.edit(tdir, "L1", r"^LARGE = .*", "LARGE = 1.025")  # +2.5% on the large case only: unclear after a trip
+        self.ok("try", "t1", "--lane", "L1", "--idea", "large +2.5%")
+        self.ok("ms", "plan", "t1", "M1", "--title", "large", "--type", "perf", "--expect", "1.01", "--goal", "G1")
+        rc, out = mf("ms", "prep", "t1", "M1", "--lane", "L1")
+        self.assertEqual(rc, 3, out)  # +0.8% overall is no gain for a perf milestone; the measurement is what we look at
+        self.assertIn("2 个与冻结基线相同、不计时（累计 = 增量 = 1.000）", out)
+        self.assertIn("先粗后细：2 对后看不清的 1 个 case 补到 4 对：large", out)
+        v = self.st().verifies[-1]
+        self.assertEqual((v["carried"], sorted(v["sentinels"]), v["refined"], v["rounds"]),
+                         (["medium", "small"], ["medium", "small"], ["large"], {"min": 4, "max": 4}))
+        self.assertEqual((v["per_case"]["small"]["speedup"], v["per_case"]["small"]["carried"]), (1.0, True))
+        self.assertAlmostEqual(v["per_case"]["large"]["speedup"], 1.025, delta=0.01)
+        arms = json.loads((Path(v["run"]) / "abba.json").read_text())["arms"]
+        self.assertEqual([(x["round"], x["arm"], x["cases"]) for x in arms],
+                         [(1, "A", None), (1, "B", None)] + [(r, arm, ["large"]) for r in (2, 3, 4)
+                                                             for arm in (("B", "A") if r % 2 == 0 else ("A", "B"))])
+        self.assertIn("ABBA 4 对，2 个 case 与冻结基线指纹相同（记 1.000）", render.how_measured(v))
+        p = tdir / "wt" / "L1" / "kernel.py"
+        p.write_text(p.read_text() + "# again\n")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "same, other code")
+        mf("ms", "prep", "t1", "M1", "--lane", "L1", "--attempt", self.st().attempts[-1]["n"], "--pairs", "3")
+        v = self.st().verifies[-1]
+        self.assertEqual((v["rounds"], v.get("carried"), v.get("refined"), v["fp_note"]),
+                         ({"min": 3, "max": 3}, None, None, "显式 --pairs：全部 case 计时"))
+        self.assertIn("审计通过", self.ok("report", "t1"))
+
     def test_bootstrap_new_operator_then_freeze_at_m0(self):
         entry = "docs/设计.md"  # non-ASCII paths must survive git's path quoting
         entry_doc(self.repo, entry, "b1")

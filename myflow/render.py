@@ -373,18 +373,21 @@ def how_measured(x: dict, st: State = None, zh: bool = True) -> str:
     arms = x.get("arms")
     if arms is None and st is not None and x.get("v") is not None:
         arms = (_verify_n(st, x["v"]) or {}).get("arms")
-    if arms != 3:
-        return f"ABBA {x.get('pairs')} 对" if zh else f"ABBA {x.get('pairs')} pairs"
     rounds = x.get("rounds") or {}
     lo, hi = rounds.get("min", x.get("pairs")), rounds.get("max", x.get("pairs"))
     carried, n = len(x.get("carried") or []), x.get("carried_v")
     if zh:
-        out = (f"三方交替 {lo} 轮" if lo == hi else f"三方交替 {lo}–{hi} 轮（先粗后细）") if hi else "三方交替只测了哨兵"
-        out += f"，{carried} 个 case 指纹未变、沿用 V{n}" if carried else ""
+        what, unit = ("三方交替", "轮") if arms == 3 else ("ABBA", "对")
+        out = (f"{what} {lo} {unit}" if lo == hi else f"{what} {lo}–{hi} {unit}（先粗后细）") if hi else f"{what}只测了哨兵"
+        if carried:
+            out += f"，{carried} 个 case 指纹未变、沿用 V{n}" if n else f"，{carried} 个 case 与冻结基线指纹相同（记 1.000）"
         return out + ("，哨兵偏离：全部计时" if x.get("fp_distrust") else "")
-    out = (f"three-arm, {lo} rounds" if lo == hi else f"three-arm, {lo}-{hi} rounds (coarse to fine)") if hi else \
-        "three-arm, sentinels only"
-    out += f", {carried} cases carried from V{n} (same path fingerprint)" if carried else ""
+    what, unit = ("three-arm", "rounds") if arms == 3 else ("ABBA", "pairs")
+    out = (f"{what}, {lo} {unit}" if lo == hi else f"{what}, {lo}-{hi} {unit} (coarse to fine)") if hi else \
+        f"{what}, sentinels only"
+    if carried:
+        out += (f", {carried} cases carried from V{n} (same path fingerprint)" if n else
+                f", {carried} cases with the frozen base's path fingerprint (1.000)")
     return out + (", sentinels off: all timed" if x.get("fp_distrust") else "")
 
 

@@ -18,8 +18,12 @@
 | 延迟受限 | 很多小的、相互依赖的步骤 | 例：一个 decode 层按带宽只需约 21 µs，实测是其 6–7 倍 | 并行、重叠、少等待、少 launch |
 
 - 先用 rocprof 看时间花在哪个 kernel，再拿理论算力 / 带宽比（技术分享）。
-- **三层上限**（方案卡必填；说「到顶」前对照，见 skill `myflow-kernel-opt` 第 16 条）：
-  - 架构峰值：器件的 TFLOPS / TB/s（task 里的 `perf.peak_tflops` / `perf.peak_tbps`）；
+- **上限**（方案卡必填，用户 12-21 简化；说「到顶」前对照，见 skill `myflow-kernel-opt` 第 16 条）：可达峰值 X · 本 kernel 现在 Y，占 Z%。
+  - 可达峰值：这台机器上实测的，gemm 类用 torch.mm 测 TFLOPS，带宽用读 / 拷贝测 TB/s。每台机器每个 dtype 测一次：
+    `mf run <task> -- python3 /opt/myflow/skills/myflow-kernel-opt/peak.py`，每行打印 `MF_PEAK name=<mm_bf16|mm_fp16|mm_fp8|read|copy> value=… unit=…`；
+    写进 SPEC 第 3 节「器件可达峰值」，lane 沿用。器件规格（`perf.peak_tflops` / `perf.peak_tbps`）只作参考。
+  - 本 kernel 现在：TFLOPS，或读写带宽 = 读写字节数 / 时延（mf 表里有）。
+- **找方向时**（不进方案卡）：更严的上限用来判断还有多少空间、该往哪改：
   - 指令模型上限：按指令数推，每 tile 耗时 = MFMA 时间 + max(0, VALU 时间 − co-issue 槽)。例：完美 co-issue 263 T、零 co-issue 157.5 T、实测 188 T（chat_260726_08168050#23–#26）；
   - 同读写量的实测上限：纯流式 kernel、只读权重的理想 kernel、或读写量相当的 GEMM（chat_261008_e9e80dba#23，myflow_261122_b3295d31#13，myflow_261207_b4e38e07#66）。
 - 先测未改的 main 和对照（chat_260706_6e5e4a4b#3），再和历史上验证过的数字核对；目标取已有的最好实测值，不取更低的（chat_260726_08168050#58）。

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Build a demo task the way a task runs now (skill myflow-kernel-opt, the 12-20 flow), CPU only, about 18 s (measured):
-# requirements and push target asked once; the baseline (bench once) with golden rows and path fingerprints; the first
-# plan only shown: two milestones, the last one --final --docs; every lane writes its approach card first (a new kernel
-# waits for the user's nod); at most two lanes at a time (a bug, a broken implementation rule, a timeout, a stall, an
-# overclaim the acceptance measurement in prep catches); digests as the reports; prep's forbid and static checks; M1's
-# card by its implementer (self-check), M2 (the last one) by an independent review that writes the entry document too.
+# Build a demo task the way a task runs now (skill myflow-kernel-opt, the 12-20 flow with the 12-21 additions), CPU
+# only, about 19 s (measured): requirements and push target asked once; the baseline (bench once) with golden rows and
+# path fingerprints; the first plan only shown: two milestones, the last one --final --docs; every lane writes its
+# approach card first (a new kernel waits for the user's nod); at most two lanes at a time (a bug, a broken
+# implementation rule, a resource warning, a quick A/B before a full try, a timeout, a stall, an overclaim the
+# acceptance measurement in prep catches); digests as the reports; prep's forbid and static checks; M1's card by its
+# implementer (self-check, with mf's attempt log), M2 (the last one) by an independent review that writes the entry
+# document too.
 # Usage: examples/toy/demo.sh [workdir]     then: MYFLOW_HOME=<workdir>/home mf serve   (or open the printed html)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -42,12 +44,15 @@ PY
 
 # ---- 1 requirements: one question, the push target included
 q new demo --repo "$W/repo" --title "toy kernel 提速演示" --goal "toy kernel 三个 case 的 geomean 加速 ≥1.5×，数值不变" --target 1.5
+cp "$here/ab.py" "$here/resources.py" "$T/tools/"  # the task's own tools: in-process A/B, resources (用户 12-21)
 # forbid: the implementation rule (no buffer_load); fingerprint: every case runs kernel.run, its path = the SPEED / HANG
-# lines (a real task prints each case's kernels, their ISA hashes and launch parameters); both CPU only
+# lines (a real task prints each case's kernels, their ISA hashes and launch parameters); resources: per kernel VGPR /
+# spills / waves / v_pk / loop vmcnt(0) (a real task reads the ISA); all three CPU only. ab: mf ab's A/B script
 q set demo commands.correctness="python3 test_kernel.py" commands.bench="python3 bench.py" \
   commands.static_check='python3 -m py_compile kernel.py && git diff --stat {base} -- kernel.py' \
   commands.forbid='! grep -Hn buffer_load kernel.py' \
   commands.fingerprint='h=$(grep -E "^(SPEED|HANG) = " kernel.py | sha256sum | cut -c1-12); for c in small medium large; do echo "MF_FP case=$c fp=$h"; done' \
+  commands.resources='python3 {task_dir}/tools/resources.py' commands.ab='python3 {task_dir}/tools/ab.py' \
   'scope.allow=["kernel.py"]' 'scope.protect=["bench.py","test_kernel.py"]' gpu.pool=none budget.max_no_improve=6 \
   freeze.idle_machine=false doc.entry=docs/ENTRY.md 'tests.paths=["test_kernel.py"]' \
   git.url="$W/remote.git" git.branch=mf/demo git.lang=zh --why "demo 配置（只用 CPU：冻结前不等整机 GPU 空闲）"
@@ -72,6 +77,9 @@ approach tile "# 分块（tile 64–256）" "- 做什么：按 tile 处理，复
 speed vec 1.18; q try demo --lane vec --idea "unroll x2"
 speed tile 1.04; q try demo --lane tile --idea "tile 64"
 speed vec 1.33; q try demo --lane vec --idea "unroll x4 + 向量 load"
+printf '# isa spill=24\n# isa waves=3\n' >> "$T/wt/vec/kernel.py"  # the toy's "ISA": more registers than there are
+speed vec 1.36; q try demo --lane vec --idea "unroll x8"  # passes, with a resource warning (spills, fewer waves)
+sed -i '/^# isa /d' "$T/wt/vec/kernel.py"
 echo "# buffer_load 快路径" >> "$T/wt/vec/kernel.py"
 q try demo --lane vec --idea "buffer_load 快路径"  # breaks the implementation rule: forbidden, no bench
 sed -i '/buffer_load/d' "$T/wt/vec/kernel.py"
@@ -83,9 +91,11 @@ sed -i 's/^HANG = .*/HANG = 30/' "$T/wt/tile/kernel.py"
 q try demo --lane tile --idea "tile 256 + 双缓冲（卡住）" --timeout 3
 sed -i 's/^HANG = .*/HANG = 0/' "$T/wt/tile/kernel.py"
 speed tile 1.06; q try demo --lane tile --idea "tile 96"
-speed vec 1.44; q try demo --lane vec --idea "修复重排 + 软件流水"
+speed vec 1.44  # a quick A/B first (the cases whose path changed, same process, 8 rounds); then the full try
+q ab demo --lane vec --idea "软件流水：假设 load 与计算能重叠" --rounds 8
+q try demo --lane vec --idea "修复重排 + 软件流水"
 speed tile 1.05; q try demo --lane tile --idea "tile 80"
-q note demo --lane vec --kind finding "unroll x4 后 large case 受带宽限制，继续 unroll 无益（A8）"
+q note demo --lane vec --kind finding "unroll x4 后 large case 受带宽限制，继续 unroll 无益（A4：unroll x8 溢出寄存器）"
 q steer demo --lane tile "tile 方向收益太小，停掉，名额给本地缓存的探索"
 q note demo --lane tile --ack 1 "停掉 tile"
 q lane set demo tile --status abandoned --reason "到顶：四次只到 1.04–1.06×"
@@ -207,7 +217,8 @@ echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status            # 所有任务 + GPU"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo --json  # 只读；不带 --json 会重写 STATUS.md 与看板"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo M2    # 里程碑：计划、验收数字、复核、提交信息"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF digest demo --since-h 1  # 简报：最近 1 小时的变化（≤5 行）"
-echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo --lane pf     # lane 的方案卡与尝试"
+echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo --lane vec    # lane 的方案卡、尝试与快速 A/B"
+echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo A4    # 资源告警（spill、waves）"
 echo "  git -C $W/remote.git log --format=%B mf/demo    # 推送的提交：卡片即提交信息"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF serve             # http://127.0.0.1:8765/"
 echo "  static: $T/dashboard.html · report: $T/REPORT.md"

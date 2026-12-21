@@ -1941,7 +1941,7 @@ class CliAndDirectionTest(Base):
 
 class ToyDemoTest(Base):
     def test_demo_walks_the_current_flow(self):
-        """examples/toy/demo.sh (about 18 s) runs a whole task the current way; it must keep working as mf changes."""
+        """examples/toy/demo.sh (about 19 s) runs a whole task the current way; it must keep working as mf changes."""
         w = self.tmp / "demo"
         r = subprocess.run(["bash", str(ROOT / "examples" / "toy" / "demo.sh"), str(w)], capture_output=True, text=True,
                            timeout=600)
@@ -1970,6 +1970,15 @@ class ToyDemoTest(Base):
         self.assertEqual([a["lane"] for a in st.attempts if a["status"] == "forbidden"], ["vec"])
         self.assertTrue(any(b["text"].startswith("自测：") and "补充：下一步 M2 prefetch" in b["text"] for b in st.briefs))
         self.assertEqual(st.milestones["M1"]["roles"]["review"]["session"], "demo-lane-vec")
+        # 用户 12-21: a quick A/B before a full try (progress, not an attempt); a resource warning that fails nothing;
+        # mf's attempt log in the card
+        self.assertEqual([(x["lane"], x["status"], x["calls"]["faster"]) for x in st.abs], [("vec", "pass", 3)])
+        warned = [(a["n"], a["status"], a["resources"]["alerts"]) for a in st.attempts
+                  if (a.get("resources") or {}).get("alerts")]
+        self.assertEqual(warned, [(4, "pass", ["run spill 0→24", "run waves 5→3"])])
+        self.assertTrue(any("⚠ 资源：A4 [vec] run spill 0→24" in b["text"] for b in st.briefs))
+        self.assertIn("尝试记录（mf 生成", msg["M1"])
+        self.assertIn("- A5 buffer_load 快路径 → 违反实现禁忌", msg["M1"])
 
 class OldLogReplayTest(MilestoneBase):
     """Records only an older mf wrote: what reads them for numbers keeps working (freeze_seq, the freeze's parse /

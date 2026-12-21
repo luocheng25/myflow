@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Build a demo task the way a task runs now (skill myflow-kernel-opt), CPU only, about 16 s (measured): requirements
-# and push target asked once; baseline with golden rows; a plan of two milestones, the last one marked --final; at most
-# two lanes at a time (a bug, a timeout, a stall, and an overclaim the acceptance measurement in prep catches); prep's
-# static check; M1 closed with its card only, M2 (the last one) with the entry document too; the report.
+# Build a demo task the way a task runs now (skill myflow-kernel-opt, the 12-20 flow), CPU only, about 18 s (measured):
+# requirements and push target asked once; the baseline (bench once) with golden rows and path fingerprints; the first
+# plan only shown: two milestones, the last one --final --docs; every lane writes its approach card first (a new kernel
+# waits for the user's nod); at most two lanes at a time (a bug, a broken implementation rule, a timeout, a stall, an
+# overclaim the acceptance measurement in prep catches); digests as the reports; prep's forbid and static checks; M1's
+# card by its implementer (self-check), M2 (the last one) by an independent review that writes the entry document too.
 # Usage: examples/toy/demo.sh [workdir]     then: MYFLOW_HOME=<workdir>/home mf serve   (or open the printed html)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -17,6 +19,13 @@ T="$W/home/tasks/demo"
 q() { "$MF" "$@" >/dev/null 2>&1 || { echo "[demo] ✖ mf $*" >&2; exit 1; }; }
 refused() { if "$MF" "$@" >/dev/null 2>&1; then echo "[demo] ✖ expected a refusal: mf $*" >&2; exit 1; fi; }
 speed() { sed -i "s/^SPEED = .*/SPEED = $2/" "$T/wt/$1/kernel.py"; }
+# a lane writes its approach card (≤15 lines) before it changes code: approach <lane> [--new-kernel] <line>...
+approach() {
+  local lane=$1 nk=""; shift
+  if [ "$1" = "--new-kernel" ]; then nk=$1; shift; fi
+  mkdir -p "$W/cards" && printf '%s\n' "$@" > "$W/cards/$lane.md"
+  q lane approach demo "$lane" --file "$W/cards/$lane.md" $nk
+}
 # the closing review fills the «…» of the card skeleton prep wrote (milestones/<M>/card.md)
 card() {
   python3 - "$T/milestones/$1/card.md" "${@:2}" <<'PY'
@@ -33,28 +42,39 @@ PY
 
 # ---- 1 requirements: one question, the push target included
 q new demo --repo "$W/repo" --title "toy kernel 提速演示" --goal "toy kernel 三个 case 的 geomean 加速 ≥1.5×，数值不变" --target 1.5
+# forbid: the implementation rule (no buffer_load); fingerprint: every case runs kernel.run, its path = the SPEED / HANG
+# lines (a real task prints each case's kernels, their ISA hashes and launch parameters); both CPU only
 q set demo commands.correctness="python3 test_kernel.py" commands.bench="python3 bench.py" \
   commands.static_check='python3 -m py_compile kernel.py && git diff --stat {base} -- kernel.py' \
+  commands.forbid='! grep -Hn buffer_load kernel.py' \
+  commands.fingerprint='h=$(grep -E "^(SPEED|HANG) = " kernel.py | sha256sum | cut -c1-12); for c in small medium large; do echo "MF_FP case=$c fp=$h"; done' \
   'scope.allow=["kernel.py"]' 'scope.protect=["bench.py","test_kernel.py"]' gpu.pool=none budget.max_no_improve=6 \
-  freeze.idle_machine=false lanes.approach=off tests.golden=true doc.entry=docs/ENTRY.md 'tests.paths=["test_kernel.py"]' \
+  freeze.idle_machine=false doc.entry=docs/ENTRY.md 'tests.paths=["test_kernel.py"]' \
   git.url="$W/remote.git" git.branch=mf/demo git.lang=zh --why "demo 配置（只用 CPU：冻结前不等整机 GPU 空闲）"
 q brief demo --ask "我理解：只改 kernel.py，用例与 bench 冻结；目标 1.5×，最多两个里程碑。问题：是否允许改数值顺序？"
 q decide demo --gate spec "确认；数值必须逐位不变；推送目标同意" --quote "可以，但必须逐位一致"
-q freeze demo --repeats 3  # baseline and noise; the basic tests' golden rows (tests.golden)
+q freeze demo  # bench once (its noise comes from the first acceptance measurement), golden rows, path fingerprints
 
 # ---- 2 survey and the plan: the last milestone is marked --final (the first plan is only shown, not asked)
 q note demo --kind survey "调研 3 处同类实现：A 向量化最直接；B 分块收益小；C 本地缓存技巧可疑"
 q ms plan demo M1 --title "向量化：unroll x4 + 向量 load + 软件流水" --type perf --expect 1.4 --scope kernel.py \
   --basis "roofline：带宽上限 / 当前带宽 ≈1.8×；向量化单独约 1.4×" --ceiling 1.8 --goal G1 --hours 4
 q ms plan demo M2 --title "prefetch：隐藏 large case 的访存延迟" --type perf --expect 1.08 --scope kernel.py \
-  --basis "向量化后 large case 受带宽限制" --goal G1 --hours 3 --final --docs
+  --basis "向量化后 large case 受带宽限制" --goal G1 --hours 3 --final --docs  # a new kernel: the entry document too
+q brief demo "计划（只通知）：M1 向量化，预期 1.4×；M2 prefetch（最后一个，新 kernel，写入口文档）；同时最多两条 lane"
 
 # ---- 3 implementers: two lanes at a time (lanes.max_active = 2)
 q lane new demo vec --direction "向量化（unroll + 向量 load）：预期三个 case 都 ≥1.3×"
 q lane new demo tile --direction "分块（tile）：预期 large case +10%"
+approach vec "# 向量化：unroll x4 + 向量 load" "- 做什么：kernel.run 一次处理 4 个元素，load 改向量 load" \
+  "- 为什么：逐元素访存受指令发射限制" "- 怎么验证：三个 case 自测 ≥1.3×，金标逐位不变" "- 风险：寄存器压力"
+approach tile "# 分块（tile 64–256）" "- 做什么：按 tile 处理，复用局部数据" "- 风险：toy kernel 没有数据复用，收益可能很小"
 speed vec 1.18; q try demo --lane vec --idea "unroll x2"
 speed tile 1.04; q try demo --lane tile --idea "tile 64"
 speed vec 1.33; q try demo --lane vec --idea "unroll x4 + 向量 load"
+echo "# buffer_load 快路径" >> "$T/wt/vec/kernel.py"
+q try demo --lane vec --idea "buffer_load 快路径"  # breaks the implementation rule: forbidden, no bench
+sed -i '/buffer_load/d' "$T/wt/vec/kernel.py"
 sed -i 's/2 \* x for/2 * x + 1 for/' "$T/wt/vec/kernel.py"
 q try demo --lane vec --idea "激进重排（引入 bug）"  # the basic tests fail
 sed -i 's/2 \* x + 1 for/2 * x for/' "$T/wt/vec/kernel.py"
@@ -70,6 +90,7 @@ q steer demo --lane tile "tile 方向收益太小，停掉，名额给本地缓�
 q note demo --lane tile --ack 1 "停掉 tile"
 q lane set demo tile --status abandoned --reason "到顶：四次只到 1.04–1.06×"
 q lane new demo boost --direction "本地缓存技巧：预期再快 30%"
+approach boost "# 本地缓存预热" "- 做什么：第一次调用前预热缓存" "- 风险：可能只是本地环境的效果"
 speed boost 1.01; touch "$T/wt/boost/.boost"  # git-ignored, never committed
 q try demo --lane boost --idea "本地缓存预热"
 
@@ -80,26 +101,33 @@ q lane set demo boost --status abandoned --reason "收益来自 git 忽略的本
 q ms prep demo M1 --lane vec
 q lane set demo vec --status done --reason "并入 M1"
 
-# ---- 5 M1 review, simulated (in real use one independent sub-agent, skill myflow-review): not the last milestone,
-#      so the card only; mf commits it as the message, tags and pushes (the target was approved with the requirements)
+# ---- 5 M1's card, simulated: not the last milestone, so no independent review: the implementer (lane vec) writes it by
+#      the self-check list (each change needed? the rules kept? why tests changed? why numbers changed?), the
+#      orchestrator looks it over; mf commits it as the message, tags and pushes (the target came with the requirements)
 card M1 "做了什么" "kernel.run 每次处理 4 个元素（unroll x4 + 向量 load），load 与上一组的写回重叠。" \
   "为什么" "逐元素访存受指令发射限制 → 向量 load 把访存指令减为 1/4，软件流水让 load 与计算重叠；输出逐位不变（同样的 2·x）。" \
   "与计划的差异" "无。另两条线：分块四次只到 1.04–1.06×，停掉；本地缓存的收益来自 git 忽略的本地文件，验收测量不复现，放弃。" \
   "覆盖" "主路径由基本用例 test_kernel.py 覆盖（small、large 两行金标逐位不变），性能由 bench 三个 case 覆盖；全表在最后一个里程碑写。" \
   "已知问题" "large case 受带宽限制，离目标约差 4%：M2 用 prefetch。"
-q ms review demo M1 --session demo-review-M1 --card "$T/milestones/M1/card.md" -m "卡片；用例无缺失"
+q ms review demo M1 --session demo-lane-vec --card "$T/milestones/M1/card.md" -m "自检：改动都必要，没碰禁忌，用例无改动"
 q ms close demo M1 --next M2
-q brief demo "M1 已推送：vec 验收 ≈1.44×；boost 的收益被验收测量识破（本地文件）；tile 到顶已停。下一步 M2 prefetch"
+q digest demo  # at most 5 lines since the last report: self-tests, approach cards, rules broken, regressions, milestones
+q brief demo --digest "下一步 M2 prefetch"  # the digest is the report
 
 # ---- 6 M2, the last milestone: its plan follows what M1 promised, so mf only notes it (no second question)
 q ms plan demo M2 --hours 2
 q lane new demo pf --direction "prefetch：隐藏 large case 的访存延迟"
+approach pf --new-kernel "# prefetch：新 kernel，提前发出下一组的 load" "- 为什么：large case 受访存延迟限制" \
+  "- 怎么验证：large case 自测 ≥1.08×，金标逐位不变"
+refused try demo --lane pf --idea "too early"  # a new kernel waits for the user's nod (gate approach:pf)
+q brief demo --gate approach:pf "pf 要加 prefetch 新 kernel，同意吗？"
+q decide demo --gate approach:pf "同意加 prefetch kernel" --quote "可以"
 speed pf 1.58; q try demo --lane pf --idea "prefetch 下一组 + 向量 load"
 q lane set demo pf --status done --reason "达标：自测 1.58×"
 q ms prep demo M2 --lane pf  # one three-arm run (frozen base / M1 / candidate) gives both numbers
 
-# ---- 7 M2 review, simulated: the last milestone, so the entry document too (written as the current design; mf's
-#      generated blocks are kept), then the card
+# ---- 7 M2 review, simulated (in real use one independent sub-agent, skill myflow-review): the last milestone with
+#      --docs, so the entry document too (written as the current design; mf's generated blocks are kept), then the card
 python3 - "$T/wt/_ms/docs/ENTRY.md" <<'PY'
 import re
 import sys
@@ -170,14 +198,16 @@ card M2 "做了什么" "向量 load 之外，提前发出下一组的 load（pre
   "覆盖" "沿用基本用例与 bench；全表见入口文档的测试覆盖一节。" \
   "已知问题" "无。"
 q ms review demo M2 --session demo-review-M2 --card "$T/milestones/M2/card.md" -m "入口文档按现在的设计写全；卡片"
-# in real use the teach-back comes here, once: mf teachback prep → three reader sub-agents → mf teachback check
+# the teach-back is optional (doc.teachback=false): only when the design is handed over to someone else to maintain
 q ms close demo M2 --next report
 q note demo --kind summary "toy kernel ≈1.58×（目标 1.5×）：M1 向量化 ≈1.44×，M2 prefetch 再 ≈1.10×；输出逐位不变"
 q report demo
-echo "demo ready (the teach-back of the last milestone needs reader sub-agents and is left out):"
+echo "demo ready:"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status            # 所有任务 + GPU"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo --json  # 只读；不带 --json 会重写 STATUS.md 与看板"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo M2    # 里程碑：计划、验收数字、复核、提交信息"
+echo "  MYFLOW_HOME=$MYFLOW_HOME $MF digest demo --since-h 1  # 简报：最近 1 小时的变化（≤5 行）"
+echo "  MYFLOW_HOME=$MYFLOW_HOME $MF status demo --lane pf     # lane 的方案卡与尝试"
 echo "  git -C $W/remote.git log --format=%B mf/demo    # 推送的提交：卡片即提交信息"
 echo "  MYFLOW_HOME=$MYFLOW_HOME $MF serve             # http://127.0.0.1:8765/"
 echo "  static: $T/dashboard.html · report: $T/REPORT.md"

@@ -1812,7 +1812,7 @@ class CliAndDirectionTest(Base):
 
 class ToyDemoTest(Base):
     def test_demo_walks_the_current_flow(self):
-        """examples/toy/demo.sh (about 16 s) runs a whole task the current way; it must keep working as mf changes."""
+        """examples/toy/demo.sh (about 18 s) runs a whole task the current way; it must keep working as mf changes."""
         w = self.tmp / "demo"
         r = subprocess.run(["bash", str(ROOT / "examples" / "toy" / "demo.sh"), str(w)], capture_output=True, text=True,
                            timeout=600)
@@ -1828,8 +1828,19 @@ class ToyDemoTest(Base):
         self.assertIn("入口文档（渲染版", msg["M2"])
         self.assertIn("三方交替 2 轮", msg["M2"])  # 用户 12-20: a clear +10% needs no more than the first two rounds
         self.assertEqual(st.milestones["M2"]["close"]["golden"]["rows"], 2)
-        self.assertEqual(st.milestones["M2"]["prep"]["static"]["rc"], 0)
+        self.assertEqual((st.milestones["M2"]["prep"]["static"]["rc"], st.milestones["M2"]["prep"]["forbid"]["rc"]), (0, 0))
         self.assertIn("- 通过：事件日志未被改动", (st.dir / "REPORT.md").read_text())
+        # 用户 12-20: bench once at the freeze, with path fingerprints; the first plan only shown; every lane's card first
+        # (the new kernel after the user's nod); a broken implementation rule; the digest as a report; M1's card by
+        # its implementer
+        self.assertEqual((st.freeze["repeats"], sorted(st.freeze["fp"])), (1, ["large", "medium", "small"]))
+        self.assertIn(ms.FIRST_PLAN, [d["text"] for d in st.decisions])
+        self.assertEqual({n: bool(ln["approach"]) for n, ln in st.lanes.items()},
+                         {"vec": True, "tile": True, "boost": True, "pf": True})
+        self.assertEqual(st.gates["approach:pf"]["state"], "approved")
+        self.assertEqual([a["lane"] for a in st.attempts if a["status"] == "forbidden"], ["vec"])
+        self.assertTrue(any(b["text"].startswith("自测：") and "补充：下一步 M2 prefetch" in b["text"] for b in st.briefs))
+        self.assertEqual(st.milestones["M1"]["roles"]["review"]["session"], "demo-lane-vec")
 
 class OldLogReplayTest(MilestoneBase):
     """Records only an older mf wrote: what reads them for numbers keeps working (freeze_seq, the freeze's parse /

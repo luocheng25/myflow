@@ -2118,7 +2118,7 @@ class CliAndDirectionTest(Base):
         self.assertEqual(codes.get("ms_plateau"), "ask")    # two marginal perf milestones, target not met
         self.assertEqual(codes.get("ms_goal"), "warn")      # neither says which goal it serves
         plateau = next(a["msg"] for a in guard.alerts(self.st()) if a["code"] == "ms_plateau")
-        self.assertIn("说到顶先给证据（离三层上限多少、memory-bound.md / compute-bound.md 还有哪些没试）", plateau)  # 12-21
+        self.assertIn("说到顶先给证据（离可达峰值还差多少、memory-bound.md / compute-bound.md 还有哪些没试）", plateau)
 
 
 class ToyDemoTest(Base):

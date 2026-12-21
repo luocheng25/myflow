@@ -43,7 +43,10 @@ SUBAGENT_MODEL = 'Claude Opus 5.5、推理强度 max（runSubagent 传 model="Cl
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,63}$")
 LANE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 APPROACH_MAX_LINES = 15  # 用户 12-20: an approach card is read at a glance
-APPROACH_REQUIRED = ("瓶颈类型", "三层上限", "访存方式")  # 用户 12-21 (B1): lines of templates/APPROACH.md a card must fill
+APPROACH_REQUIRED = ("瓶颈类型", "上限", "访存方式")  # 用户 12-21 (B1): lines of templates/APPROACH.md a card must fill
+APPROACH_ALIASES = {"上限": ("三层上限",)}  # 用户 12-21: 「三层上限」became 「上限」; the old label still counts
+APPROACH_UPPER = ("「- 上限：」写可达峰值（torch.mm 实测 TFLOPS 或带宽脚本实测 TB/s，skills/myflow-kernel-opt/peak.py 测，"
+                  "记在 SPEC 第 3 节）与本 kernel 现在的 TFLOPS 或读写带宽、占比")
 APPROACH_HELP = "模板 templates/APPROACH.md，常见错误 skills/myflow-kernel-opt/common-mistakes.md"
 
 
@@ -1203,7 +1206,7 @@ def approach_missing(text: str) -> list:
     lane per access when the access line names a change."""
     f, out = _card_fields(text), []
     for label in APPROACH_REQUIRED:
-        v = f.get(label, "")
+        v = next((f[x] for x in (label,) + APPROACH_ALIASES.get(label, ()) if f.get(x)), "")
         if not v or "«" in v:
             out.append(f"「- {label}：」")
     v = f.get("访存方式", "")
@@ -1230,7 +1233,7 @@ def approach_refusal(st: State, ln: dict):
         return None
     card, name, key = ln.get("approach"), ln["name"], approach_gate(ln["name"])
     if not card:
-        return (f"lane {name} 还没有方案卡：动手前先写 ≤{APPROACH_MAX_LINES} 行的方案卡（瓶颈类型、三层上限、访存方式三行必填；"
+        return (f"lane {name} 还没有方案卡：动手前先写 ≤{APPROACH_MAX_LINES} 行的方案卡（瓶颈类型、上限、访存方式三行必填；"
                 f"{APPROACH_HELP}），`{MF} lane approach {st.id} {name} --file <方案卡.md> --touches <类别,…>`"
                 f"（都不触及写 none；触及 lanes.approach_gate 的类别等用户点头）")
     if card.get("touches") is not None:
@@ -1273,7 +1276,7 @@ def cmd_lane_approach(a):
     touches (access, layout, comm, api, new-kernel, numerics; none); one of lanes.approach_gate (access,layout,comm,api)
     opens gate approach:<lane> (the orchestrator relays it, or decides it by the default under a delegation) and the
     lane's mf try waits for it, the others are only notified (--new-kernel = --touches new-kernel). The card must fill
-    瓶颈类型, 三层上限 and 访存方式 (with the bytes per lane per access when that changes)."""
+    瓶颈类型, 上限 (三层上限 still counts) and 访存方式 (with the bytes per lane per access when that changes)."""
     tdir = task_dir_of(a.task)
     st = State(tdir)
     ln = _lane(st, a.lane)
@@ -1290,8 +1293,8 @@ def cmd_lane_approach(a):
                         f"（{APPROACH_HELP}）")
     missing = approach_missing(text)
     if missing:
-        raise MfRefused(f"方案卡缺必填项：{'；'.join(missing)}（行首写「- 瓶颈类型：」「- 三层上限：」「- 访存方式：」，"
-                        f"值不能空着或留 «…»；{APPROACH_HELP}）")
+        raise MfRefused(f"方案卡缺必填项：{'；'.join(missing)}（行首写「- 瓶颈类型：」「- 上限：」「- 访存方式：」，"
+                        f"值不能空着或留 «…»；{APPROACH_UPPER}；{APPROACH_HELP}）")
     title = re.sub(r"^#+\s*", "", lines[0]).strip()[:120]
     n = len(ln.get("approaches") or []) + 1
     dst = tdir / "lanes" / a.lane / f"approach-{n}.md"
@@ -3020,7 +3023,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("task")
     s.add_argument("lane")
     s.add_argument("--file", required=True, help="the card (Markdown, ≤15 non-empty lines; the first line is its title; "
-                                                 "瓶颈类型, 三层上限 and 访存方式 lines required)")
+                                                 "瓶颈类型, 上限 and 访存方式 lines required)")
     s.add_argument("--touches", metavar="CATEGORIES",
                    help="required: what it touches, comma-separated: access (access width / mode), layout, comm "
                         "(communication), api (external interface), new-kernel, numerics (determinism / numerics); "

@@ -30,7 +30,7 @@ T="$W/home/tasks/demo"
 q() { "$MF" "$@" >/dev/null 2>&1 || { echo "[demo] ✖ mf $*" >&2; exit 1; }; }
 refused() { if "$MF" "$@" >/dev/null 2>&1; then echo "[demo] ✖ expected a refusal: mf $*" >&2; exit 1; fi; }
 speed() { sed -i "s/^SPEED = .*/SPEED = $2/" "$T/wt/$1/kernel.py"; }
-# a lane writes its approach card (≤15 lines, templates/APPROACH.md: 瓶颈类型, 三层上限, 访存方式 required) before it
+# a lane writes its approach card (≤15 lines, templates/APPROACH.md: 瓶颈类型, 上限, 访存方式 required) before it
 # changes code, and says what it touches: approach <lane> <access,layout,comm,api,new-kernel,numerics | none> <line>...
 approach() {
   local lane=$1 touches=$2; shift 2
@@ -72,7 +72,7 @@ q freeze demo  # bench once (its noise comes from the first acceptance measureme
 # ---- 2 survey and the plan: the last milestone is marked --final (the first plan is only shown, not asked)
 q note demo --kind survey "调研 3 处同类实现：A 向量化最直接；B 分块收益小；C 本地缓存技巧可疑"
 q ms plan demo M1 --title "向量化：unroll x4 + 向量 load + 软件流水" --type perf --expect 1.4 --scope kernel.py \
-  --basis "roofline：带宽上限 / 当前带宽 ≈1.8×；向量化单独约 1.4×" --ceiling 1.8 --goal G1 --hours 4
+  --basis "可达带宽（peak.py 实测）/ 当前带宽 ≈1.8×；向量化单独约 1.4×" --ceiling 1.8 --goal G1 --hours 4
 q ms plan demo M2 --title "prefetch：隐藏 large case 的访存延迟" --type perf --expect 1.08 --scope kernel.py \
   --basis "向量化后 large case 受带宽限制" --goal G1 --hours 3 --final --docs  # a new kernel: the entry document too
 q brief demo "计划（只通知）：M1 向量化，预期 1.4×；M2 prefetch（最后一个，新 kernel，写入口文档）；同时最多两条 lane"
@@ -82,13 +82,13 @@ q lane new demo vec --direction "向量化（unroll + 向量 load）：预期三
 q lane new demo tile --direction "分块（tile）：预期 large case +10%"
 approach vec access "# 向量化：unroll x4 + 向量 load" "- 做法：kernel.run 一次处理 4 个元素，load 改向量 load" \
   "- 访存方式：buffer_load_dword → buffer_load_dwordx4，每 lane 每次 16 B" "- 瓶颈类型：带宽受限（逐元素访存受指令发射限制）" \
-  "- 三层上限：带宽峰值 1.8× · 指令模型 1.6× · 同读写量实测 1.5×" "- 怎么验证：三个 case 自测 ≥1.3×，金标逐位不变" \
+  "- 上限：可达带宽 0.36 TB/s（peak.py 实测）· 现在 0.20 TB/s，占 55%" "- 怎么验证：三个 case 自测 ≥1.3×，金标逐位不变" \
   "- 风险：寄存器压力"
 refused try demo --lane vec --idea "too early"  # it changes the access width: waits for the user's nod (approach:vec)
 q brief demo --gate approach:vec "vec 要把 load 改成每 lane 16 B 的向量 load，同意吗？"
 q decide demo --gate approach:vec "同意改成每 lane 16 B" --quote "可以"
 approach tile none "# 分块（tile 64–256）" "- 做法：按 tile 处理，复用局部数据" "- 访存方式：不变" \
-  "- 瓶颈类型：带宽受限" "- 三层上限：同 vec 的估计（带宽峰值 1.8×）" "- 风险：toy kernel 没有数据复用，收益可能很小"
+  "- 瓶颈类型：带宽受限" "- 上限：同 vec（可达带宽 0.36 TB/s，现在占 55%）" "- 风险：toy kernel 没有数据复用，收益可能很小"
 speed vec 1.18; q try demo --lane vec --idea "unroll x2"
 speed tile 1.04; q try demo --lane tile --idea "tile 64"
 speed vec 1.33; q try demo --lane vec --idea "unroll x4 + 向量 load"
@@ -116,7 +116,7 @@ q note demo --lane tile --ack 1 "停掉 tile"
 q lane set demo tile --status abandoned --reason "到顶：四次只到 1.04–1.06×"
 q lane new demo boost --direction "本地缓存技巧：预期再快 30%"
 approach boost none "# 本地缓存预热" "- 做法：第一次调用前预热缓存" "- 访存方式：不变" "- 瓶颈类型：延迟受限" \
-  "- 三层上限：带宽峰值 1.8×" "- 风险：可能只是本地环境的效果"
+  "- 上限：可达带宽 0.36 TB/s，现在占 55%" "- 风险：可能只是本地环境的效果"
 speed boost 1.01; touch "$T/wt/boost/.boost"  # git-ignored, never committed
 q try demo --lane boost --idea "本地缓存预热"
 
@@ -144,7 +144,7 @@ q brief demo --digest "下一步 M2 prefetch"  # the digest is the report
 q ms plan demo M2 --hours 2
 q lane new demo pf --direction "prefetch：隐藏 large case 的访存延迟"
 approach pf new-kernel "# prefetch：新 kernel，提前发出下一组的 load" "- 访存方式：不变（仍是每 lane 16 B）" \
-  "- 瓶颈类型：延迟受限（large case）" "- 三层上限：带宽峰值 1.8× · 指令模型 1.65×" "- 为什么：large case 受访存延迟限制" \
+  "- 瓶颈类型：延迟受限（large case）" "- 上限：可达带宽 0.36 TB/s · 现在 0.29 TB/s，占 80%" "- 为什么：large case 受访存延迟限制" \
   "- 怎么验证：large case 自测 ≥1.08×，金标逐位不变"  # a new kernel alone is only notified (用户 12-21)
 speed pf 1.58; q try demo --lane pf --idea "prefetch 下一组 + 向量 load"
 q lane set demo pf --status done --reason "达标：自测 1.58×"

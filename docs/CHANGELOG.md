@@ -86,7 +86,7 @@
 | 12-20 | 用户偏好档案：从 chat 里反复出现的纠偏提炼 10 条，所有子 agent 开工前读；PR 描述与评审回复只在专门的 PR 任务里适用 | — | `skills/myflow-kernel-opt/user-profile.md` |
 | 12-20 | 冻结：bench 写好就冻结、与确认需求并行（需求有改再重冻），bench 只跑 1 遍、噪声取第一次验收测量；已有的用例与 bench 复用，没有就写，金标必须有、缺就在冻结前补；`mf new` 默认 `tests.golden=true` | bench 跑 3 遍；金标由编排者在需求阶段打开 | `freeze.repeats`；kernel-opt 第 13 条 |
 | 12-20 | 第一次计划只通知、不等批准，偏离已推送承诺的计划仍问；里程碑按需：小任务 1 个，最多 3 个 | 第一次计划等用户批准 | `mf ms plan`；kernel-opt 第 11 条 |
-| 12-20 | 方案卡：lane 动手前 ≤15 行（`mf lane approach`）；新 kernel 带 `--new-kernel` 挂 gate `approach:<lane>` 等用户点头，批准前 `mf try` 被拒；没有方案卡不能 `mf try`（集成、探测 lane 与 `lanes.approach=off` 例外） | 方向只在计划门把关 | `mf lane approach`；skill `myflow-lane`；DESIGN 2.4 |
+| 12-20 | 方案卡：lane 动手前 ≤15 行（`mf lane approach`）；新 kernel 带 `--new-kernel` 挂 gate `approach:<lane>` 等用户点头，批准前 `mf try` 被拒；没有方案卡不能 `mf try`（集成、探测 lane 与 `lanes.approach=off` 例外） | 方向只在计划门把关 | `mf lane approach`；skill `myflow-lane`；DESIGN 2.4；12-21 改为按触及类别等点头（`--touches`） |
 | 12-20 | 简报：`mf digest` ≤5 行，汇报用 `mf brief --digest`，每 2 小时（`budget.report_min` 120）及关键事件一次；`mf watch --digest-h` 推到 webhook | 用户问「状态」；`report_min` 60 | `mf digest`；kernel-opt 第 7 条；DESIGN 2.4 |
 | 12-20 | 路径指纹 `commands.fingerprint`（`MF_FP` 行，bench 认 `MF_CASES`）：`mf try` 不跑与 lane 起点指纹相同的 case；验收测量只测与上一里程碑不同的 case，另抽 `verify.sentinels`（2）个哨兵，偏离就全部计时 | 每次全部 case | DESIGN 3.2；skill `myflow-bench` |
 | 12-20 | 验收测量先粗后细：先 2 轮（APB、BPA），只给看不清的 case（增量变化在 `verify.decide_lo` 1% 与 `decide_hi` 4% 之间，或整体离门槛不到 decide_lo）补到 `verify.pairs`；维护型不补，显式 `--pairs N` 照旧 | 全部 case 测满 4 轮 | DESIGN 3.2 |
@@ -112,6 +112,7 @@
 | 12-21 | 收益判定：配对比值的 IQR 跨过 1 记「持平」；指纹没变却测出差异标「测量问题」，哨兵偏离标「测量可疑」；来源：mynotebook 验证（12-21） | 只看中位数与门槛 | `mf ms prep`、`mf ab`；DESIGN 3.2 |
 | 12-21 | 提交卡片：实际怎么改写成 ≤20 行伪代码（变量名对齐代码），流水线、layout、多卡分工变了附一张图；里程碑写 `M<k>`、批大小写 `M=<k>`；`--idea` 写成「假设：…；改动：…」，mf 生成「尝试记录」；来源：mynotebook 验证（12-21） | 卡片只有文字 | skill `myflow-lane`、`myflow-review`；DESIGN 3.4 |
 | 12-21 | 默认答案：问用户用 `mf brief --ask --default "<推荐答案>" "<问题>"`（`mf ms plan --ask --default` 同）；`ask.default_min`（默认 30，0 = 不自动）分钟没答复，mf 记 `by="timeout"` 的决定并推送，只继续可撤回的工作，`mf await` 返回，`mf status`、`mf digest` 列出未确认的超时决定；push（含 ms close 推送）、冻结后再冻结或 `--add-cases`、删分支、`mf report --done`、`mf set` 改目标 / 度量契约或放宽验收（REFREEZE_KEYS、GOALPOST_KEYS）照样等确认；spec 按默认生效不算批准推送目标；之后的 `mf decide --gate` 即确认，与默认不同就撤回按默认做的部分；来源：用户 12-21 | 带默认值，但答复前一直等（12-20） | kernel-opt 第 2、11 条；`mf brief`、`mf ms plan`；DESIGN 2.5 |
+| 12-21 | 方案卡按触及类别等点头：`mf lane approach … --touches <类别,…>` 必填（都不触及写 `none`；`access`、`layout`、`comm`、`api`、`new-kernel`、`numerics`），触及 `lanes.approach_gate`（默认 `access,layout,comm,api`）之一才等点头，其余只通知；新 kernel 本身、确定性不再单独要点头，`--new-kernel` 保留为别名；`瓶颈类型`、`三层上限`、`访存方式` 三行必填（访存方式有变要写每 lane 每次访存的字节数），缺了拒绝；访存方式或 layout 变了而没写对应类别只告警；来源：用户 12-21 | 12-20 的「新 kernel 默认要点头」 | `mf lane approach`；skill `myflow-lane`；`templates/APPROACH.md`；DESIGN 2.4 |
 
 ## 旧命令对照（11-22 命令精简）
 

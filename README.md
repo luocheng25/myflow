@@ -36,7 +36,7 @@ examples/toy/demo.sh                          # 可选：约 18 秒的 CPU 演�
 你回答（或说“按建议”），它用 `mf decide <任务> --gate spec "<决定>" --quote "<你的原话>"` 记下。批准需求就同时批准了推送目标，之后推送不再单独问；
 计划卡只通知你、不等批准，想改就说。
 
-其余只在例外时问你：新 kernel 的方案卡（见下）、偏离已推送承诺或换方向的计划、单例慢过约定上限且调不回来、输出语义变了、用例改动违反测试原则、超预算、覆盖远端。
+其余只在例外时问你：触及访存、layout、通信方式或对外接口的方案卡（见下）、偏离已推送承诺或换方向的计划、单例慢过约定上限且调不回来、输出语义变了、用例改动违反测试原则、超预算、覆盖远端。
 每个问题都带默认答案：agent 问完先按默认做可逆的部分；30 分钟（`ask.default_min`）没答复，mf 按默认记下决定并推送给你，之后只继续可撤回的工作。
 推送、冻结后再冻结、删分支、结束任务、改目标或度量契约、放宽验收照样等你确认，推送目标也只认你亲自批准的需求；你之后的答复就是确认，与默认不同时 agent 撤回按默认做的部分。
 
@@ -44,7 +44,8 @@ examples/toy/demo.sh                          # 可选：约 18 秒的 CPU 演�
 - **M0 功能版**：实现者在 bootstrap worktree 做出功能正确的版本，带用例和 bench，须过支持范围两端的用例。收尾后 `mf freeze` 等整机空闲（含别的容器的作业），
   以 M0 为基线跑一遍 bench 得逐 case 数字（噪声取第一次验收测量），并录下金标；性能目标由对照（如 aiter_ptpc）换算。已有算子不需要 M0：bench 写好就冻结，与确认需求同时进行。
 - **M1 性能**：`mf ms plan` 写计划卡；每个方向一条 lane（独立 worktree，同时至多 2 条）。lane 动手前按[模板](templates/APPROACH.md)写 ≤15 行**方案卡**
-  （瓶颈类型、三层上限、访存方式与每 lane 字节数、寻址宽度、layout、tile 与同步、触及哪些禁忌）：新 kernel 等你点头，其余进简报就开工。
+  （瓶颈类型、三层上限、访存方式三行必填，另有寻址宽度、layout、tile 与同步、触及哪些禁忌），并用 `--touches` 写明触及哪些类别：
+  触及访存方式、layout、通信方式或对外接口（`lanes.approach_gate`）的等你点头，其余（含新 kernel 本身、确定性）进简报就开工。
   之后子 agent 用 `mf try` 提交尝试：跑基本用例（比金标）、禁忌检查和冻结的 bench（路径指纹没变的 case 不跑），得到自测数字；
   小的调度改动可以先 `mf ab` 只测受影响的 case（同进程交替 24 轮，不算尝试），有收益再 try。
 - **M2 性能，计划时标 `--final`**（有新 kernel、流水线或派发结构变化再加 `--docs`）：同 M1；由独立复核收尾，带 `--docs` 时再写入口文档、kernels.md 与测试覆盖表。
@@ -91,7 +92,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | 情况 | 你说 / 做 | mf 里的记录 |
 |---|---|---|
 | agent 问你问题（每问带默认答案） | 回答；30 分钟不回就按默认生效、只做可撤回的部分，之后再答即确认或改 | `mf decide <任务> --gate <key> "<决定>" --quote "<你的原话>"` |
-| 新 kernel 的方案卡（≤15 行） | 点头，或说改哪里 | `mf decide <任务> --gate approach:<lane> "<决定>" --quote "<你的原话>"`；批准前这条 lane 不能 `mf try` |
+| 触及访存、layout、通信或对外接口的方案卡（≤15 行） | 点头，或说改哪里 | `mf decide <任务> --gate approach:<lane> "<决定>" --quote "<你的原话>"`；批准前这条 lane 不能 `mf try` |
 | 想知道现在怎样 | 问「状态」 | agent 直接用最新的简报（`mf digest`）作答，不打断正在干活的子 agent |
 | 补充要求或纠正方向 | 直接告诉 agent，或 `mf steer <任务> "…"` | agent 处理后回执 `mf note <任务> --ack N "…"` |
 | 已推送的里程碑做错了（试点：“M0 移植方式错误，按 … 重做”） | 告诉 agent | `mf ms revoke` 撤回最近一个里程碑，同一编号重做；覆盖远端前问你 |
@@ -122,7 +123,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `teachback prep\|check <任务> [--tag T] [--rev R] [--questions F]` | 设计文档的听讲测试（可选，`doc.teachback`）：`prep` 生成全文版、展开层版与三级派发 prompt，`check` 判定并留档（状态信号「听讲」） |
 | | `doc gen <文件>… [--check]` | kernels.md 的完整流程：按主路径图与改动包生成每个变体的流程，折叠嵌进任务划分表（写法见 `templates/KERNELS.md`）；`--check` 只查是否最新、改动包能否叠上、是否都嵌进了表格 |
 | | `report [--done]` | 报告 + 审计；`--done` 结束任务 |
-| 实现者 | `lane new\|set\|approach` | 开 / 关一条实现线（独立 worktree；同时活跃的超过 `lanes.max_active` 要 `--over-limit`）；`approach <任务> <lane> --file F [--new-kernel]` 交方案卡（≤15 行，新 kernel 等你批准） |
+| 实现者 | `lane new\|set\|approach` | 开 / 关一条实现线（独立 worktree；同时活跃的超过 `lanes.max_active` 要 `--over-limit`）；`approach <任务> <lane> --file F --touches <类别,…>` 交方案卡（≤15 行；瓶颈类型、三层上限、访存方式三行必填；`--touches` 必填，都不触及写 `none`，触及 `lanes.approach_gate` 的类别等你批准；`--new-kernel` 是 `--touches new-kernel` 的别名） |
 | | `try --lane L --idea "…" [--extra] [--golden-why "…"]` | 提交一次尝试：基本用例（比金标）+ 禁忌检查（不过判 `forbidden`）+ 资源告警（设了 `commands.resources`）+ bench（路径指纹没变的 case 不跑）；`--idea` 写成「假设：…；改动：…」，进卡片的尝试记录；`--extra` 再跑其他覆盖用例（可选）；`--golden-why` 认可误差涨幅超限但合理的数值变化 |
 | | `ab --lane L [--ref C] [--cases a,b] [--rounds N] --idea "…"` | 快速 A/B（设了 `commands.ab`）：参照（默认 lane 起点）与候选各一个干净 worktree，脚本在同一进程里交替跑 N（24）轮，按配对比值中位数与 IQR 判快 / 持平 / 慢；不算尝试、不进验收值 |
 | | `run -- <cmd>` | 在任务里记录任意命令（profiling），带 GPU 租约 |
@@ -195,7 +196,8 @@ nohup mf watch > ~/.myflow/watch.log 2>&1 &                # 常驻；--once 只
 "git":      {"url": "https://github.com/<you>/<repo>.git", "branch": "<you>/<task>", "push": "first-ask", "lang": "en"}   // 仓库是 pyhip 时 mf new 自动设为 zh
 "doc":      {"entry": "<算子目录>/README.md", "paths": ["<算子目录>/**/*.md"], "lang": "zh", "max_lines": 150, "max_line_chars": 120, "teachback": false}
 "tests":    {"paths": ["<测试文件>"], "golden": true, "golden_growth": 2.0}   // golden：mf new 设为 true，用例写金标行（见 skill myflow-bench）
-"milestone": {"max_lines": 800, "max_count": 3}   "lanes": {"max_active": 2, "approach": "on"}   "freeze": {"repeats": 1, "idle_machine": true}   // lanes.approach="off"：lane 不用交方案卡
+"milestone": {"max_lines": 800, "max_count": 3}   "lanes": {"max_active": 2, "approach": "on", "approach_gate": "access,layout,comm,api"}   "freeze": {"repeats": 1, "idle_machine": true}
+             // lanes.approach="off"：lane 不用交方案卡；approach_gate：方案卡 --touches 触及这些类别时等你点头（另有 new-kernel、numerics 两类，默认只通知）
 "perf":     {"peak_tbps": null, "peak_tflops": null}   // 器件峰值：性能表显示占峰值
 ```
 完整示例（aiter + FlyDSL）：`templates/task.example.json`。命令中的模板变量：`{wt} {lane} {task} {lane_dir} {run} {gpu} {seed} {task_dir} {repo} {base}`。

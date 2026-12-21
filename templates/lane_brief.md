@@ -14,7 +14,7 @@
 
 ## 命令（`{{mf}}`）
 ```bash
-{{mf}} lane approach {{task}} {{lane}} --file <方案卡.md> [--new-kernel]   # 动手前：按 APPROACH.md 写 ≤15 行；新 kernel 加 --new-kernel，用户批准后才能 try
+{{mf}} lane approach {{task}} {{lane}} --file <方案卡.md> --touches <类别,…>   # 动手前：按 APPROACH.md 写 ≤15 行；都不触及写 none；触及 lanes.approach_gate（默认 access,layout,comm,api）时等用户批准才能 try
 {{mf}} ab {{task}} --lane {{lane}} [--ref <提交>] [--cases a,b] [--rounds N] --idea "假设：…；改动：…"   # 设了 commands.ab 时：小改动先快速 A/B（同进程交替，不算尝试）
 {{mf}} try {{task}} --lane {{lane}} --idea "假设：…；改动：…" [--quick | --no-bench] [--golden-why "<数值可疑但合理的原因>"]
 {{mf}} status {{task}} --lane {{lane}}             # 本线历史；某次尝试的逐 case 数据：mf status {{task}} A7

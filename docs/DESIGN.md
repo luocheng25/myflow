@@ -21,10 +21,10 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 2. **异常优先**：L0 只显示健康度、首要预警和“需要你做什么”；全绿就没什么要读。
 3. **逐层展开**：L0 → L1 → L2 → L3，每一层都链接到下一层的证据，最底层是原始日志。
 4. **两个数字永远分开标注**：自测（`mf try`，lane 自己的、未配对）与验收值（`mf ms prep` 的验收测量：干净 worktree + 同卡交替），图上用红色竖线连起两者。
-5. **先对齐再执行**：需求是 gate（一张表单问齐，含实现禁忌与支持范围）；agent 先复述理解、列出假设和问题。计划只通知，方向由方案卡把关：新 kernel 等你点头。
+5. **先对齐再执行**：需求是 gate（一张表单问齐，含实现禁忌与支持范围）；agent 先复述理解、列出假设和问题。计划只通知，方向由方案卡把关：触及访存、layout、通信方式或对外接口时等你点头。
 6. **脚本做确定的事**：计时、解析、比较、判定、记录都在 `mf` 里；agent 只做判断。
 7. **便宜地看**：终端、Markdown 预览、静态 HTML、本地网页，同一份数据。
-8. **不加步骤**：新增的只能是自动跑的、并进已有问题的、出事才出现的；生成给你看的要少（简报 ≤5 行），唯一的新闸门是新 kernel 的方案卡；问你的问题都带默认答案，你不在时到点按默认做可撤回的部分（2.5）。
+8. **不加步骤**：新增的只能是自动跑的、并进已有问题的、出事才出现的；生成给你看的要少（简报 ≤5 行），唯一的新闸门是触及访存、layout、通信方式或对外接口的方案卡；问你的问题都带默认答案，你不在时到点按默认做可撤回的部分（2.5）。
 
 ## 2. 可视化与早发现
 
@@ -35,7 +35,7 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 | 开始 15 分钟 | 需求理解错、指标/case 不对、范围不清、不知道你的禁忌与部署范围 | **spec gate**：SPEC.md 第 5 节实现禁忌与支持范围（agent 预填）、第 7 节“我的理解与假设”、第 8 节“待你回答的问题”（每问带默认答案，超时按默认生效，2.5）；没有决定就离开 spec → crit；确认后 SPEC 被改 → warn |
 | 每次换阶段 | 闷头做、方向选错 | `mf brief`（阶段随动作自动推进），出现在看板顶部；**plan gate**：只在计划偏离上次推送的承诺时问你，第一次计划与承诺一致的只通知 |
 | 规划时 | 目标物理上达不到 | `mf ms plan --ceiling`：上限估计 < 目标 → “需要你确认” |
-| lane 动手前 | 方向或框架选错（例：32 位 buffer 寻址撑不到支持范围，后面的优化全作废） | **方案卡**（2.4）：新 kernel 等你点头，其余进简报 |
+| lane 动手前 | 方向或框架选错（例：32 位 buffer 寻址撑不到支持范围，后面的优化全作废） | **方案卡**（2.4）：触及访存、layout、通信方式或对外接口时等你点头，其余进简报 |
 | 实现中 | 原地打转、反复失败、卡死、虚报、违反实现禁忌 | 按 lane 的无提升计数、连败计数、超时、心跳过期、自测未复现、改 oracle/越界、阶段停留过久；每次 `mf try` 的禁忌检查（第 8 节） |
 | 里程碑收尾后 | 做的不是该做的 | 方向检查（第 6 节）：承诺兑现、预测偏差、规模、收益曲线…… |
 | 目标被挪动 | 悄悄降低目标或放宽范围 | `mf set` 记录 old→new（谁、为什么）；绕过 `mf` 直接改 task.json → warn；改度量契约 → crit 并要求重新冻结 |
@@ -56,12 +56,15 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 
 ### 2.4 方案卡与简报
 - **方案卡**：lane 动手前按 [APPROACH.md](../templates/APPROACH.md) 写 ≤15 个非空行（做法、数据流、访存方式与每 lane 每次访存的字节数、寻址宽度、layout、tile 与同步、
-  瓶颈类型、三层上限、触及哪些实现禁忌），`mf lane approach <任务> <lane> --file <md>` 记下并进简报。
-  `--new-kernel` 挂 gate `approach:<lane>`（编排者转达，你点头后 `mf decide`），批准前该 lane 的 `mf try` 被拒；没有方案卡的 lane 不能 `mf try`（集成、探测 lane 与 `lanes.approach=off` 例外）。
-- 为什么只对新 kernel 设闸门：框架选错时后面的优化全作废，而且常是晚发现的（QSA 用 32 位 buffer 寻址，撑不到 1M 上下文，已优化的 kernel 得补 64 位路径或重做）；
-  其余方案只通知，不拖慢开工。第一次计划也因此不再等批准。
-- 为什么方案卡要写瓶颈类型、三层上限（架构峰值、指令模型上限、同读写量实测上限）和每 lane 字节数（12-21）：mynotebook 上 4 个方向性问题都在开工后才被拦下——
-  权重每 lane 只读 8 B、按 EP 布局做了一夜后撤销、多加的逐位可复现、mxfp4 layout 最内层 8→16，都落在访存宽度、layout、通信这几栏；写进方案卡、进简报，你一眼看得到。
+  瓶颈类型、三层上限、触及哪些实现禁忌），`mf lane approach <任务> <lane> --file <md> --touches <类别,…>` 记下并进简报；没有方案卡的 lane 不能 `mf try`
+  （集成、探测 lane 与 `lanes.approach=off` 例外）。`瓶颈类型`、`三层上限`、`访存方式` 三行必填，访存方式不是「不变 / 不涉及」时要写每 lane 每次访存的字节数，缺了拒绝（用户 12-21）。
+- **按触及类别等点头**（用户 12-21）：`--touches` 必填，都不触及写 `none`；类别是 `access`（访存宽度 / 访存方式）、`layout`、`comm`（通信方式）、`api`（对外接口：函数签名、参数）、
+  `new-kernel`、`numerics`（确定性 / 数值行为）。触及 `lanes.approach_gate`（默认 `access,layout,comm,api`）之一时挂 gate `approach:<lane>`（编排者转达，你点头后 `mf decide`），
+  批准前该 lane 的 `mf try` 被拒；其余只通知。新 kernel 本身与确定性不再单独要点头，`--new-kernel` 保留为 `new-kernel` 的别名；访存方式或 layout 写了变化而 `--touches` 没写对应类别，mf 告警。
+- 为什么按类别：框架或方向选错时后面的优化全作废，而且常是晚发现的（QSA 用 32 位 buffer 寻址，撑不到 1M 上下文，已优化的 kernel 得补 64 位路径或重做）。
+  mynotebook 上 4 个方向性问题都在开工后才被拦下：权重每 lane 只读 8 B、按 EP 布局做了一夜后撤销、多加的逐位可复现、mxfp4 layout 最内层 8→16；只有按 EP 布局那次是新 kernel，
+  12-20「新 kernel 才等点头」拦不住另外三次。按类别后，访存与 layout 的两次开工前就会问你，确定性那次你定为只通知。其余方案只通知，不拖慢开工；第一次计划也因此不再等批准。
+- 为什么方案卡要写瓶颈类型、三层上限（架构峰值、指令模型上限、同读写量实测上限）和每 lane 字节数（12-21）：写进方案卡、进简报，你一眼看得到；
   三层上限也是说「到顶」的证据：离上限还差多少、优化清单里还有哪些没试，没有直接证据就换思路继续。
 - **简报**：`mf digest <任务> [--since-h H]` 从事件算出 ≤5 行：数字的变化、新方案卡、违反禁忌、回退。编排者用 `mf brief <任务> --digest ["补充"]` 拿它作汇报正文，
   每 2 小时（`budget.report_min`，120 分钟，超过 → `no_report`）及关键事件各一次；`mf watch --digest-h H`（默认 2）推到 webhook。
@@ -283,7 +286,7 @@ myflow 的取舍：**把 GEAK 的“可信执行”机制压缩成一个 stdlib 
 | freeze | GEAK COMMANDMENT / oracle freezer | `mf freeze`：等整机空闲，基线提交、oracle 哈希、bench 一遍得基线、金标、路径指纹 |
 | survey | 你的阶段 A（A2：在 aiter 里找可借鉴思路）；GEAK researcher | 每个 repo 一个只读 explore 子 agent；先查经验卡 |
 | plan | GEAK tech_lead（正交方向、预算）；e2e 的 Amdahl 排序 | 计划卡（`ms plan --ceiling --basis`，只通知）+ 互不冲突的 lane |
-| approach | chat 里你每一步都看得到方案（chat 与 myflow 对比分析，12-20）；mynotebook 验证（12-21）的方向性返工 | 方案卡（模板 `templates/APPROACH.md`，`mf lane approach`，新 kernel 等你点头） |
+| approach | chat 里你每一步都看得到方案（chat 与 myflow 对比分析，12-20）；mynotebook 验证（12-21）的方向性返工 | 方案卡（模板 `templates/APPROACH.md`，`mf lane approach --touches`，触及 `lanes.approach_gate` 的类别等你点头） |
 | implement | GEAK specialist engineers；你的 B1–B4；chat 里的小步快测（mynotebook 验证，12-21） | lane brief + `mf ab`（快速 A/B）+ `mf try`（基本用例、金标、禁忌检查、资源告警、bench）；优化清单与常见错误 |
 | verify | GEAK verify_engineer；你的 J/J2 | 收线验收 `mf ms prep` 的验收测量（脚本，不是另一个 agent，避免“验证者也会说错”） |
 | integrate | GEAK integrator | `lane new int --merge` + 收线验收；收尾 = 中间里程碑实现者自检、最后一个独立复核 + `ms close` |

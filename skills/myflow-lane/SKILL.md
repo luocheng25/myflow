@@ -12,12 +12,15 @@ description: >-
 先完整读 brief（路径在 prompt 里）：目标、方向、worktree、允许 / 禁止改的文件、可用命令和工具；再读用户偏好档案 `/opt/myflow/skills/myflow-kernel-opt/user-profile.md`。
 同目录还有 `memory-bound.md`（带宽 / 延迟受限的方法）与 `common-mistakes.md`（常见错误）；文中 `chat_…#N`、`myflow_…#N` 是 mynotebook 上 chat 记录的会话与轮次（在 flow-kit-mynotebook.tar.gz 里）。
 
-## 开工：方案卡（用户 12-20）
+## 开工：方案卡（用户 12-20 / 12-21）
 动手改代码前按模板 `/opt/myflow/templates/APPROACH.md` 写方案卡（≤15 个非空行，放任务目录 `notes/<lane>-approach.md`）：做法、数据流、访存方式与每 lane 每次访存的字节数、寻址宽度、layout、
-tile 与同步、瓶颈类型（算力 / 带宽 / 延迟）、三层上限（架构峰值 / 指令模型上限 / 同读写量实测上限，见 `memory-bound.md` 第 1 节）、触及哪些实现禁忌（SPEC 第 5 节）、预期收益与依据，
-然后 `mf lane approach <task> <lane> --file <方案卡.md>`；没有方案卡不能 `mf try`（集成、探测 lane 除外）。方案大改（例如改成新 kernel）时重写一份再提交。
-新 kernel（新写一个 kernel，或给派发加一条新的 kernel 路径）加 `--new-kernel`：mf 挂起 gate【approach:<lane>】，由编排者问用户；批准前本线的 `mf try` 被拒，
-期间只做剖析这类可逆的准备，`mf status <task> --lane <lane>` 看批准了没有；要结束本轮时把「需要用户确认」那段放在结果最前面。其余方案卡交了就开工。
+tile 与同步、瓶颈类型（算力 / 带宽 / 延迟）、三层上限（架构峰值 / 指令模型上限 / 同读写量实测上限，见 `memory-bound.md` 第 1 节）、触及哪些实现禁忌（SPEC 第 5 节）、预期收益与依据。
+`瓶颈类型`、`三层上限`、`访存方式` 三行必填；访存方式不是「不变 / 不涉及」时写每 lane 每次访存的字节数（如「每 lane 每次 16 B」），缺了 mf 拒绝。
+然后 `mf lane approach <task> <lane> --file <方案卡.md> --touches <类别,…>`（必填，都不触及写 `none`）；没有方案卡不能 `mf try`（集成、探测 lane 除外）。方案大改时重写一份再提交。
+类别：`access`（访存宽度 / 访存方式）、`layout`、`comm`（通信方式）、`api`（对外接口：函数签名、参数）、`new-kernel`（新写一个 kernel，或给派发加一条新的 kernel 路径；
+`--new-kernel` 是它的别名）、`numerics`（确定性 / 数值行为）。触及 `lanes.approach_gate`（默认 `access,layout,comm,api`）之一时，mf 挂起 gate `approach:<lane>`，由编排者问用户；
+批准前本线的 `mf try` 被拒，期间只做剖析这类可逆的准备，`mf status <task> --lane <lane>` 看批准了没有；要结束本轮时把「需要用户确认」那段放在结果最前面。
+其余类别只通知，交了就开工。照实写类别，不为免等点头而漏写：访存方式或 layout 写了变化而 `--touches` 没写对应类别时 mf 会告警，补上类别重交。
 
 ## 循环
 1. 定一个小而可证伪的改动，一次只改一处；`--idea` 写成「假设：…；改动：…」（如「假设：Down 卡在权重访存；改动：权重读改成 dwordx4」）。

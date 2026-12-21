@@ -1,7 +1,10 @@
 # «一句话：做什么，例如 Down 权重改成每 lane 16 B 读»
-<!-- 方案卡模板（skill myflow-lane；用户 12-20 定方案卡，mynotebook 验证 12-21 加了瓶颈类型、三层上限、每 lane 字节数与 layout）。
-     写到任务目录 notes/<lane>-approach.md，再 mf lane approach <任务> <lane> --file <它>；首行是标题，进简报。
-     正文 ≤15 个非空行（注释不计，超了 mf 拒绝）：每项一行，写具体的数和名字；没变的写「不变」，不涉及的写「不涉及」，细节放实现报告。
+<!-- 方案卡模板（skill myflow-lane；用户 12-20 定方案卡，mynotebook 验证 12-21 加了瓶颈类型、三层上限、每 lane 字节数与 layout，用户 12-21 定按触及类别等点头）。
+     写到任务目录 notes/<lane>-approach.md，再 mf lane approach <任务> <lane> --file <它> --touches <类别,…>（必填，都不触及写 none）；首行是标题，进简报。
+     类别：access（访存宽度 / 访存方式）、layout、comm（通信方式）、api（对外接口：函数签名、参数）、new-kernel、numerics（确定性 / 数值行为）；
+     触及 lanes.approach_gate（默认 access,layout,comm,api）之一时等用户点头，其余只通知；访存方式或 layout 写了变化而 --touches 没写对应类别，mf 告警。
+     「瓶颈类型」「三层上限」「访存方式」三行必填（行首这几个字不要改），访存方式不是「不变」「不涉及」时写每 lane 每次访存的字节数，缺了 mf 拒绝。
+     正文 ≤15 个非空行（注释不计，超了 mf 拒绝）：每项一行，«…» 换成具体的数和名字；没变的写「不变」，不涉及的写「不涉及」，细节放实现报告。
      瓶颈类型与三层上限的意思、例子见 skills/myflow-kernel-opt/memory-bound.md 第 1 节；访存与 layout 的偏好见偏好档案第 11 条（每 lane 16 B）。 -->
 - 做法：«改什么、为什么能更快»
 - 数据流：«操作数从哪到哪，如 HBM → LDS → 寄存器 → MFMA → 写出»

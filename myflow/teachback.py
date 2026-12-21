@@ -253,6 +253,11 @@ def drift(st: State, rec: dict) -> list:
     return out
 
 
+def wanted(st: State) -> bool:
+    """用户 12-20: the teach-back is optional (doc.teachback, default false): for when the design is handed over."""
+    return bool((st.task.get("doc") or {}).get("teachback"))
+
+
 def signal(st: State, sig) -> None:
     """The 听讲 direction signal (guard.direction). 用户 12-18: the teach-back is taken once; a failed one gets one
     rewrite of the documents and no re-test, and documents changed after a pass are only information."""
@@ -260,8 +265,10 @@ def signal(st: State, sig) -> None:
         return
     checks = _checks(st)
     if not checks:
-        if st.phase == "report":
+        if st.phase == "report" and wanted(st):
             sig("teachback", "听讲", "warn", f"还没做听讲测试：报告前按模板测三级（mf teachback prep {st.id}）")
+        elif st.phase == "report":  # 用户 12-20: optional unless doc.teachback
+            sig("teachback", "听讲", "ok", "没做听讲（可选，doc.teachback=false）")
         return
     last = checks[-1]
     grown = drift(st, last)

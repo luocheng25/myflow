@@ -110,8 +110,10 @@ DEFAULTS = {
     # mf lane new --over-limit "<reason>"; 0 = no limit (用户 12-18). approach (用户 12-20): "on" = a lane's mf try
     # needs its approach card first (mf lane approach; integration and probe lanes need none); "off" = no cards
     "lanes": {"max_active": 2, "approach": "on"},
-    # max_lines: entry document budget without mf's generated blocks (user request 11-22: easy to read, not long)
-    "doc": {"entry": "", "paths": [], "lang": "zh", "max_lines": 150, "max_line_chars": 120},
+    # max_lines: entry document budget without mf's generated blocks (user request 11-22: easy to read, not long);
+    # teachback (用户 12-20): the teach-back of the design documents is optional, for when the design goes to someone
+    # else to maintain: false = the prompts do not ask for it and the report does not warn that it was not taken
+    "doc": {"entry": "", "paths": [], "lang": "zh", "max_lines": 150, "max_line_chars": 120, "teachback": False},
     # golden (用户 12-18): the functional tests write one JSONL row per case to $MF_GOLDEN_OUT ({"key", "hash", "err"}) and
     # mf compares them with the current golden (myflow/golden.py); golden_growth: an error metric beyond this many
     # times its old value is suspicious (stops mf try / mf ms prep unless --golden-why)

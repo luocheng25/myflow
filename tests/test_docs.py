@@ -283,6 +283,20 @@ class TeachbackTest(MilestoneBase):
         self.assertEqual(sig["level"], "warn", sig)
         self.assertIn("kernels.md：展开层把取值推给折叠", sig["msg"])
 
+    def test_teachback_is_optional_unless_asked_for(self):
+        """用户 12-20: the teach-back is optional (doc.teachback=false by default): reaching the report without one is
+        no warning; doc.teachback=true makes it one again."""
+        tdir, wt, _ = self.milestone1()
+        append_event(tdir, "phase", "报告", by="mf", phase="report", round=1)
+
+        def sig():
+            return {s["code"]: s for s in guard.direction(self.st())}["teachback"]
+
+        self.assertEqual(sig()["level"], "ok")
+        self.assertNotIn("ms_teachback", {a["code"] for a in guard.alerts(self.st())})
+        self.ok("set", "t1", "doc.teachback=true")
+        self.assertEqual((sig()["level"], sig()["msg"]), ("warn", "还没做听讲测试：报告前按模板测三级（mf teachback prep t1）"))
+
     def test_teachback_is_taken_once_and_a_failed_one_gets_one_rewrite(self):
         """用户 12-18: one teach-back; after a failed one the documents get one rewrite and no re-test, and documents
         changed after a pass are information only, at the report too."""

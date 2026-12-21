@@ -1278,12 +1278,15 @@ def role_prompts(st: State, m: dict) -> str:
             f"然后运行：{record}；输出里若有「需要用户确认【…】」，原样带回给编排者",
             f"编排者：过目卡片（{mf} status {tid} {mid}），然后 {close}；收尾后 mf brief 向用户汇报",
         ])
+    from myflow import teachback
+    teach = writes_docs(m) and teachback.wanted(st)  # 用户 12-20: the teach-back is optional (doc.teachback)
     if writes_docs(m):  # 用户 12-18 / 12-20: the documents are written once, at the last milestone, when --docs
         docs = (f"本里程碑是任务的最后一个，且有新 kernel、流水线或派发结构变化（--docs）：更新入口文档 {entry_p}"
                 "（只改受影响的节，写成现在的设计；本里程碑改了什么、为什么、与计划的差异写在卡片里），核对基线与对照的来源、"
                 "测试覆盖表（按基本功能 / 性能 / 其他三类写覆盖了什么，其他类写明前两类为何覆盖不了，及未覆盖 / 跳过清单）。"
-                "按现在的设计写入口文档与 kernels.md；复核记录之后、ms close 之前由编排者做一次听讲（mf teachback prep / check）；"
-                "没过按修订单补写一轮、重新 ms review，不重测。")
+                "按现在的设计写入口文档与 kernels.md"
+                + ("；复核记录之后、ms close 之前由编排者做一次听讲（mf teachback prep / check）；没过按修订单补写一轮、"
+                   "重新 ms review，不重测。" if teach else "。"))
         can = f"能改 {dp}，以及 {tp}"
     else:
         docs = ("本里程碑是任务的最后一个，没有新 kernel、流水线或派发结构变化（计划时没标 --docs）：只写卡片和用例，"
@@ -1298,10 +1301,10 @@ def role_prompts(st: State, m: dict) -> str:
         f"{prep_results(st, prep)}。{docs}{tests}，把卡片 {card} 的 «…» 换成实际内容；{can}。"
         "发现与代码不符直接改，不打回。只跑你新增 / 改动的用例文件（完整功能用例由 mf 收尾时在最终提交上跑），然后运行："
         f"{record}；输出里若有「需要用户确认【…】」，原样放在给编排者的结果最前面",
-        f"最后{'（听讲之后）' if writes_docs(m) else ''}：{close}",
+        f"最后{'（听讲之后）' if teach else ''}：{close}",
         "编排者：子 agent 带回「需要用户确认」时当回合问用户，并 mf brief <任务> --gate <key>；复核完成后 mf brief 向用户汇报"
         + (f"；这是最后一个里程碑：复核记录之后、ms close 之前做一次听讲（{mf} teachback prep {tid} → 三个读者 → "
-           f"{mf} teachback check {tid}）；没过按修订单补写一轮、重新 ms review，不重测" if writes_docs(m) else ""),
+           f"{mf} teachback check {tid}）；没过按修订单补写一轮、重新 ms review，不重测" if teach else ""),
     ])
 
 

@@ -582,6 +582,10 @@ class MilestoneTest(MilestoneBase):
         out = self.ok("ms", "prep", "t1", "M4", "--lane", "L1")
         self.assertIn("且有新 kernel、流水线或派发结构变化（--docs）：更新入口文档", out)
         self.assertIn("the full table is in the entry doc»", (tdir / "milestones" / "M4" / "card.md").read_text())
+        self.assertIn("按现在的设计写入口文档与 kernels.md。", out)
+        self.assertNotIn("听讲", out)  # 用户 12-20: optional, doc.teachback=false by default
+        self.ok("set", "t1", "doc.teachback=true")
+        out = ms.role_prompts(self.st(), self.st().milestones["M4"])
         self.assertIn("按现在的设计写入口文档与 kernels.md；复核记录之后、ms close 之前由编排者做一次听讲（mf teachback prep / "
                       "check）；没过按修订单补写一轮、重新 ms review，不重测。", out)
         self.assertIn("最后（听讲之后）：", out)

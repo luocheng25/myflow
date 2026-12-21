@@ -22,7 +22,7 @@
 | 11-22 | 改动 / 删除已有用例不用你批准，复核记录时 `--tests-why` 说明并写进提交信息；违反测试原则才问 | 改受保护用例都挂 `oracle@` gate 等你批准 | `ms._oracle_change`；kernel-opt 第 13 条 |
 | 11-22 | 提交信息转成纯文本并链接渲染版入口文档；`mf serve` 渲染 Markdown；数据位置可配置（`mf config`） | — | `render.md_text` / `md_html`；`mf config` |
 | 11-22 | 裁剪 A–G：流水线；功能用例按哈希只跑一次、三方交替测量、集成 lane 不 `mf try`；删三角色与冷读（含 `templates/quiz.md`、`--accept-gaps`）；计划只在偏离承诺时问；阶段随动作推进 | 三角色收尾、冷读、`mf phase` | DESIGN 3.2、3.5 |
-| 11-22 | 命令精简为 19 个（对照见文末）；之后加了 revive、teachback、doc、watch、notify、digest，共 25 个 | 旧命令 | `cli.build_parser` |
+| 11-22 | 命令精简为 19 个（对照见文末）；之后加了 revive、teachback、doc、watch、notify、digest、ab，共 26 个 | 旧命令 | `cli.build_parser` |
 | 11-22 | 测试分三类：基本功能 / 性能 / 其他覆盖，覆盖表按三类写 | 功能 / 性能两类用例、覆盖项清单 | kernel-opt 第 13 条 |
 | 11-22 | 入口文档 = 给 tech lead 的设计文档：10 分钟读完、固定 7 节、正文 ≤150 行，只写当前设计 | 每个里程碑一节、≤250 行 | 12-04 改为“总入口” |
 | 11-22 | 核心 kernel 的任务划分与流水线写在入口文档同目录的 kernels.md | history.md 一类的历史文档 | `templates/KERNELS.md` |
@@ -96,6 +96,21 @@
 | 12-20 | 报告由 mf 生成，摘要 ≤3 行；经验卡有新发现才写 | 报告阶段照例沉淀经验卡 | skill `myflow-learn` |
 | 12-20 | agent 做法：问用户时每个问题带默认值、先做可逆的部分；回答先一句结论、再 file:line、需要时表或图，不用没定义过的代号 | — | kernel-opt 第 11 条 |
 | 12-20 | 不做：mf 机械事实卡（内容太多，看不过来）、PR 描述草稿（只在专门的 PR 任务里写）；结对模式可选 | — | DESIGN「未做」 |
+| 12-21 | 长任务默认在 Copilot CLI 里编排（tmux + `mf revive`），VS Code 只用来对话；占卡的重活交给后台工人，等待只用带超时的终端命令或 `mf await --max-min`；`mf watch` 也推送编排者空转（warn 级的 `stale`）；来源：mynotebook 验证（12-21） | 在 VS Code 对话里编排，`mf watch` 只推 crit / ask | kernel-opt 第 8 条；`mf watch`；DESIGN 第 5 节 |
+| 12-21 | 用户问「状态」时直接用 `mf digest`（或 STATUS.md）作答，不打断正在跑的子 agent；来源：mynotebook 验证（12-21） | 「状态」也回简报（没写不打断子 agent） | kernel-opt 第 7 条；DESIGN 2.4 |
+| 12-21 | 说「到顶」前要有证据：离三层上限（架构峰值 / 指令模型上限 / 同读写量实测上限）还差多少、compute-bound.md 与 memory-bound.md 里还有哪些没试；没有直接证据就换思路继续；来源：mynotebook 验证（12-21） | 无提升就给「停止 / 换方向 / 延长预算」三选一 | kernel-opt 第 16 条；skill `myflow-lane`「结束」 |
+| 12-21 | 新增 memory-bound.md：先判断瓶颈与三层上限、五个直觉、访存 / 占用与排班 / 算法与派发 13 个手段与实测、指标变好不等于变快、FlyDSL 的坑；改这类 kernel 时逐条对照，实现报告逐条写已做 / 试过无效 / 不适用 / 未验证；来源：mynotebook 验证（12-21） | 只有 compute bound 的 11 条 | `skills/myflow-kernel-opt/memory-bound.md` |
+| 12-21 | 新增 common-mistakes.md：改完先看最终 ISA（wait、指令顺序、VGPR / LDS 台阶、spill、v_pk）再上 GPU，10 条常见错误与防法；lane 自检与最后一个里程碑的复核逐条查；来源：mynotebook 验证（12-21） | — | `skills/myflow-kernel-opt/common-mistakes.md`；skill `myflow-lane`、`myflow-review` |
+| 12-21 | 偏好档案补 4.1 的 8 类要求与 mynotebook 偏好文件里的条目（16 B 访存、g / r / s 命名、测量细则、快速测、伪代码和图、一份追加式记录……）；注释语言按仓库：要提 PR 的上游仓库用英文，自己的仓库沿用现有风格；来源：mynotebook 验证（12-21） | 10 条；「代码注释不用中文」 | `skills/myflow-kernel-opt/user-profile.md` |
+| 12-21 | 方案卡模板：做法、数据流、访存方式与每 lane 每次访存的字节数、寻址宽度、layout、tile 与同步、瓶颈类型、三层上限、触及的实现禁忌，正文 ≤15 个非空行；来源：mynotebook 验证（12-21） | 只列数据流、访存方式与寻址宽度、tile 与同步、禁忌 | `templates/APPROACH.md`；skill `myflow-lane` |
+| 12-21 | SPEC 第 3 节「参照实现」：要比的实现开工时列全（含提交号），冻结时一起测；中途新增算目标变更（`mf set` + 重冻）；来源：mynotebook 验证（12-21） | 额外对照（可选） | `templates/SPEC.md`；kernel-opt 第 14 条 |
+| 12-21 | bench 契约：校验被计时的那次输出、随机权重、单次计时 ≥100 µs、计时前先不计时跑一遍、每次运行打印 `MF_ENV`（冻结时没有会提示，验收测量各臂不一致告警）；来源：mynotebook 验证（12-21） | — | skill `myflow-bench`；DESIGN 3.2、第 8 节 |
+| 12-21 | 资源行 `commands.resources`（`MF_RES`，只用 CPU）：`mf try` 后与 lane 起点比，出现 spill、waves 变少、vpk、循环内 vmcnt(0) 告警，不判失败；来源：mynotebook 验证（12-21） | — | skill `myflow-bench`；`mf try`；DESIGN 第 8 节 |
+| 12-21 | 成绩必须由目标实现本身取得：`commands.forbid` 的示例加「dispatch 选中的 kernel 必须属于本任务」；来源：mynotebook 验证（12-21） | — | skill `myflow-bench`；DESIGN 第 4 节 |
+| 12-21 | 快速 A/B：`commands.ab` 与 `mf ab`（`MF_AB_A` / `MF_AB_B` / `MF_CASES` / `MF_AB_ROUNDS`，默认 24 轮，`MF_AB` 行）：小改动先只测受影响的 kernel，有收益再 `mf try`；不算尝试、不进验收值；来源：mynotebook 验证（12-21） | 每个小改动都跑整套 `mf try` | `mf ab`；skill `myflow-lane`、`myflow-bench`；DESIGN 第 8 节 |
+| 12-21 | 权重为 0 的 case 不进验收测量；`mf freeze --add-cases` 增量冻结（运行时代码不变、只加了 case 时只测新增或指纹变了的）；来源：mynotebook 验证（12-21） | 验收测量计时全部 case；加 case 整体重冻 | `mf freeze`、`mf ms prep`；DESIGN 3.2 |
+| 12-21 | 收益判定：配对比值的 IQR 跨过 1 记「持平」；指纹没变却测出差异标「测量问题」，哨兵偏离标「测量可疑」；来源：mynotebook 验证（12-21） | 只看中位数与门槛 | `mf ms prep`、`mf ab`；DESIGN 3.2 |
+| 12-21 | 提交卡片：实际怎么改写成 ≤20 行伪代码（变量名对齐代码），流水线、layout、多卡分工变了附一张图；里程碑写 `M<k>`、批大小写 `M=<k>`；`--idea` 写成「假设：…；改动：…」，mf 生成「尝试记录」；来源：mynotebook 验证（12-21） | 卡片只有文字 | skill `myflow-lane`、`myflow-review`；DESIGN 3.4 |
 
 ## 旧命令对照（11-22 命令精简）
 

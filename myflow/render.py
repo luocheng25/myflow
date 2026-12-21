@@ -630,9 +630,54 @@ def _num(x) -> str:
     return f"{x:g}" if isinstance(x, (int, float)) else "—"
 
 
+def _natural(c: str) -> list:
+    return [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", str(c))]
+
+
 def case_order(cases) -> list:
     """Cases in natural order (tp2_m1, tp2_m16, tp2_m128 ...), not as strings."""
-    return sorted(cases, key=lambda c: [(0, int(t), "") if t.isdigit() else (1, 0, t) for t in re.split(r"(\d+)", c)])
+    return sorted(cases, key=_natural)
+
+
+KERNEL_ROWS = 12  # 用户 12-21 (D1): rows of the path→kernel table
+
+
+def _us(x) -> str:
+    return f"{x:.0f}" if x >= 1000 else f"{x:.4g}"
+
+
+def kernel_table(st: State, kernels, limit: int = KERNEL_ROWS) -> list:
+    """用户 12-21 (D1): the path→kernel table from MF_KERNEL rows, grouped by path: 路径 | kernel | case | µs | TFLOPS 或
+    TB/s | 峰值占比; with a base arm (A of an acceptance measurement) its µs → now (B); at most `limit` rows, then
+    "…另有 N 行". kernels: a run's rows, or an acceptance measurement's {arm: rows}. [] without rows."""
+    now, base = ((kernels.get("B") or [], kernels.get("A") or []) if isinstance(kernels, dict) else (kernels or [], []))
+    if not now:
+        return []
+    old = {(r["case"], r["path"], r["kernel"]): r for r in base}
+    pk = st.task.get("perf") or {}
+    seen = {}  # paths, and kernels within a path, in the order the bench printed them (a path's kernel sequence)
+    for r in now:
+        seen.setdefault(r["path"], len(seen))
+        seen.setdefault((r["path"], r["kernel"]), len(seen))
+    rows = sorted(now, key=lambda r: (seen[r["path"]], seen[(r["path"], r["kernel"])], _natural(r["case"])))
+    out, last = ["| 路径 | kernel | case | µs | TFLOPS 或 TB/s | 峰值占比 |", "|---|---|---|---|---|---|"], None
+    for r in rows[:limit]:
+        a = old.get((r["case"], r["path"], r["kernel"]))
+        us = f"{_us(a['us'])} → {_us(r['us'])}" if a else _us(r["us"])
+        if isinstance(r.get("tflops"), (int, float)):
+            rate, peak, x = f"{_rate(r['tflops'])} TFLOPS", pk.get("peak_tflops"), r["tflops"]
+        elif isinstance(r.get("tbps"), (int, float)):
+            rate, peak, x = f"{_rate(r['tbps'])} TB/s", pk.get("peak_tbps"), r["tbps"]
+        else:
+            rate, peak, x = "—", None, None
+        pct = r["peak_pct"] if isinstance(r.get("peak_pct"), (int, float)) else x / peak * 100 if peak and x else None
+        path = _md_cell(r["path"]) if r["path"] != last else ""
+        out.append(f"| {path} | {_md_cell(r['kernel'])} | {_md_cell(r['case'])} | {us} | {rate} | "
+                   f"{f'{pct:.1f}%' if pct is not None else '—'} |")
+        last = r["path"]
+    if len(rows) > limit:
+        out.append(f"…另有 {len(rows) - limit} 行")
+    return out
 
 
 def sweep_gaps(cases) -> list:

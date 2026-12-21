@@ -492,6 +492,48 @@ def res_alerts(start: dict, now: dict) -> list:
     return out
 
 
+_KERNEL_LINE = re.compile(r"^\s*MF_KERNEL\s+(.*)$", re.M)
+KERNEL_FIELDS = ("us", "tflops", "tbps", "peak_pct")
+
+
+def parse_kernels(text: str) -> list:
+    """用户 12-21 (D1): `MF_KERNEL case=<case> path=<path> kernel=<name> us=<µs> [tflops=] [tbps=] [peak_pct=]`, one line
+    per kernel a case runs (measured, not estimated) -> [{case, path, kernel, us, ...}], the median of repeated lines;
+    lines without case, kernel or a positive us are skipped."""
+    vals = {}
+    for m in _KERNEL_LINE.finditer(text):
+        kv = {k: v.strip('"') for k, v in _KV.findall(m.group(1))}
+        try:
+            us = float(kv.get("us", ""))
+        except ValueError:
+            continue
+        if not (kv.get("case") and kv.get("kernel") and math.isfinite(us) and us > 0):
+            continue
+        row = vals.setdefault((kv["case"], kv.get("path") or "—", kv["kernel"]), {})
+        for f in KERNEL_FIELDS:
+            try:
+                x = float(kv[f])
+            except (KeyError, ValueError):
+                continue
+            if math.isfinite(x):
+                row.setdefault(f, []).append(x)
+    return [dict(case=c, path=p, kernel=k, **{f: round(statistics.median(v), 6) for f, v in d.items()})
+            for (c, p, k), d in vals.items()]
+
+
+def combine_kernels(runs: list) -> list:
+    """The median per (case, path, kernel) and field over several runs' parse_kernels rows."""
+    vals = {}
+    for rows in runs:
+        for r in rows or []:
+            d = vals.setdefault((r["case"], r["path"], r["kernel"]), {})
+            for f in KERNEL_FIELDS:
+                if isinstance(r.get(f), (int, float)):
+                    d.setdefault(f, []).append(r[f])
+    return [dict(case=c, path=p, kernel=k, **{f: round(statistics.median(v), 6) for f, v in d.items()})
+            for (c, p, k), d in vals.items()]
+
+
 def env_txt(env: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in sorted((env or {}).items()))
 

@@ -1129,6 +1129,60 @@ class MilestoneTest(MilestoneBase):
         self.assertEqual(log.count("\n- A"), 1)  # only what came after M1's prep
         self.assertIn("- A18 1.6 → 1.", log)
 
+    def test_path_kernel_table_in_the_card_and_the_report(self):
+        """用户 12-21 (D1): a bench may print MF_KERNEL case= path= kernel= us= [tflops=] [tbps=] [peak_pct=]; mf keeps
+        every arm's rows of an acceptance measurement and renders the 路径→kernel 表 (grouped by path, base µs → now µs,
+        TFLOPS or TB/s, peak share; at most 12 rows, then "…另有 N 行") into the milestone's commit card and mf report.
+        Without MF_KERNEL there is no table, and only the task's first freeze says so."""
+        self.ok("new", "t0", "--repo", self.repo, "--goal", "g", "--target", "1.5")
+        self.ok("set", "t0", "commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
+                'scope.allow=["kernel.py"]', "gpu.pool=none", "freeze.repeats=2")
+        self.assertIn("bench 没打印 MF_KERNEL", self.ok("freeze", "t0"))
+        self.assertNotIn("MF_KERNEL", self.ok("freeze", "t0"))  # said once
+        b = self.repo / "bench.py"
+        b.write_text(b.read_text() + (
+            "for case, base_us in (('small', 10.0), ('medium', 100.0), ('large', 1000.0)):\n"
+            "    print(f'MF_KERNEL case={case} path=moe kernel=gate_up us={base_us / 2 / kernel.SPEED:.4f} "
+            "tflops={base_us * kernel.SPEED / 10:.2f}')\n"
+            "    print(f'MF_KERNEL case={case} path=moe kernel=down us={base_us / 4 / kernel.SPEED:.4f} peak_pct=40')\n"
+            "    for k in ('ar_read', 'ar_write', 'ar_sync'):\n"
+            "        print(f'MF_KERNEL case={case} path=allreduce kernel={k} us={base_us / 20:.4f} "
+            "tbps={kernel.SPEED:.2f}')\n"))
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "MF_KERNEL"],
+                       cwd=self.repo, check=True)
+        tdir = self.ready()
+        self.assertEqual(len(self.st().freeze["kernels"]), 15)
+        self.configure()
+        self.ok("set", "t1", "git.lang=zh", "perf.peak_tbps=5")
+        self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.25")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "1.25")
+        self.verify("L1")
+        v = self.st().verifies[-1]
+        self.assertEqual(sorted(v["kernels"]), ["A", "B"])
+        self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.25", "--goal", "G1")
+        self.ok("ms", "plan", "t1", "M2", "--title", "more", "--type", "perf", "--expect", "1.1", "--goal", "G1")
+        self.ok("ms", "prep", "t1", "M1", "--lane", "L1")
+        card = (tdir / "milestones" / "M1" / "card.md").read_text()
+        table = card.split("**路径→kernel 表**（mf 生成", 1)[1].split("**", 1)[0]
+        rows = [x for x in table.splitlines() if x.startswith("| ")][1:]
+        self.assertEqual(len(rows), 12)
+        self.assertIn("| 路径 | kernel | case | µs | TFLOPS 或 TB/s | 峰值占比 |", table)
+        self.assertEqual([rows[i] for i in (0, 1, 5, 6)], [  # paths and kernels in the bench's order, the path once
+            "| moe | gate_up | large | 500 → 400 | 125 TFLOPS | — |",
+            "|  | gate_up | medium | 50 → 40 | 12.5 TFLOPS | — |",
+            "|  | down | small | 2.5 → 2 | — | 40.0% |",
+            "| allreduce | ar_read | large | 50 → 50 | 1.25 TB/s | 25.0% |"])  # the share from perf.peak_tbps
+        self.assertEqual(table.rstrip().splitlines()[-1], "…另有 3 行")
+        self.review("t1", "M1", tdir, tdir / "wt" / "_ms")  # a card written from scratch: mf puts its table back
+        self.ok("ms", "close", "t1", "M1", "--next", "M2")
+        msg = git("log", "-1", "--format=%B", self.st().milestones["M1"]["close"]["commit"], cwd=self.repo)
+        self.assertIn("路径→kernel 表（mf 生成", msg)
+        self.assertIn("| gate_up | small | 5 → 4 |", msg)
+        self.ok("report", "t1")
+        rep = (tdir / "REPORT.md").read_text()
+        self.assertIn("## 路径→kernel 表（mf 生成", rep)
+        self.assertIn("…另有 3 行", rep)
+
     def test_irreversible_steps_wait_for_the_user_to_confirm_a_default(self):
         """用户 12-21 (A1): while a decision taken by a default answer is unconfirmed, the irreversible steps wait: any push
         (mf ms push; mf ms close keeps the milestone and leaves its push), a re-freeze (--add-cases too), mf ms revoke,
@@ -1977,7 +2031,7 @@ class CliAndDirectionTest(Base):
 
 class ToyDemoTest(Base):
     def test_demo_walks_the_current_flow(self):
-        """examples/toy/demo.sh (about 19 s) runs a whole task the current way; it must keep working as mf changes."""
+        """examples/toy/demo.sh (about 20 s) runs a whole task the current way; it must keep working as mf changes."""
         w = self.tmp / "demo"
         r = subprocess.run(["bash", str(ROOT / "examples" / "toy" / "demo.sh"), str(w)], capture_output=True, text=True,
                            timeout=600)
@@ -2015,6 +2069,8 @@ class ToyDemoTest(Base):
         self.assertTrue(any("⚠ 资源：A4 [vec] run spill 0→24" in b["text"] for b in st.briefs))
         self.assertIn("尝试记录（mf 生成", msg["M1"])
         self.assertIn("- A5 buffer_load 快路径 → 违反实现禁忌", msg["M1"])
+        self.assertIn("| vector | scale_x2 | large | 1000 → ", msg["M1"])  # MF_KERNEL: the path→kernel table
+        self.assertIn("## 路径→kernel 表（mf 生成", (st.dir / "REPORT.md").read_text())
 
 class OldLogReplayTest(MilestoneBase):
     """Records only an older mf wrote: what reads them for numbers keeps working (freeze_seq, the freeze's parse /

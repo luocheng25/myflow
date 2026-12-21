@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Build a demo task the way a task runs now (skill myflow-kernel-opt, the 12-20 flow with the 12-21 additions), CPU
-# only, about 19 s (measured): requirements and push target asked once; the baseline (bench once) with golden rows and
+# only, about 20 s (measured): requirements and push target asked once; the baseline (bench once) with golden rows and
 # path fingerprints; the first plan only shown: two milestones, the last one --final --docs; every lane writes its
 # approach card first (templates/APPROACH.md; touching the access width, a layout, the communication or an interface
 # waits for the user's nod, a new kernel is only notified); at most two lanes at a time (a bug, a broken
 # implementation rule, a resource warning, a quick A/B before a full try, a timeout, a stall, an overclaim the
 # acceptance measurement in prep catches); digests as the reports; prep's forbid and static checks; M1's card by its
-# implementer (self-check, with mf's attempt log), M2 (the last one) by an independent review that writes the entry
-# document too.
+# implementer (self-check, with mf's attempt log and path→kernel table), M2 (the last one) by an independent review
+# that writes the entry document too.
 # Usage: examples/toy/demo.sh [workdir]     then: MYFLOW_HOME=<workdir>/home mf serve   (or open the printed html)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -17,6 +17,14 @@ rm -rf "$W" && mkdir -p "$W"
 export MYFLOW_HOME="$W/home" MYFLOW_CONFIG="$W/config.json"  # never the user's own tasks or settings
 unset MYFLOW_TASKS_DIR MYFLOW_LOCK_DIR
 "$here/make_toy_repo.sh" "$W/repo" --golden >/dev/null
+# the bench also prints the kernels each case's path runs, measured (MF_KERNEL, 用户 12-21): mf puts the path→kernel
+# table into the milestone cards and the report
+cat >> "$W/repo/bench.py" <<'PY'
+for case, base_us in (("small", 10.0), ("medium", 100.0), ("large", 1000.0)):
+    path, us = ("short" if case == "small" else "vector"), base_us / kernel.SPEED
+    print(f"MF_KERNEL case={case} path={path} kernel=scale_x2 us={us:.4f} tbps={0.2 * kernel.SPEED:.3f}")
+PY
+git -C "$W/repo" -c user.name=toy -c user.email=toy@localhost commit -qam "bench: MF_KERNEL"
 git init -q --bare "$W/remote.git"
 T="$W/home/tasks/demo"
 q() { "$MF" "$@" >/dev/null 2>&1 || { echo "[demo] ✖ mf $*" >&2; exit 1; }; }

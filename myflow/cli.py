@@ -32,10 +32,10 @@ from myflow.gitops import (DEFAULT_IGNORE, changed_files, diffstat, ensure_workt
                            pending_files, protect_problems, reset_detached, rev_parse, scope_violations, snapshot,
                            tree_blobs, write_patch)
 from myflow.runner import (CALL_ZH, FP_PROBLEM, Lease, analyze_abba, analyze_rounds, build_env, case_call,
-                           combine_runs, env_mismatch, env_txt, expand, gate_passes, gate_snapshot,
-                           install_signal_handlers, iqr, lease_holders, parse_ab, parse_env, parse_fp, parse_metrics,
-                           parse_perf, parse_pool, parse_res, purge_pycache, res_alerts, run_cmd, smi_snapshot, speedup,
-                           tail)
+                           combine_kernels, combine_runs, env_mismatch, env_txt, expand, gate_passes, gate_snapshot,
+                           install_signal_handlers, iqr, lease_holders, parse_ab, parse_env, parse_fp, parse_kernels,
+                           parse_metrics, parse_perf, parse_pool, parse_res, purge_pycache, res_alerts, run_cmd,
+                           smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
 # user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
@@ -492,6 +492,9 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
         env_ = parse_env(text)  # 用户 12-21 (B4): the measurement environment the run printed
         if env_:
             res["env"] = env_
+        kernels = parse_kernels(text)  # 用户 12-21 (D1): per case, the kernels of its path and their times
+        if kernels:
+            res["kernels"] = [r for r in kernels if cases is None or r["case"] in cases]
         res["metrics"], samples = parse_metrics(text, t["parse"], ctx)
         if cases is not None:
             res["cases"] = sorted(cases)
@@ -506,7 +509,7 @@ def _bench(st: State, ctx: dict, cmd_key: str, lease: Lease, out_dir: Path, time
 
 def _slim(res: dict) -> dict:
     keep = ("rc", "dur", "timeout", "log", "gpu", "gpus", "gate_before", "gate_after", "gate_ok", "gate_hook_rc",
-            "parse_error", "golden_out", "cases", "env")
+            "parse_error", "golden_out", "cases", "env", "kernels")
     return {k: res[k] for k in keep if k in res}
 
 
@@ -849,7 +852,7 @@ def _freeze_bench(st: State, a, ctx: dict, run_dir: Path, timeout: int, cases=No
                wait_s=t["gpu"].get("wait_s", 3600)) as L:
         for i in range(a.repeats):
             b = _bench(st, ctx, "bench", L, run_dir / f"bench{i + 1}", timeout, cases=cases)
-            envs.append({"arm": f"第 {i + 1} 遍", "env": b.get("env") or {}})
+            envs.append({"arm": f"第 {i + 1} 遍", "env": b.get("env") or {}, "kernels": b.get("kernels")})
             if b["rc"] != 0 or b["timeout"]:
                 raise MfError(f"bench failed on baseline (rc={b['rc']}): {b['log']}\n{tail(b['log'])}")
             if not b["gate_ok"]:
@@ -883,6 +886,7 @@ def cmd_freeze(a):
     ref = a.base or (st.last_ms_commit if not st.freeze else None) or t.get("base") or "HEAD"
     base = _resolve_commit(st, ref) if re.match(r"M\d{1,3}[a-z]?$", ref) else rev_parse(repo, ref)
     add = _add_cases_check(st, base) if getattr(a, "add_cases", False) else None  # 用户 12-21 (A5)
+    first_freeze_seen = any(e.get("kind") == "freeze" for e in st.events)
     if t.get("base") != base:
         _set(tdir, [("base", base)], "freeze 解析基线提交", "mf")
         st = State(tdir)
@@ -926,12 +930,13 @@ def cmd_freeze(a):
         gold = None
         if golden.enabled(t):  # 用户 12-18: the first golden, kept with the freeze
             gold = golden.write(golden.merge([("correctness", c.get("golden_out"))]), run_dir / "golden.jsonl")
-        runs, quick, envs = [], None, []
+        runs, quick, envs, kernels = [], None, [], []
         if timed == []:  # nothing to time: no GPU needed
             quick, where = add["prev"].get("baseline_quick"), {k: add["prev"][k] for k in ("gpu", "gpus")
                                                                 if k in add["prev"]}
         else:
             runs, quick, envs, where = _freeze_bench(st, a, ctx, run_dir, timeout, timed)
+            kernels = combine_kernels([x.get("kernels") for x in envs])
     finally:
         append_event(tdir, "run.end", "", by="mf", run=run_dir.name)
     med, noise = combine_runs(runs)
@@ -955,7 +960,8 @@ def cmd_freeze(a):
                  baseline_quick=quick, noise=noise, runs=runs, **where, repeats=a.repeats, run=str(run_dir),
                  correctness_log=c["log"], **({"golden": gold} if gold else {}), **({"fp": fps} if fps is not None else {}),
                  **({"env": fz_env} if fz_env else {}),
-                 **({"env_mismatch": f"测量环境不一致：{env_bad}"} if env_bad else {}), **extra)
+                 **({"env_mismatch": f"测量环境不一致：{env_bad}"} if env_bad else {}),
+                 **({"kernels": kernels} if kernels else {}), **extra)
     st = State(tdir)
     if fps is not None:
         fp_store(st, base, fps, run_dir / "fingerprint" / "out.log")
@@ -973,6 +979,10 @@ def cmd_freeze(a):
                   "不计时、不进基线；漏了就让指纹工具也打印它，或不带 --add-cases 整体重新冻结", file=sys.stderr)
     for c_, v in list(med.items())[:12]:
         print(f"  {render.pad(c_, 40)} {v:g} {t['metric'].get('name', '')}")
+    if runs and not kernels and not first_freeze_seen:  # 用户 12-21 (D1): said once, at the task's first freeze
+        print("[mf] 提示：bench 没打印 MF_KERNEL。每个 case 走的每个 kernel 打印一行 MF_KERNEL case=<case> path=<路径> "
+              "kernel=<名> us=<µs> [tflops=] [tbps=] [peak_pct=]，mf 就在提交卡片与 mf report 里生成路径→kernel 表"
+              "（只提示这一次）", file=sys.stderr)
     if fz_env:
         print(f"  测量环境（MF_ENV）：{env_txt(fz_env)}" + (f"  ⚠ 测量环境不一致：{env_bad}" if env_bad else ""))
     elif runs:
@@ -2019,7 +2029,8 @@ def _rounds(st: State, ctx: dict, lease, run_dir: Path, timeout: int, pairs: int
             x = _bench_steady(st, ctx[arm], lease, run_dir / f"{len(arms) + 1:02d}{arm}", timeout, ref0, redone, cases=req)
             arms.append({"arm": arm, "round": r, "cases": req, "log": x["log"], "metrics": x["metrics"],
                          "gate_ok": x["gate_ok"], "gate_before": x["gate_before"], "gate_after": x["gate_after"],
-                         "rc": x["rc"], "regime": x.get("regime"), **({"env": x["env"]} if x.get("env") else {})})
+                         "rc": x["rc"], "regime": x.get("regime"), **({"env": x["env"]} if x.get("env") else {}),
+                         **({"kernels": x["kernels"]} if x.get("kernels") else {})})
             if x["rc"] != 0 or x["timeout"]:
                 verdict, reason = ("timeout" if x["timeout"] else "error"), f"bench {arm} rc={x['rc']} ({x['log']})"
             elif not x["gate_ok"]:
@@ -2147,7 +2158,8 @@ def _verify3_locked(a, st: State, ln: dict, at: dict, commit: str, base: str, pr
 
 def _env_record(arms: list, data: dict) -> None:
     """用户 12-21 (B4): the MF_ENV of each arm of an acceptance measurement (its first run that printed one) and, when
-    its runs disagree, 测量环境不一致 with the keys that differ (shown in the output and the details, kept in the record)."""
+    its runs disagree, 测量环境不一致 with the keys that differ (shown in the output and the details, kept in the record);
+    用户 12-21 (D1): each arm's MF_KERNEL rows (median over its runs)."""
     per = {}
     for x in arms:
         if x.get("env") and x["arm"] not in per:
@@ -2157,6 +2169,10 @@ def _env_record(arms: list, data: dict) -> None:
     bad = env_mismatch(arms)
     if bad:
         data["env_mismatch"] = f"测量环境不一致：{bad}"
+    kernels = {k: combine_kernels([x.get("kernels") for x in arms if x["arm"] == k])
+               for k in sorted({x["arm"] for x in arms})}
+    if any(kernels.values()):  # 用户 12-21 (D1): every arm's, for the path→kernel table (base µs → now µs)
+        data["kernels"] = {k: v for k, v in kernels.items() if v}
 
 
 def carried_entries(carried: dict, against) -> dict:
@@ -2580,6 +2596,9 @@ def cmd_report(a):
         patch = tdir / "final.patch"
         write_patch(Path(t["repo"]), st.freeze["base"], shipped[0]["close"]["commit"] if shipped else final["commit"], patch)
         L += ["", f"补丁：`{patch}`（git diff 基线..最终提交）", ""]
+        kt = render.kernel_table(st, final.get("kernels"))
+        if kt:  # 用户 12-21 (D1): only when the bench prints MF_KERNEL
+            L += [f"## 路径→kernel 表（mf 生成，V{final.get('n')}：基线 µs → 现在 µs）", "", *kt, ""]
     elif (st.freeze or {}).get("baseline"):
         # nothing verified against this freeze yet (e.g. just re-frozen on a finer bench): the frozen code per case
         fz = st.freeze

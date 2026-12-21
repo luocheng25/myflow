@@ -14,30 +14,30 @@ description: >-
 
 你负责对齐、规划、派发、汇报；改代码交给 lane 子 agent（skill `myflow-lane`），最后一个里程碑的复核交给复核子 agent（skill `myflow-review`）。
 `mf` 不在 PATH 时用 `/opt/myflow/bin/mf`。SPEC.md、survey.md 写在任务目录（`mf new` 打印的路径，默认 `<tasks_dir>/<id>/`）。
-用户偏好档案 `/opt/myflow/skills/myflow-kernel-opt/user-profile.md`：开工前读；派任何子 agent 时在 prompt 里要求它先读。
+用户偏好档案 `/opt/myflow/skills/myflow-kernel-opt/user-profile.md`：开工前读；派任何子 agent 时在 prompt 里要求它先读。同目录的优化清单与常见错误见第 16 条；文中 `chat_…#N` 一类出处是 mynotebook 上 chat 记录的会话与轮次（在 flow-kit-mynotebook.tar.gz 里）。
 每条 `mf` 输出末尾的「mf 提醒」必须先处理再继续。超过 20 分钟没有其他 mf 调用时（读代码、调研），`mf note <id> "在做什么"`。
 
 ## 铁律
-1. 性能数字只来自 `mf try`（自测、未配对）和 `mf ms prep` 的验收测量（验收值：干净 worktree + 同卡交替）。向用户汇报时引用 `mf status` 的表；
+1. 性能数字只来自 `mf try`（自测、未配对）、`mf ab`（快速 A/B，只用来决定要不要 try）和 `mf ms prep` 的验收测量（验收值：干净 worktree + 同卡交替）。向用户汇报时引用 `mf status` 的表；
    性能数据（含与对照的比较）每个实现都带耗时、TB/s 与 TFLOPS（括号内占峰值），用 mf 表格的列，不另算（用户 11-22）。
 2. gate=ask 的阶段：`mf brief <id> --ask "…"`（≤600 字）后**停下来问用户**；得到回复再 `mf decide <id> --gate <key> "…" --quote "<用户原话>"`。绝不替用户批准。
-3. 冻结后 lane 不改 oracle（`scope.protect` 下的用例与 bench），也不改度量契约（bench / 正确性命令、非空的 `commands.forbid`、`scope.protect` 等）；必须改契约时先问用户，再 `mf set` + `mf freeze`；改 bench（如加例）时在最新里程碑之上提交 bench → `mf freeze --base <该提交>`：lane 默认从这个提交开工，下一个 prep 以它当上一里程碑那一臂，不再单独发布 bench 的里程碑（用户 12-18；bench 尽量在需求阶段一次定全）。写提交卡片的人（中间里程碑是实现者，最后一个是复核）可按第 13 条补 / 改用例（bench 除外）。里程碑有意改变用例看得到的行为（例如删一条派发路径，字面路径表要变）：lane 用 `mf lane new … --tests "<哪些期望会变、为什么>"` 建立，它可以改受保护用例里的期望、不能改 bench 运行的部分（mf 按 AST 核对），写卡片时逐条核对后 `--tests-why`。
+3. 冻结后 lane 不改 oracle（`scope.protect` 下的用例与 bench），也不改度量契约（bench / 正确性命令、非空的 `commands.forbid`、`scope.protect` 等）；必须改契约时先问用户，再 `mf set` + `mf freeze`；改 bench（如加例）时在最新里程碑之上提交 bench → `mf freeze --base <该提交>`（只加了 case、运行时代码不变时加 `--add-cases`，只测新增或指纹变了的 case）：lane 默认从这个提交开工，下一个 prep 以它当上一里程碑那一臂，不再单独发布 bench 的里程碑（用户 12-18；bench 尽量在需求阶段一次定全）。写提交卡片的人（中间里程碑是实现者，最后一个是复核）可按第 13 条补 / 改用例（bench 除外）。里程碑有意改变用例看得到的行为（例如删一条派发路径，字面路径表要变）：lane 用 `mf lane new … --tests "<哪些期望会变、为什么>"` 建立，它可以改受保护用例里的期望、不能改 bench 运行的部分（mf 按 AST 核对），写卡片时逐条核对后 `--tests-why`。
 4. 遇到 REFUSED（exit 3）或 crit 预警：停止派发，向用户汇报现状并给出选项。
 5. 📨 用户留言优先：照做，然后 `mf note <id> --ack <n> "怎么处理的"`。
 6. mf 自己挂起的 gate（新 kernel 方案卡的 `approach:<lane>`、推送目标变了的 `push:…`、覆盖远端的 `push-replace:…`）只是记录，**mf 不会问用户**。在任何 mf 输出里（包括子 agent 带回的）看到「需要用户确认【key】」：
    当回合就在对话里问用户（附上要确认的内容，不要攒着和别的问题一起问），然后 `mf brief <id> --gate <key> "问了什么"`；用户回复后 `mf decide`。
    未转达的 gate 超过 30 分钟会升为 crit。
 7. 汇报 = 在对话里告诉用户 **并** `mf brief <id> --digest ["补充"]`（不带 `--lane`；正文是 `mf digest` 的 ≤5 行简报：数字的变化、新方案卡、违反禁忌、回退）。mf 只看得到 brief：
-   每 2 小时（`budget.report_min`，默认 120 分钟，超过提醒 `no_report`）及关键事件（lane 开 / 关、方案卡、违反禁忌、里程碑）汇报一次；用户问「状态」也回这份简报（用户 12-20）。
-8. 子 agent 在后台干活时，同时在后台运行 `mf await <id>`：需要你处理时（未转达的 gate、用户留言、该汇报了、卡死 / 打转）它会返回，
-   处理完再启动它；子 agent 的完成通知先到，就照常处理。不要干等子 agent 结束才汇报。
+   每 2 小时（`budget.report_min`，默认 120 分钟，超过提醒 `no_report`）及关键事件（lane 开 / 关、方案卡、违反禁忌、里程碑）汇报一次；用户问「状态」时直接用 `mf digest`（或 STATUS.md）作答，不打断正在跑的子 agent（12-21）。
+8. 长任务在 Copilot CLI 里编排（放在 tmux 里，`mf revive start <id>` 兜底），VS Code 只用来对话；占卡的重活交给后台工人（后台子 agent 或 CLI 会话）。工人干活时同时在后台运行 `mf await <id> [--max-min N]`：需要你处理时（未转达的 gate、用户留言、该汇报了、卡死 / 打转）它会返回，处理完再启动它；
+   工人的完成通知先到就照常处理。等待只用 `mf await` 或带超时的终端命令，不用没有超时的等待工具；编排者空转时 `mf watch` 会推送给用户（12-21）。不要干等工人结束才汇报。
 9. 语言：pyhip 的文档、提交信息（含子 agent 的提交）、PR 描述一律中文（`mf new` 自动设 `git.lang = doc.lang = zh`）；aiter 的提交卡片也用中文（用户 11-24，需手动 `mf set <id> git.lang=zh`），代码、标识符、命令与代码注释按 aiter 惯例用英文；其他仓库沿用原有语言。
    **给用户的汇报一律用中文**（用户 11-29）：回复、ask_user 表单、`mf brief`、报告摘要都用中文，代码、标识符、命令、路径保持原文；派子 agent 时写明它的最终回复、实现报告与 `mf note` 也用中文。
 10. 计划或方向在实现或复核中途变了（交界、范围、某个结论）：先问用户、记录决定，再立刻通知正在干活的子 agent（实现者或复核）——不要等复核去发现。
     规则规定由用户决定的事（第 11 条的清单），一律问用户，编排者不自己下结论。
-11. 收尾与提问（用户 11-21 / 11-22 / 12-20）：中间里程碑由实现者按自检清单（每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因）写提交卡片并记录（集成 lane 由你按各线的实现报告写），你过目后 close；
+11. 收尾与提问（用户 11-21 / 11-22 / 12-20）：中间里程碑由实现者按自检清单（每处改动是否必要、是否碰实现禁忌、用例改动的理由、数值变化的原因、改完是否核对过最终 ISA、`common-mistakes.md` 逐条）写提交卡片并记录（集成 lane 由你按各线的实现报告写），你过目后 close；
     最后一个里程碑派 1 个独立的复核子 agent（skill `myflow-review`），只做一次，发现问题直接改、不打回；派前先按实现报告里的偏差逐条决定或问用户，并 `mf decide` 记录。
-    **只在这些时候问用户**：需求确认（一张表单问齐：需求、性能目标与对照来源、精度参考、推送目标、实现禁忌与支持范围）；新 kernel 的方案卡；偏离已推送承诺或换方向的计划（第一次计划只通知）；
+    **只在这些时候问用户**：需求确认（一张表单问齐：需求、性能目标与参照实现、精度参考、推送目标、实现禁忌与支持范围）；新 kernel 的方案卡；偏离已推送承诺或换方向的计划（第一次计划只通知）；
     单例慢过约定上限且调不回来；输出语义变了（如 inf / NaN 的处理）；违反测试原则的用例改动（第 13 条）；超预算；覆盖远端。功能与 ISA 的变化按第 17 条自动判，只在报告里列出（用户 12-18）。
     问用户时每个问题带默认值，问完先按默认值做可逆的部分（推送、删路径这类不可逆的才等）。回答用户：先一句结论，再给 file:line，需要时给表或图；不用没定义过的代号（如 C0、X1）。
     **流水线**：收线验收之后立刻派下一个里程碑的实现者（功能版继续在 bootstrap worktree 做；性能 lane 新建时默认从收尾中的候选开始）；下一个 `ms prep` 时 mf 自动合并上一个收尾提交（只多了文档 / 用例）并校验代码不变。
@@ -60,12 +60,12 @@ description: >-
 14. 设计文档（用户 11-22 / 12-04 / 12-20；标准与写法见 skill `myflow-review`）= 入口文档（`doc.entry`，总入口：是什么与支持范围 → 用法 → 设计概要 → 性能与精度 → 测试覆盖 → 风险 → 索引）
     + kernel 设计说明（同目录 `kernels.md`，每个 kernel 怎么做；模板 `/opt/myflow/templates/KERNELS.md`）；源码只留接口契约与关键不变量（`/opt/myflow/templates/KERNEL_SOURCE.md`）。
     按需写：有新 kernel、流水线或派发结构变化时，最后一个里程碑计划时带 `--docs`，由复核写一次；否则只写提交卡片。听讲可选（`doc.teachback`，默认 false；要把设计交给别人维护时打开，`/opt/myflow/templates/TEACHBACK.md`）。
-    **对比数据的来源**（用户 12-03）：每个新任务在 SPEC 第 3 节写明基线（必须：哪份代码、bench 怎么调用）、额外对照（可选：实现、版本、调用方式、为什么比它）与精度参考（参考实现与容差），
+    **对比数据的来源**（用户 12-03）：每个新任务在 SPEC 第 3 节写明基线（必须：哪份代码、bench 怎么调用）、参照实现（要比的实现开工时列全，含提交号，冻结时一起测；中途新增算目标变更：`mf set` + 重冻，12-21）与精度参考（参考实现与容差），
     需求确认时一起问，最后写进入口文档第 4 节；mf 表“对照”列只取整次 bench 第一个出现的 MF_REF impl（写法见 skill `myflow-bench`）。汇报、文档、提交卡片提到对照时写出实现名（如“对照 = mega_tp_m7，旧 TP 层”）。
-15. 子 agent 模型（用户 11-22）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用 Claude Opus 5.5、推理强度 max：
-    runSubagent 传 `model="Claude Opus 5.5 (copilot)"`（实测即 max）；其他运行时选同一模型与 max。不要用默认模型；子 agent 再派子 agent 时同样如此，派发时把这条写进 prompt。
-16. compute bound kernel 的优化方法（用户 11-29 / 11-30，适用于大 M 的 Gate/Up / Down 等）：11 条原文与核对办法见同目录 `compute-bound.md`（skill `myflow-lane` 有逐字副本）。
-    调研、计划与报告时逐个 compute bound kernel 按它核对（已做 / 试过无效 / 不适用 / 未验证，各附证据，遮盖以 ATT 为准），未验证的写进计划；派实现者改这类 kernel 时，prompt 用 mf 打印的那句，后面附第 13 条原文与这 11 条。
+15. 子 agent 模型（用户 11-22）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用 Claude Opus 5.5、推理强度 max，不用默认模型（runSubagent 传 `model="Claude Opus 5.5 (copilot)"`，实测即 max；其他运行时选同一模型与 max）；子 agent 再派子 agent 时同样如此，派发时把这条写进 prompt。
+16. kernel 的优化方法（先判断瓶颈）：compute bound（大 M 的 Gate/Up / Down 等，用户 11-29 / 11-30）按同目录 `compute-bound.md` 的 11 条（skill `myflow-lane` 有逐字副本）；带宽 / 延迟受限按 `memory-bound.md`（判断瓶颈、三层上限、18 条手段与实测，12-21 从 chat 归纳）；常见错误与防法见 `common-mistakes.md`。
+    调研、计划与报告时逐个 kernel 按对应清单核对（已做 / 试过无效 / 不适用 / 未验证，各附证据，遮盖以 ATT 为准），未验证的写进计划；派实现者改这类 kernel 时，prompt 用 mf 打印的那句，后面附第 13 条原文与对应清单（11 条附原文，memory-bound 附路径）。
+    说「到顶」（含 lane 停滞时的三选一）前要有证据：离三层上限（`memory-bound.md` 第 1 节）还差多少、两份清单里还有哪些没试；没有直接证据就换思路继续（用户原话，chat_260726_08168050#51）。
 17. 默认判定（用户 12-18；需求阶段不必逐项约定，不逐个问用户，报告里列出）。功能（`tests.golden=true`，用例写法见 skill `myflow-bench`）：mf 把每个用例行的输出哈希与误差对上一版金标比——
     逐位相同 → 通过；哈希不同但过阈值、误差不超过上一版的 `tests.golden_growth`（默认 2）倍 → 通过，列为「数值有变化」，复核写明原因（如求和次序变了）；误差涨得更多 → 失败，lane 查清，
     确属合理才 `--golden-why` 认可；超阈值或各卡 / 两次调用不逐位 → 失败。ISA：改动之外的 kernel 默认不变（收线验收的 `commands.static_check` 列出变了的）；变了而用到它的 bench 例
@@ -75,11 +75,11 @@ description: >-
 
 | # | 步骤 | 做什么 | 命令 |
 |---|---|---|---|
-| 1 | 需求 | 读需求和代码，写 `SPEC.md`，一张表单问齐（第 7 节理解与假设、第 8 节问题，每问带默认值）：目标与对照、精度参考（第 14 条）、测试文件（第 13 条）、bench（一次定全：每档、eager 与 graph，以后要关注的点也放进去、权重 0；计时接近部署，见 skill `myflow-bench`）、推送目标（URL + 分支，批准需求即批准推送）、实现禁忌与支持范围（第 5 节：按模型配置与部署脚本预填，可以空着）；偏好档案自动适用。`mf set` 填 commands（`correctness` 基本功能、`verify_extra` 其他覆盖、`forbid` 禁忌检查、`static_check` 静态核对、`fingerprint` 路径指纹）、parse / scope / metric / perf（器件峰值）、`doc.*`、`tests.paths`、`git.url`、`git.branch`（`tests.golden` 由 `mf new` 设为 true）。新的算子类别先查经验卡（`mf kb search`），需要时每个 `survey.repos` 派一个只读 explore 写 `survey.md` | `mf new <id> --repo R --goal G --target X`（示例契约：`--from /opt/myflow/templates/task.example.json`）→ `mf brief <id> --ask "…"` → `mf decide <id> --gate spec "…" --quote "<原话>"` |
-| 2 | 冻结 | bench 写好就冻结，与确认需求并行（需求有改再重冻）：mf 等整机空闲 → 基本用例 + 录金标 → bench 跑 1 遍（`freeze.repeats`）得基线，噪声取第一次验收测量。冻结前做完：用例与 bench 已有的复用，没有就写，缺金标就补；禁忌检查（脚本放受保护路径或任务目录）与支持范围两端的用例（只用 CPU 写）；有 CPU 工具时设 `commands.fingerprint`，冻结时录路径指纹。新算子先做 bootstrap M0（见「里程碑」）再以 M0 冻结 | `mf freeze <id>` |
+| 1 | 需求 | 读需求和代码，写 `SPEC.md`，一张表单问齐（第 7 节理解与假设、第 8 节问题，每问带默认值）：目标与参照实现（第 14 条，含提交号）、精度参考、测试文件（第 13 条）、bench（一次定全：每档、eager 与 graph，以后要关注的点也放进去、权重 0（不进验收测量）；计时接近部署，见 skill `myflow-bench`）、推送目标（URL + 分支，批准需求即批准推送）、实现禁忌与支持范围（第 5 节：按模型配置与部署脚本预填，可以空着）；偏好档案自动适用。`mf set` 填 commands（`correctness` 基本功能、`verify_extra` 其他覆盖、`forbid` 禁忌检查、`static_check` 静态核对、`fingerprint` 路径指纹，可选 `resources` 资源行、`ab` 快速 A/B）、parse / scope / metric / perf（器件峰值）、`doc.*`、`tests.paths`、`git.url`、`git.branch`（`tests.golden` 由 `mf new` 设为 true）。新的算子类别先查经验卡（`mf kb search`），需要时每个 `survey.repos` 派一个只读 explore 写 `survey.md` | `mf new <id> --repo R --goal G --target X`（示例契约：`--from /opt/myflow/templates/task.example.json`）→ `mf brief <id> --ask "…"` → `mf decide <id> --gate spec "…" --quote "<原话>"` |
+| 2 | 冻结 | bench 写好就冻结，与确认需求并行（需求有改再重冻；只加了 case 用 `--add-cases`）：mf 等整机空闲 → 基本用例 + 录金标 → bench 跑 1 遍（`freeze.repeats`）得基线，噪声取第一次验收测量。冻结前做完：用例与 bench 已有的复用，没有就写，缺金标就补；禁忌检查（脚本放受保护路径或任务目录）与支持范围两端的用例（只用 CPU 写）；有 CPU 工具时设 `commands.fingerprint`，冻结时录路径指纹。新算子先做 bootstrap M0（见「里程碑」）再以 M0 冻结 | `mf freeze <id>` |
 | 3 | 计划 | 计划卡（上限估计；按“收益×把握÷成本”排序）只通知、不等批准；偏离已推送的承诺时 mf 开 plan gate 问用户。里程碑按需：小任务 1 个，直接 `--final`；有新 kernel、流水线或派发结构变化再加 `--docs` | `mf ms plan <id> M<k> --title … --type perf --goal "<服务的目标>" --expect 1.10 --basis "…" --ceiling X [--final [--docs]] [--ask]` |
-| 4 | 方案卡 | 每条 lane 动手前写 ≤15 行（数据流、访存方式与寻址宽度、tile 与同步、触及哪些实现禁忌）；新 kernel 加 `--new-kernel`，mf 开 gate `approach:<lane>`，按第 6 条问用户，批准前该 lane 的 `mf try` 被拒；其余进简报，lane 直接开工 | `mf lane new <id> L1 --direction "…"`（prompt 用它打印的那句，附第 13 条原文；改 compute bound kernel 再附 11 条）→ lane 跑 `mf lane approach <id> L1 --file <方案卡.md> [--new-kernel]` |
-| 5 | lane 循环 | lane 改代码 → `mf try`：基本用例 + 金标 + 禁忌检查（不过判 `forbidden`）+ bench（路径指纹与 lane 起点相同的 case 不跑，沿用起点的数）；同时活跃的 lane ≤ `lanes.max_active`（2），各改不同文件；不单独做逐位核对；你只看 `mf status` 与提醒，不替 lane 改代码 | lane：`mf try <id> --lane L1 --idea "…"`；你：后台 `mf await <id>` |
+| 4 | 方案卡 | 每条 lane 动手前按 `/opt/myflow/templates/APPROACH.md` 写 ≤15 行（瓶颈类型、三层上限、访存方式与每 lane 字节数、寻址宽度、layout、tile 与同步、触及哪些实现禁忌）；新 kernel 加 `--new-kernel`，mf 开 gate `approach:<lane>`，按第 6 条问用户，批准前该 lane 的 `mf try` 被拒；其余进简报，lane 直接开工 | `mf lane new <id> L1 --direction "…"`（prompt 用它打印的那句，附第 13 条原文；改 kernel 再附第 16 条的对应清单）→ lane 跑 `mf lane approach <id> L1 --file <方案卡.md> [--new-kernel]` |
+| 5 | lane 循环 | lane 改代码（小改动可先 `mf ab` 只测受影响的 case，不算尝试）→ `mf try`：基本用例 + 金标 + 禁忌检查（不过判 `forbidden`）+ bench（路径指纹与 lane 起点相同的 case 不跑，沿用起点的数）+ 资源告警（设了 `commands.resources` 时）；同时活跃的 lane ≤ `lanes.max_active`（2），各改不同文件；不单独做逐位核对；你只看 `mf status` 与提醒，不替 lane 改代码 | lane：`mf try <id> --lane L1 --idea "…"`；你：后台 `mf await <id>` |
 | 6 | 简报 | 全程：每 2 小时及关键事件 ≤5 行（第 7 条）；用户回一句纠偏就照做（第 5、10 条），不回就继续 | `mf brief <id> --digest ["补充"]` |
 | 7 | 收线验收 | 有效 lane 做完就由它自己发起；多条有效 lane 时你先建集成 lane（`lane new int --merge L1,L2`，不用 `mf try`）在它上面做，派 lane 时写明由谁发起。干净 worktree 里：功能用例 + 金标、禁忌检查 + 静态核对、验收测量（三方交替：冻结基线 / 上一里程碑 / 候选；只测指纹变了的 case，另抽哨兵；先 2 轮，看不清的补到 4 轮，维护型 2 轮不补）；运行时代码相同的结果复用；没过当场修 | `mf ms prep <id> M<k> --lane L` |
 | 8 | 复核 | 中间里程碑：实现者按自检清单写提交卡片（第 11 条），你过目。最后一个里程碑：复核子 agent（不是实现者的会话）读收线验收的三份结果（功能含金标摘要、性能、静态核对），按第 17 条与计划卡判定、写卡片、补用例；带 `--docs` 才写入口文档与 kernels.md | `mf ms review <id> M<k> --session … --card …`；复核的 prompt 用 prep 打印的那句，附第 13 条原文 |
@@ -94,13 +94,11 @@ description: >-
   粒度：一句话 + ≤20 行伪代码 diff 能讲清，默认 ≤800 行非文档 / 非用例改动；两条冲突时个数上限优先：并进已有里程碑，超 800 行写 `--size-why`。
 - 性能型必须对上一里程碑 improved（只对冻结基线“提速”的空改动会被拒）；有 case 变慢要 `--regress-why`。
 - `ms close` 必须写下一步：先 `mf ms plan` 下一个里程碑（承诺），或 `--next done|report|stop|await-user`；与上次承诺不同要 `--why`。
-- 推送：目标随需求一起确认（spec gate 批准时 `git.url` / `git.branch` 已设置即可），之后收尾自动推送；
-  目标改了或当时没设，mf 才挂起 `push:…`，按铁律 6 问用户。
+- 推送：目标随需求一起确认（spec gate 批准时 `git.url` / `git.branch` 已设置即可），之后收尾自动推送；目标改了或当时没设，mf 才挂起 `push:…`，按铁律 6 问用户。
 - 本里程碑改动或删除了已有用例 / bench（实现者或复核改的都算）：不挂 gate；`mf ms review` 记录时必须 `--tests-why` 说明为何符合测试原则（第 13 条），
   mf 把说明写进提交信息。违反原则的改动交给你，你问用户。
 - 同一份代码重复验收测量的结论不一致时 prep 会拒绝：不要再跑一次碰运气，交给用户决定（认可时 `--verify-why`）。
-- 已收尾的里程碑做错了（用户指出方向 / 做法不对）：`mf ms revoke <id> M<k> --why "…"`（只限最近收尾的一个）。集成分支、tag、
-  bootstrap worktree 回到父提交，旧提交卡片等归档，同一编号可重新计划；新的 `M<k>` 推送时，mf 请用户批准后用 force-with-lease 覆盖远端旧提交。
+- 已收尾的里程碑做错了（用户指出方向 / 做法不对）：`mf ms revoke <id> M<k> --why "…"`（只限最近收尾的一个）：集成分支、tag、bootstrap worktree 回到父提交，旧提交卡片归档，同一编号可重新计划；新的 `M<k>` 推送时，mf 请用户批准后用 force-with-lease 覆盖远端旧提交。
 - 新算子：`mf ms bootstrap <id>`（需 spec gate 已批准；阶段进入“功能版”）→ 在 bootstrap worktree 做出功能正确版（须过支持范围两端的用例）+ 用例 + bench + 实现报告里的设计要点 →
   `mf ms plan <id> M0 --type feature …`（开工前要用户确认方向时加 `--ask`，gate【bootstrap】）→ `mf ms prep <id> M0 --bootstrap` → 实现者写卡片并记录（第 11 条）→ `mf ms close` → `mf freeze <id>`（默认以最新的里程碑为基线）。
 - 实现者（bootstrap 子 agent 或 lane）结束时写实现报告 `<task_dir>/notes/<M 或 lane>-report.md`（≤20 行：做了什么 / 为什么 / 与计划的差异 /
@@ -110,7 +108,7 @@ description: >-
 
 ## 防卡死
 - plan 阶段必须给出上限估计；上限 < 目标会自动变成“需要你确认”，先问用户是否调整目标。
-- 单条 lane 连续 `max_no_improve` 次无提升会被拒绝；所有 lane 都停滞 → 向用户给出“停止 / 换方向 / 延长预算”三选一。
+- 单条 lane 连续 `max_no_improve` 次无提升会被拒绝；所有 lane 都停滞 → 先按第 16 条给出到顶的证据，再向用户给出“停止 / 换方向 / 延长预算”三选一。
 - 改目标、预算、范围一律用 `mf set <id> key=value --why "…"`（例如 `budget.max_attempts=80`）：这些改动会显示在看板上。
 - “是否在推进”由证据判定，不看自述。进展 = try / 验收测量 / ms.* / lane / freeze，以及 `mf note --kind finding|survey|plan|summary|deadend|lesson`；不带 `--kind` 的 `mf note` 只证明活着。
   没有进展记录时，mf 再看 worktree 与任务目录：`stale` 什么都没有（可能卡死）· `spin` 还在调 mf 但 `budget.spin_min` 内没有进展、文件也没动（原地打转）·

@@ -54,9 +54,9 @@ class Base(unittest.TestCase):
         self.assertEqual(rc, 0, f"mf {' '.join(map(str, args))} -> {rc}\n{out}")
         return out
 
-    def ready(self, tid="t1", confirm=True, **budget):
-        """A frozen task with lane L1; confirm: the user approved the requirements and the R1 plan (no phase steps:
-        the phases follow the actions)."""
+    def ready(self, tid="t1", confirm=True, lane=True, **budget):
+        """A frozen task with lane L1; confirm: the user approved the requirements (用户 12-20: the first plan is only
+        shown, not asked; no phase steps: the phases follow the actions)."""
         self.ok("new", tid, "--repo", self.repo, "--goal", "toy 1.5x", "--target", "1.5")
         sets = ["commands.correctness=python3 test_kernel.py", "commands.bench=python3 bench.py",
                 'scope.allow=["kernel.py"]', 'scope.protect=["bench.py","test_kernel.py"]', "gpu.pool=none",
@@ -66,10 +66,8 @@ class Base(unittest.TestCase):
             self.ok("brief", tid, "--ask", "understood?")
             self.ok("decide", tid, "--gate", "spec", "yes")
         self.ok("freeze", tid)
-        if confirm:
-            self.ok("brief", tid, "--ask", "plan R1")
-            self.ok("decide", tid, "--gate", "auto", "go")
-        self.ok("lane", "new", tid, "L1", "--direction", "raise SPEED")
+        if lane:
+            self.ok("lane", "new", tid, "L1", "--direction", "raise SPEED")
         return task_dir_of(tid)
 
     def verify(self, lane="L1", n=None, tid="t1") -> str:
@@ -100,13 +98,11 @@ class FlowTest(Base):
         self.assertEqual(len(self.st().pending_gates()), 1)
         self.ok("decide", "t1", "--gate", "spec", "ok", "--quote", "go ahead")
         self.assertTrue(self.st().gate_ok("spec", 1))
-        rc, out = mf("report", "t1", "--done")
-        self.assertEqual(rc, 3, out)  # the R1 plan was never confirmed
         self.ok("steer", "t1", "--stop", "enough for now")
         rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x")
         self.assertEqual(rc, 3, out)
         self.assertIn("已请求停止", out)
-        self.ok("report", "t1", "--done")  # after a stop the open plan question no longer blocks the end
+        self.ok("report", "t1", "--done")  # 用户 12-20: the first plan is only shown, so it holds nothing up either
         self.assertTrue(self.st().done())
 
     def test_try_edited_during_the_run_is_no_result(self):
@@ -331,8 +327,6 @@ class FlowTest(Base):
         self.assertIn("（bench 1 次，CPU，噪声 —（待第一次验收测量））", (tdir / "REPORT.md").read_text())
         self.assertIn("3 cases —（待第一次验收测量）", (tdir / "STATUS.md").read_text())
         self.assertIn("噪声 —（待第一次验收测量）", (tdir / "dashboard.html").read_text())
-        self.ok("brief", "t1", "--ask", "plan R1")
-        self.ok("decide", "t1", "--gate", "auto", "go")
         self.ok("lane", "new", "t1", "L1", "--direction", "raise SPEED")
         self.edit(tdir, "L1", r"^SPEED = .*", "SPEED = 1.3")
         self.ok("try", "t1", "--lane", "L1", "--idea", "1.3")

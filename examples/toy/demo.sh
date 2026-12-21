@@ -42,14 +42,12 @@ q brief demo --ask "我理解：只改 kernel.py，用例与 bench 冻结；目�
 q decide demo --gate spec "确认；数值必须逐位不变；推送目标同意" --quote "可以，但必须逐位一致"
 q freeze demo --repeats 3  # baseline and noise; the basic tests' golden rows (tests.golden)
 
-# ---- 2 survey and the plan: the last milestone is marked --final (asked: nothing was promised yet)
+# ---- 2 survey and the plan: the last milestone is marked --final (the first plan is only shown, not asked)
 q note demo --kind survey "调研 3 处同类实现：A 向量化最直接；B 分块收益小；C 本地缓存技巧可疑"
 q ms plan demo M1 --title "向量化：unroll x4 + 向量 load + 软件流水" --type perf --expect 1.4 --scope kernel.py \
   --basis "roofline：带宽上限 / 当前带宽 ≈1.8×；向量化单独约 1.4×" --ceiling 1.8 --goal G1 --hours 4
 q ms plan demo M2 --title "prefetch：隐藏 large case 的访存延迟" --type perf --expect 1.08 --scope kernel.py \
   --basis "向量化后 large case 受带宽限制" --goal G1 --hours 3 --final
-q ms plan demo M1 --ask
-q decide demo --gate auto "同意：先 vec、tile 两条线（同时最多两条），每线 ≤6 次尝试" --quote "开始吧"
 
 # ---- 3 implementers: two lanes at a time (lanes.max_active = 2)
 q lane new demo vec --direction "向量化（unroll + 向量 load）：预期三个 case 都 ≥1.3×"

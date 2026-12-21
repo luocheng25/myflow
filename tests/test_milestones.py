@@ -1266,6 +1266,23 @@ class RelayAndProgressTest(MilestoneBase):
         self.edit(tdir, "L2", r"^SPEED = .*", "SPEED = 1.6")
         self.ok("try", "t1", "--lane", "L2", "--idea", "1.6")
 
+    def test_first_plan_is_only_shown_not_asked(self):
+        """用户 12-20: while no milestone has been pushed, mf ms plan opens no plan gate: the plan is recorded as shown
+        (已通知，未等批准) and lanes start right away, also with --ask; later plans that leave the pushed promise are still
+        asked (test_plan_that_leaves_the_promise_is_asked)."""
+        self.ready(lane=False)
+        self.configure()
+        out = self.ok("ms", "plan", "t1", "M1", "--title", "speed", "--type", "perf", "--expect", "1.3", "--goal", "G1")
+        self.assertIn("第一次计划只通知、不等批准（用户 12-20）：已记为「已通知，未等批准」", out)
+        st = self.st()
+        self.assertEqual((st.gates["plan@R1"]["state"], st.pending_gates()), ("approved", []))
+        self.assertEqual((st.decisions[-1]["by"], st.decisions[-1]["text"]), ("mf", ms.FIRST_PLAN))
+        self.assertIn("不需要问用户：第一次计划只通知", self.ok("ms", "plan", "t1", "M1", "--ask"))
+        self.assertEqual(self.st().pending_gates(), [])
+        self.ok("lane", "new", "t1", "L1", "--direction", "speed")
+        self.ok("try", "t1", "--lane", "L1", "--idea", "x")
+        self.assertEqual(self.st().phase, "implement")
+
     def test_plan_that_leaves_the_promise_is_asked(self):
         tdir, wt, c1 = self.milestone1()
         self.ok("ms", "plan", "t1", "M2", "--title", "analysis first", "--why", "换方向：先做分析")

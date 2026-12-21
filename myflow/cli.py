@@ -337,9 +337,10 @@ def cmd_brief(a):
     phase = "plan" if a.ask and st.freeze and st.phase in ("freeze", "survey") else st.phase
     if a.ask and phase == "plan" and st.freeze:
         from myflow import ms
-        if ms.ensure_plan_gate(st, st.round):  # user rule 11-22: a plan that follows the pushed promise is only shown
+        notice = ms.plan_notice(st)
+        if ms.ensure_plan_gate(st, st.round):  # user rules 11-22 / 12-20: the first plan, or one on the pushed promise
             append_event(tdir, "brief", text, lane=a.lane, by="agent", phase=phase, round=st.round, ask=False)
-            print(f"gate【{gate_key(phase, st.round)}】不需要问用户：计划与上次推送的承诺一致；brief 已作为通知记录")
+            print(f"gate【{gate_key(phase, st.round)}】不需要问用户：{notice}；brief 已作为通知记录")
             _after(tdir, a.lane)
             return
     if a.ask and phase == "spec":  # user rule 11-22: the push target is confirmed together with the requirements

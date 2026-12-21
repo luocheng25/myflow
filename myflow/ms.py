@@ -1295,9 +1295,28 @@ def plan_follows_promise(st: State) -> tuple:
     return True, f"计划与 {last['id']} 推送时承诺的下一步一致（{nxt}）"
 
 
+FIRST_PLAN = "第一次计划：已通知，未等批准（用户 12-20）"
+
+
+def first_plan(st: State) -> bool:
+    """用户 12-20: no milestone has been pushed yet (none closed, none revoked): the plan is shown to the user, not
+    asked; later plans are asked only when they leave the pushed promise (plan_follows_promise)."""
+    return not st.closed_ms and not st.revoked
+
+
+def plan_notice(st: State) -> str:
+    """Why the current plan only needs to be shown to the user."""
+    return "第一次计划只通知、不等批准（用户 12-20）" if first_plan(st) else "计划与上次推送的承诺一致"
+
+
 def ensure_plan_gate(st: State, rnd: int) -> bool:
-    """The round's plan gate is approved, or the plan follows the pushed promise and mf records that it only notifies."""
+    """The round's plan gate is approved; or it is the task's first plan, or it follows the pushed promise, and mf
+    records that it only notifies."""
     if st.gate_ok("plan", rnd):
+        return True
+    if first_plan(st):
+        append_event(st.dir, "decide", FIRST_PLAN, by="mf", gate=gate_key("plan", rnd))
+        print(f"[mf] {plan_notice(st)}：之后偏离推送承诺的计划（换方向、改目标）才问用户", file=sys.stderr)
         return True
     ok, why = plan_follows_promise(st)
     if not ok:
@@ -1353,8 +1372,13 @@ def cmd_plan(a):
     if st.freeze and (mtype == "perf" or st.done()):
         cli.auto_phase(st, "plan", f"计划 {a.id}")
         st = State(tdir)
+    if st.freeze and first_plan(st) and not st.gate_ok("plan", st.round):  # 用户 12-20: shown, not asked
+        notice = plan_notice(st)
+        ensure_plan_gate(st, st.round)
+        st = State(tdir)
+        print(f"{notice}：已记为「已通知，未等批准」；把计划卡转告用户即可，lane 可以开工")
     if a.ask and st.freeze and ensure_plan_gate(st, st.round):
-        print(f"gate【{gate_key('plan', st.round)}】不需要问用户：计划与上次推送的承诺一致（看板与提交里已可见）")
+        print(f"gate【{gate_key('plan', st.round)}】不需要问用户：{plan_notice(st)}（看板与提交里已可见）")
     elif a.ask:
         # before the freeze this plans the functional version: it must not pre-approve the R1 (performance) plan gate
         phase = "plan" if st.freeze else "bootstrap"

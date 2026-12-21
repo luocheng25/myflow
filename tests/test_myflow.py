@@ -273,18 +273,21 @@ class FlowTest(Base):
         replaces it; integration and probe lanes, and lanes.approach=off, need none. 用户 12-21 (B1): --touches is
         required (none = nothing); a card touching a category of lanes.approach_gate (access, layout, comm, api) opens gate
         approach:<lane> (relayed by the orchestrator, or decided by the default under a delegation) and the lane's try
-        waits; new-kernel and numerics are only notified (--new-kernel is an alias); 瓶颈类型, 上限 (the reachable peak
-        and where the kernel is now; 三层上限 still counts) and 访存方式 are required (the bytes per lane when the access
-        changes); an access or layout change without its category is warned; a card recorded before 12-21 that added a
-        new kernel still waits (the rule then)."""
+        waits; new-kernel and numerics are only notified (--new-kernel is an alias). 用户 12-21 (K6): 参考, 瓶颈类型, 上限
+        (the reachable peak and where the kernel is now; the old label still counts), 做法 and 怎么验证 are required; a
+        card touching access says the bytes per lane per access on its 做法 or 访存方式 line; an access or layout change
+        without its category is warned; a card recorded before 12-21 that added a new kernel still waits (the rule
+        then)."""
         tdir = self.ready()
         self.ok("set", "t1", "lanes.approach=on")
         rc, out = mf("try", "t1", "--lane", "L1", "--idea", "x")
         self.assertEqual(rc, 3, out)
         self.assertIn("lane L1 还没有方案卡", out)
         card = self.tmp / "card.md"
-        req = "- 瓶颈类型：带宽受限\n- 上限：可达带宽 4.2 TB/s（peak.py）· 现在 2.1 TB/s，占 50%\n"
-        card.write_text("# 向量化\n" + req + "- 访存方式：不变\n" + "".join(f"- 第 {i} 行\n" for i in range(12)))
+        req = ("- 参考：无：按上限推导（notes/reference.md）\n- 瓶颈类型：带宽受限\n"
+               "- 上限：可达带宽 4.2 TB/s（peak.py）· 现在 2.1 TB/s，占 50%\n- 做法：load 改向量 load\n"
+               "- 怎么验证：mf try --cases small,large，再整套\n")
+        card.write_text("# 向量化\n" + req + "- 访存方式：不变\n" + "".join(f"- 第 {i} 行\n" for i in range(9)))
         rc, out = mf("lane", "approach", "t1", "L1", "--file", card, "--touches", "none")
         self.assertEqual(rc, 3, out)
         self.assertIn("方案卡 16 行（不含空行），上限 15 行", out)
@@ -294,14 +297,14 @@ class FlowTest(Base):
         self.assertIn("--touches is required", out)
         rc, out = mf("lane", "approach", "t1", "L1", "--file", card, "--touches", "access")
         self.assertEqual(rc, 3, out)
-        self.assertIn("方案卡缺必填项：「- 瓶颈类型：」；「- 上限：」；「- 访存方式：」", out)
+        self.assertIn("方案卡缺必填项：「- 参考：」；「- 瓶颈类型：」；「- 上限：」；「- 做法：」；「- 怎么验证：」", out)
         self.assertIn("「- 上限：」写可达峰值（torch.mm 实测 TFLOPS 或带宽脚本实测 TB/s", out)
         self.assertIn("templates/APPROACH.md", out)
         card.write_text("# 向量化：unroll x4\n\n- 做什么：向量 load\n<!-- 提示不算行 -->\n" + req
                         + "- 访存方式：buffer_load_dwordx4\n- 风险：寄存器\n")
         rc, out = mf("lane", "approach", "t1", "L1", "--file", card, "--touches", "access")
         self.assertEqual(rc, 3, out)
-        self.assertIn("「- 访存方式：」有变化，要写每 lane 每次访存的字节数", out)
+        self.assertIn("方案卡 --touches 含 access，但「- 做法：」「- 访存方式：」都没写每 lane 每次访存的字节数", out)
         card.write_text(card.read_text().replace("buffer_load_dwordx4", "buffer_load_dwordx4，每 lane 每次 16 B"))
         out = self.ok("lane", "approach", "t1", "L1", "--file", card, "--touches", "access,new-kernel")
         self.assertIn("需要用户确认【approach:L1】：lane L1 的方案卡触及访存方式（lanes.approach_gate）", out)
@@ -368,7 +371,9 @@ class FlowTest(Base):
         self.assertIn("no_report", {a["code"] for a in guard.alerts(self.st(), now + 125 * 60)})
         self.ok("set", "t1", "lanes.approach=on")
         card = self.tmp / "card.md"
-        card.write_text("# 只调参数\n- 瓶颈类型：带宽受限\n- 三层上限：峰值 2×\n- 访存方式：不变\n- 风险：无\n")  # the old label
+        card.write_text("# 只调参数\n- 参考：无：按上限推导（notes/reference.md）\n- 瓶颈类型：带宽受限\n"
+                        "- 三层上限：峰值 2×\n- 做法：只调参数（每 lane 每次仍是 16 B）\n- 怎么验证：mf try\n"
+                        "- 访存方式：不变\n- 风险：无\n")  # 三层上限: the old label still counts
         self.ok("lane", "approach", "t1", "L1", "--file", card, "--touches", "none")
         append_event(tdir, "attempt", "x", lane="L1", by="mf", counter="attempt", status="forbidden", kind="full",
                      problems=["违反实现禁忌（commands.forbid rc=1）：kernel k1 has buffer_load"])

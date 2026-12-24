@@ -69,6 +69,7 @@ description: >-
 16. kernel 的优化方法（先判断瓶颈）：compute bound（大 M 的 Gate/Up / Down 等，用户 11-29 / 11-30）按同目录 `compute-bound.md` 的 11 条（skill `myflow-lane` 有逐字副本）；带宽 / 延迟受限按 `memory-bound.md`（判断瓶颈、上限、18 条手段与实测，12-21 从 chat 归纳）；常见错误与防法见 `common-mistakes.md`。
     调研、计划与报告时逐个 kernel 按对应清单核对（已做 / 试过无效 / 不适用 / 未验证，各附证据，遮盖以 ATT 为准），未验证的写进计划；小改动（`--touches` 不含 `access`、`layout`、`new-kernel`：不碰访存、不碰 layout、不加新 kernel）只写一句「沿用现有实现（<文件>）」（用户 12-21）；派实现者改这类 kernel 时，prompt 用 mf 打印的那句，后面附第 13 条原文与对应清单（11 条附原文，memory-bound 附路径）。
     到顶（含 lane 停滞时的三选一）= ATT 能解释离可达峰值的差距（用户 12-21：lane 只对要保留的候选、或要判断接受 / 到顶时抓 ATT，其他变体看快测；记 `mf note --kind att`）；解释不了就继续改，两份清单仍是找思路的来源，比参考慢的先对照参考（`mf note --kind ref`）。
+    分析性能差距（对可达峰值、对参考、两次测试之间）的第一步是查任务是否均衡（用户 12-24）：每个 CU 分到的任务数是否一致，MoE 每块的 padding 行数、尾块是否一样；查法见 `memory-bound.md` 第 1 节「先查均衡」，结论写在 att 记录的「均衡 …」，lane 没写的让它补查再下结论。
 17. 默认判定（用户 12-18；需求阶段不必逐项约定，不逐个问用户，报告里列出）。功能（`tests.golden=true`，用例写法见 skill `myflow-bench`）：mf 把每个用例行的输出哈希与误差对上一版金标比——
     逐位相同 → 通过；哈希不同但过阈值、误差不超过上一版的 `tests.golden_growth`（默认 2）倍 → 通过，列为「数值有变化」，复核写明原因（如求和次序变了）；误差涨得更多 → 失败，lane 查清，
     确属合理才 `--golden-why` 认可；超阈值或各卡 / 两次调用不逐位 → 失败。ISA：改动之外的 kernel 默认不变（收线验收的 `commands.static_check` 列出变了的）；变了而用到它的 bench 例

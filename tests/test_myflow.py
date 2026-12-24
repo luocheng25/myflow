@@ -497,7 +497,7 @@ class FlowTest(Base):
                          ("fail_correctness", 2, 1))
 
     def test_att_and_ref_notes_show_with_the_lane(self):
-        """用户 12-21 (K3/K4): mf note --kind att (ATT against the expectation: 预期 …；实测 …；差距去向 …；结论：接受 / 继续)
+        """用户 12-21 (K3/K4): mf note --kind att (ATT against the expectation: 预期 …；实测 …；均衡 …；差距去向 …；结论：接受 / 继续)
         and --kind ref (the differences from the reference); mf status <task> --lane L shows the latest of each. Activity
         only: never an attempt, no progress, the no-improvement and failure counts stay."""
         tdir = self.ready()
@@ -506,14 +506,16 @@ class FlowTest(Base):
         st = self.st()
         before = (len(st.attempts), st.lanes["L1"]["fail_streak"], st.lanes["L1"]["no_improve"], len(st.progress_ts))
         out = self.ok("note", "t1", "--lane", "L1", "--kind", "att", "ATT 看了一眼")
-        self.assertIn("缺：预期、实测、差距去向、结论", out)
-        self.ok("note", "t1", "--lane", "L1", "--kind", "att", "预期 2.1 µs；实测 2.6 µs；差距去向 VMEM 等待 70%；结论：继续")
+        self.assertIn("缺：预期、实测、均衡、差距去向、结论", out)
+        out = self.ok("note", "t1", "--lane", "L1", "--kind", "att",
+                      "预期 2.1 µs；实测 2.6 µs；均衡 每 CU 都是 21 个 WG；差距去向 VMEM 等待 70%；结论：继续")
+        self.assertNotIn("缺：", out)
         self.ok("note", "t1", "--lane", "L1", "--kind", "ref", "参考每 lane 16 B 读，我们 4 B")
         st = self.st()
         self.assertEqual((len(st.attempts), st.lanes["L1"]["fail_streak"], st.lanes["L1"]["no_improve"],
                           len(st.progress_ts)), before)
         out = self.ok("status", "t1", "--lane", "L1")
-        self.assertRegex(out, r"ATT 对预期（[^）]+，mf note --kind att）：预期 2\.1 µs；实测 2\.6 µs；差距去向 VMEM 等待 70%；结论：继续")
+        self.assertRegex(out, r"ATT 对预期（[^）]+，mf note --kind att）：预期 2\.1 µs；实测 2\.6 µs；均衡 每 CU 都是 21 个 WG；差距去向 VMEM 等待 70%；结论：继续")
         self.assertRegex(out, r"对照参考（[^）]+，mf note --kind ref）：参考每 lane 16 B 读，我们 4 B")
         self.assertNotIn("ATT 看了一眼", out)  # the latest only
 

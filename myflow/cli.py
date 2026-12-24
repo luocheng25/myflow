@@ -2314,14 +2314,14 @@ def cmd_note(a):
     append_event(tdir, "note", text[:300], lane=a.lane, by="agent", kind="info" if a.kind == "ping" else a.kind, file=f)
     miss = [x for x in ATT_PARTS if x not in text] if a.kind == "att" else []
     if miss:  # 用户 12-21 (K3): recorded anyway, the shape is a reminder
-        print(f"[mf] ⚠ ATT 记录照「预期 …；实测 …；差距去向 …；结论：接受 / 继续」写，缺：{'、'.join(miss)}", file=sys.stderr)
+        print(f"[mf] ⚠ ATT 记录照「预期 …；实测 …；均衡 …；差距去向 …；结论：接受 / 继续」写，缺：{'、'.join(miss)}", file=sys.stderr)
     if a.kind == "survey":
         auto_phase(State(tdir), "survey", "调研")
     print("note recorded" + (f": {f}" if f else ""))
     _after(tdir, a.lane)
 
 
-ATT_PARTS = ("预期", "实测", "差距去向", "结论")  # 用户 12-21 (K3): mf note --kind att
+ATT_PARTS = ("预期", "实测", "均衡", "差距去向", "结论")  # 用户 12-21 (K3), 均衡 12-24: mf note --kind att
 AWAIT_CODES = ("gate_unasked", "no_report", "spin", "stale", "run_lost")
 
 
@@ -3142,7 +3142,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--kind", default="ping",
                    choices=["ping", "finding", "deadend", "lesson", "survey", "plan", "summary", "info", "att", "ref"],
                    help="ping (default) = what I am doing now; finding / deadend / survey / plan / summary / lesson = "
-                        "progress; att = ATT against the expectation (预期 …；实测 …；差距去向 …；结论：接受 / 继续), ref = "
+                        "progress; att = ATT against the expectation (预期 …；实测 …；均衡 …；差距去向 …；结论：接受 / 继续), ref = "
                         "the differences from the reference (用户 12-21: activity only, shown with the lane)")
     s.add_argument("--file")
     s.add_argument("--ack", type=int, metavar="N", help="the user's message #N was handled like this")

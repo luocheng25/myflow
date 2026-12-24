@@ -45,10 +45,10 @@ description: >-
 5. 读输出：状态、逐 case、「对照 / 吞吐」行（TB/s、TFLOPS 与 `×对照` = 本次耗时 ÷ 参照耗时，越小越好），`判断：占可达峰值 中位 X%（最低 Y% <case>）；÷参考 中位 Z×（最慢 W× <case>）` 一行
    （`÷参考` = 参照耗时 ÷ 本次耗时，与 `×对照` 方向相反，小于 1 即比参考慢），以及末尾「mf 提醒」；发现与报告里的性能数字同样带 TB/s 或 TFLOPS（占可达峰值）。
 6. ATT 对预期：只在两种时候抓 ATT——本线当前最好的候选（要保留的），或要判断接受 / 到顶时；其他变体看 `--cases` 快测的结果（用户 12-21）。
-   抓法：`mf run <task> --lane <lane> --machine-exclusive -- <ATT 命令>`（没有 ATT 工具时先用 rocprof 计数器），然后
-   `mf note <task> --lane <lane> --kind att "预期 …（工作量 ÷ 可达峰值）；实测 …；差距去向 …（MFMA 忙碌、VMEM 等待、VALU、barrier / waitcnt）；结论：接受 / 继续"`。
+   抓法：`mf run <task> --lane <lane> --machine-exclusive -- <ATT 命令>`（没有 ATT 工具时先用 rocprof 计数器）。归因前先查每个 CU 的活是否一样多（用户 12-24）：分到的任务数、MoE 每块的 padding 行数、尾块，查法见 `memory-bound.md` 第 1 节「先查均衡」。然后
+   `mf note <task> --lane <lane> --kind att "预期 …（工作量 ÷ 可达峰值）；实测 …；均衡 …（每 CU 任务数、padding、尾块）；差距去向 …（MFMA 忙碌、VMEM 等待、VALU、barrier / waitcnt）；结论：接受 / 继续"`。
    ATT 解释得了离可达峰值的差距就接受这个方向；解释不了就继续改（回第 1 步）。`att`、`ref` 笔记只算活动：不算尝试，不清零无提升或连败计数（用户 12-21）。遮盖效果、单因素对照与统计口径见 `common-mistakes.md` 第 2 节第 5、6 条。
-7. 比参考慢（mf 提醒 `[<lane>] 比参考慢：<cases>；…`：按每个 case 最近一次的值算，快测不会清掉它，本线记过 `ref` 笔记后消失；探测 lane、没有参照数时不提醒）：下一步固定是对照参考——dump 双方 ISA，比 ds_write / VALU / waitcnt / MFMA 的条数、tile、访存宽度、LDS 用量，
+7. 比参考慢（mf 提醒 `[<lane>] 比参考慢：<cases>；…`：按每个 case 最近一次的值算，快测不会清掉它，本线记过 `ref` 笔记后消失；探测 lane、没有参照数时不提醒）：下一步固定是对照参考——先比双方每个 CU 的任务数、padding 与尾块（同第 6 步的查法），再 dump 双方 ISA，比 ds_write / VALU / waitcnt / MFMA 的条数、tile、访存宽度、LDS 用量，
    结论记 `mf note <task> --lane <lane> --kind ref "…"`，再从差别里挑下一个思路。没有参考时，离上限推导远的尺寸档用 profiler / ATT 定位。
 8. 其他诊断也用 `mf run <task> --lane <lane> -- <cmd>`（日志进看板；PMC 加 `--machine-exclusive`）。超过 20 分钟没有 mf 调用（读代码、长时间编译）时：`mf note <task> --lane <lane> "在做什么"`。
    等后台作业只用带超时的命令（如 `timeout`），不用没有超时的等待工具（myflow_261207_b4e38e07#25：曾因此空转 8.2 小时）。

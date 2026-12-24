@@ -33,3 +33,4 @@ agent 在 kernel 优化里反复犯、被用户纠正过的错，每条附例子
 | 8 | 过早说到顶 | 「183 基本是天花板」，后来做到 235 T、266 T（chat_260717_66826fab#23–#53） | 没有直接证据就不放弃（用户原话：「不要直接放弃，分析原因，予以改进……除非有直接证据表明没有可能」，chat_260726_08168050#51）；到顶 = ATT 能解释离可达峰值的差距（用户 12-21：`mf note --kind att` 写预期、实测、差距去向，结论「接受」），解释不了就继续，从 compute-bound.md 与 memory-bound.md 两份清单里找思路 |
 | 9 | 借别的实现达标 | 8-wave 接口实际调 4-wave kernel；实例化 OPUS 模板（chat_260901_85ab61d5#75–#77、#117–#118） | 成绩必须由目标实现本身取得：禁忌检查（`commands.forbid`）查 dispatch 选中的 kernel 都属于本任务（skill `myflow-bench`） |
 | 10 | 踩 FlyDSL 的坑 | fx.copy 的 soffset 按元素算、RawPtrBufferLoad 的按字节算，弄错就 NaN；copy32 不会合并成 dwordx4（moe_8x1.md） | 改访存时对照 memory-bound.md 第 5 节 |
+| 11 | 没查均衡就归因 | 单个 CU 的 ATT 两版持平，计时却慢 4.6%：1633 个块对分给 80 个 CU 是 20.4 轮，最后一轮不满就占约 2.9%（任务 moe-a8w4-roofline，notes/M21-LPP21-detail.md） | 分析差距先查每个 CU 的活是否一样多（用户 12-24）：两次测试比任务数、padding、尾块，算理论值按最忙的 CU；查法见 [memory-bound.md](memory-bound.md) 第 1 节「先查均衡」 |

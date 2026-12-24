@@ -114,7 +114,7 @@ speed vec 1.44  # a quick A/B first (the cases whose path changed, same process,
 q ab demo --lane vec --idea "软件流水：假设 load 与计算能重叠" --rounds 8  # per size tier (mf try --cases), then the full try
 q try demo --lane vec --cases large --idea "软件流水（快测 large）"
 q try demo --lane vec --idea "修复重排 + 软件流水"
-q note demo --lane vec --kind att "预期 large 受带宽限制、读写占满；实测 VMEM 等待占 70%；差距去向 load 发射；结论：接受"
+q note demo --lane vec --kind att "预期 large 受带宽限制、读写占满；实测 VMEM 等待占 70%；均衡 每个 CU 任务数相同；差距去向 load 发射；结论：接受"
 speed tile 1.05; q try demo --lane tile --idea "tile 80"
 q note demo --lane vec --kind finding "unroll x4 后 large case 受带宽限制，继续 unroll 无益（A4：unroll x8 溢出寄存器）"
 q steer demo --lane tile "tile 方向收益太小，停掉，名额给本地缓存的探索"
@@ -224,7 +224,7 @@ ys = kernel.run([1, 2, 3])  # [2, 4, 6]
 """
 open(p, "w", encoding="utf-8").write(doc)
 PY
-card M2 "瓶颈类型" "延迟受限（large case）" "ATT" "pf：预期 load 与计算重叠；实测 VMEM 等待降到 30%；差距去向 写回；结论：接受" \
+card M2 "瓶颈类型" "延迟受限（large case）" "ATT" "pf：预期 load 与计算重叠；实测 VMEM 等待降到 30%；均衡 每个 CU 任务数相同；差距去向 写回；结论：接受" \
   "下一步 / 结论" "达标，写报告" \
   "做了什么" "向量 load 之外，提前发出下一组的 load（prefetch），隐藏 large case 的访存延迟。" \
   "为什么" "M1 之后 large case 受带宽限制 → 让下一组的访存与本组计算重叠；输出逐位不变。" \

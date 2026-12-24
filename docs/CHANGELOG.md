@@ -134,6 +134,7 @@
 | 12-21 | ATT 只对要保留的候选抓（R2）：只在本线当前最好的候选（要保留的）或要判断接受 / 到顶时抓，其他变体用 `--cases` 快测的结果判断；来源：用户 12-21（第四次） | 每个能用的实现抓一次 ATT（12-21 第三次） | skill `myflow-lane` 循环第 6 步；kernel-opt 第 16 条与流程第 5 步；DESIGN 2.6 |
 | 12-21 | 小改动不写长参考卡与逐条对照（R3）：`--touches` 不含 `access`、`layout`、`new-kernel`（不碰访存、不碰 layout、不加新 kernel）的改动，参考卡、方案卡的「参考」行和实现报告里的逐条对照都只写一句「沿用现有实现（<文件>）」，不按 18 条或 11 条逐条写；编排者在需求阶段判断整个任务都是这类小改动时，参考卡就写这一句；来源：用户 12-21（第四次） | 参考卡每个参考 ≤8 行或上限推导、改 kernel 一律逐条对照两份清单（12-21 第三次 / 12-21） | `templates/REFERENCE.md`、`templates/APPROACH.md`；kernel-opt 流程第 1 步与第 16 条；skill `myflow-lane`；memory-bound.md、compute-bound.md 开头 |
 | 12-24 | 子 agent 与 `mf revive` 的默认模型改为 Claude Opus 5.6，推理强度仍为 max | Claude Opus 5.5（11-22） | kernel-opt 第 15 条；`cli.SUBAGENT_MODEL`；`revive.DEFAULTS` |
+| 12-24 | 先查均衡：分析性能差距（对可达峰值、对参考、两次测试之间）的第一步是查每个 CU 的活是否一样多——分到的任务数、MoE 每块的 padding 行数、尾块；不一样就按最忙的 CU 算下限，剩下的再归因；`mf note --kind att` 加「均衡 …」，缺了只提醒 | ATT 记录写预期、实测、差距去向、结论（12-21 第三次） | memory-bound.md 第 1 节「先查均衡」；skill `myflow-lane` 循环第 6、7 步、`myflow-perf-anomaly` 第 1 节；kernel-opt 第 16 条；common-mistakes.md 第 11 条；偏好档案第 18 条；`cli.ATT_PARTS` |
 
 ## 旧命令对照（11-22 命令精简）
 

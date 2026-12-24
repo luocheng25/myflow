@@ -50,7 +50,7 @@ mf 自己挂的门（方案卡等点头、推送确认）不会超时生效，�
   可达峰值用 `peak.py` 每台机器每个 dtype 测一次、写进 SPEC），并用 `--touches` 写明触及哪些类别：
   触及访存方式、layout、通信方式或对外接口（`lanes.approach_gate`）的等你点头，其余（含新 kernel 本身、确定性）进简报就开工。
   之后照你自己开发 kernel 的流程循环：按瓶颈类型从优化清单挑思路，`mf try --cases` 只计时每个尺寸档的代表 case 快测（小的调度改动也可 `mf ab` 同进程交替 24 轮；都不算最佳），
-  对要保留的候选抓一次 ATT 对预期（ATT 能解释离可达峰值的差距就接受，否则继续改；其他变体看快测），比参考慢就对照参考的 ISA 找思路；
+  对要保留的候选抓一次 ATT 对预期（先查每个 CU 的活是否一样多；ATT 能解释离可达峰值的差距就接受，否则继续改；其他变体看快测），比参考慢就对照参考的 ISA 找思路；
   要收线时 `mf try` 跑整套：基本用例（比金标）、禁忌检查和冻结的 bench（路径指纹没变的 case 不跑），得到自测数字。
 - **M2 性能，计划时标 `--final`**（有新 kernel、流水线或派发结构变化再加 `--docs`）：同 M1；由独立复核收尾，带 `--docs` 时再写入口文档、kernels.md 与测试覆盖表。
 
@@ -133,7 +133,7 @@ mf 挂起的问题，agent 30 分钟内没有转达给你，会升为严重预�
 | | `try --lane L --idea "…" [--cases a,b] [--extra] [--golden-why "…"]` | 提交一次尝试：基本用例（比金标）+ 禁忌检查（不过判 `forbidden`）+ 资源告警（设了 `commands.resources`）+ bench（路径指纹没变的 case 不跑）；输出「判断」行（占可达峰值；`÷参考` = 参照耗时 ÷ 本次耗时，小于 1 即比参考慢，与对照列的 `×对照` = 本次耗时 ÷ 参照耗时方向相反）；`--cases` 快测：bench 只计时这几个 case（每个尺寸档 1 个代表），不计入最佳与停滞计数、不进验收值，照常占尝试预算，正确性或禁忌失败计入连败，与 `--quick`、`--no-bench` 互斥，整套留到要收线时；`--idea` 写成「假设：…；改动：…」，进卡片的尝试记录；`--extra` 再跑其他覆盖用例（可选）；`--golden-why` 认可误差涨幅超限但合理的数值变化 |
 | | `ab --lane L [--ref C] [--cases a,b] [--rounds N] --idea "…"` | 快速 A/B（设了 `commands.ab`）：参照（默认 lane 起点）与候选各一个干净 worktree，脚本在同一进程里交替跑 N（24）轮，按配对比值中位数与 IQR 判快 / 持平 / 慢；默认只测路径指纹变了的 case（没有指纹工具时测全部）；改动碰了受保护的测试或 scope 外的文件时拒绝；不算尝试、不进验收值 |
 | | `run -- <cmd>` | 在任务里记录任意命令（profiling），带 GPU 租约；ATT、PMC 等影响全机的加 `--machine-exclusive` |
-| | `note "…" [--kind K] [--ack N]` | 不带 `--kind`：在做什么（证明活着）；`--kind finding\|deadend\|survey\|plan\|summary\|lesson`：进展；`--kind att\|ref` 只算活动（不算尝试，不清零无提升或连败计数）：`att` 抓 ATT 后写预期、实测、差距去向、结论：接受 / 继续，`ref` 比参考慢时写与参考的差别，`status --lane` 显示最新的两条；`--ack N`：处理了留言 #N |
+| | `note "…" [--kind K] [--ack N]` | 不带 `--kind`：在做什么（证明活着）；`--kind finding\|deadend\|survey\|plan\|summary\|lesson`：进展；`--kind att\|ref` 只算活动（不算尝试，不清零无提升或连败计数）：`att` 抓 ATT 后写预期、实测、均衡（每个 CU 的活是否一样多）、差距去向、结论：接受 / 继续，`ref` 比参考慢时写与参考的差别，`status --lane` 显示最新的两条；`--ack N`：处理了留言 #N |
 | 设置 | `kb search\|new\|check` · `config` · `install-skills` · `selftest` | 经验卡；数据位置；安装 skill；自测 |
 
 退出码：0 成功 · 1 检查未通过（审计）· 2 错误 · 3 被守卫拒绝（预算、问题未答、已停止、停滞、收尾条件未满足）。

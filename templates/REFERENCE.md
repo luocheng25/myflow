@@ -22,4 +22,5 @@
 |---|---|---|---|---|---|
 | «…» | «…» | «…» | «… µs» | «算力 / 带宽» | «… µs，占可达峰值 …%» |
 
+时间下限默认每个 CU 的活一样多；不一样时（MoE 每块的 padding 行数、尾块）注明最忙的 CU 多出多少（用户 12-24；查法见 `/opt/myflow/skills/myflow-kernel-opt/memory-bound.md` 第 1 节「先查均衡」）。
 观测手段：profiler / ATT（`mf run <任务> --lane <lane> --machine-exclusive -- <ATT 命令>`；没有 ATT 工具时先用 rocprof 计数器），离时间下限远的尺寸档先定位。

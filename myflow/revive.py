@@ -36,7 +36,7 @@ SHIM_MARK = "github.copilot-chat"  # the VS Code shim on PATH asks before instal
 INSTALL_DOC = "https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli"
 _children = []  # launched CLIs, polled so that finished ones are reaped
 DEFAULTS = {"idle_min": 60.0, "crash_grace_min": 10.0, "stall_min": 180.0, "interval_min": 5.0, "max_launches": 6,
-            "max_idle_launches": 2, "model": "claude-opus-5.5", "effort": "max", "copilot": ""}
+            "max_idle_launches": 2, "model": "claude-opus-5.6", "effort": "max", "copilot": ""}
 
 PROMPT = """使用 skill myflow-kernel-opt。你是 myflow 任务 {task} 的编排者，现在接手继续（任务目录 {tdir}）。
 上一个编排会话停了：{reason}。任务没有完成，也没有在等用户回答。

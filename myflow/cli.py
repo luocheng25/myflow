@@ -38,8 +38,8 @@ from myflow.runner import (CALL_ZH, FP_PROBLEM, Lease, analyze_abba, analyze_rou
                            smi_snapshot, speedup, tail)
 
 MF = str(PKG_ROOT / "bin" / "mf")
-# user rule 11-22: every agent / sub-agent is launched with this model at max reasoning effort
-SUBAGENT_MODEL = 'Claude Opus 5.5、推理强度 max（runSubagent 传 model="Claude Opus 5.5 (copilot)"）'
+# user rule 11-22 (model: 12-24): every agent / sub-agent is launched with this model at max reasoning effort
+SUBAGENT_MODEL = 'Claude Opus 5.6、推理强度 max（runSubagent 传 model="Claude Opus 5.6 (copilot)"）'
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{1,63}$")
 LANE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
 APPROACH_MAX_LINES = 15  # 用户 12-20: an approach card is read at a glance

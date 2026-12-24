@@ -65,7 +65,7 @@ description: >-
     按需写：有新 kernel、流水线或派发结构变化时，最后一个里程碑计划时带 `--docs`，由复核写一次；否则只写提交卡片。听讲可选（`doc.teachback`，默认 false；要把设计交给别人维护时打开，`/opt/myflow/templates/TEACHBACK.md`）。
     **对比数据的来源**（用户 12-03）：每个新任务在 SPEC 第 3 节写明基线（必须：哪份代码、bench 怎么调用）、参照实现（要比的实现开工时列全，含提交号，只在冻结时测：bench 在 `MF_REFS=1` 时才打印 MF_REF；中途新增算目标变更：`mf set` + 重冻，12-21）与精度参考（参考实现与容差），
     需求确认时一起问，最后写进入口文档第 4 节；mf 表“对照”列只取整次 bench 第一个出现的 MF_REF impl（写法见 skill `myflow-bench`）。汇报、文档、提交卡片提到对照时写出实现名（如“对照 = mega_tp_m7，旧 TP 层”）。
-15. 子 agent 模型（用户 11-22）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用 Claude Opus 5.5、推理强度 max，不用默认模型（runSubagent 传 `model="Claude Opus 5.5 (copilot)"`，实测即 max；其他运行时选同一模型与 max）；子 agent 再派子 agent 时同样如此，派发时把这条写进 prompt。
+15. 子 agent 模型（用户 11-22，12-24 改为 5.6）：启动任何 agent / 子 agent（bootstrap 实现者、lane、复核、调研 explore、其他辅助）一律用 Claude Opus 5.6、推理强度 max，不用默认模型（runSubagent 传 `model="Claude Opus 5.6 (copilot)"`；其他运行时选同一模型与 max）；子 agent 再派子 agent 时同样如此，派发时把这条写进 prompt。
 16. kernel 的优化方法（先判断瓶颈）：compute bound（大 M 的 Gate/Up / Down 等，用户 11-29 / 11-30）按同目录 `compute-bound.md` 的 11 条（skill `myflow-lane` 有逐字副本）；带宽 / 延迟受限按 `memory-bound.md`（判断瓶颈、上限、18 条手段与实测，12-21 从 chat 归纳）；常见错误与防法见 `common-mistakes.md`。
     调研、计划与报告时逐个 kernel 按对应清单核对（已做 / 试过无效 / 不适用 / 未验证，各附证据，遮盖以 ATT 为准），未验证的写进计划；小改动（`--touches` 不含 `access`、`layout`、`new-kernel`：不碰访存、不碰 layout、不加新 kernel）只写一句「沿用现有实现（<文件>）」（用户 12-21）；派实现者改这类 kernel 时，prompt 用 mf 打印的那句，后面附第 13 条原文与对应清单（11 条附原文，memory-bound 附路径）。
     到顶（含 lane 停滞时的三选一）= ATT 能解释离可达峰值的差距（用户 12-21：lane 只对要保留的候选、或要判断接受 / 到顶时抓 ATT，其他变体看快测；记 `mf note --kind att`）；解释不了就继续改，两份清单仍是找思路的来源，比参考慢的先对照参考（`mf note --kind ref`）。

@@ -7,6 +7,7 @@ from .gpus import Lease
 from .repo import RepoError, changed, git, outside, snapshot, tree_at
 
 CARD_LINES = 20
+SLOWER = 0.01  # of a call: a case that loses this much, also after a new start of the processes, stops a commit
 FIELDS = {"goal": None, "repo": None, "cases": None, "scope": None, "adapter": "adapter.py", "python": "python3", "env": "", "gpus": 1, "dtype": "fp8", "avoid": "",
           "target": "enough", "tests": "", "push": "", "machine": {}}
 
@@ -56,8 +57,7 @@ class Task:
         return max(float(os.environ.get("MF_LEAST", 60)), 3 * known) if known else 900
 
     def took(self, do, seconds):
-        if do != "setup":  # all versions do that at once: compare() adds it
-            self.clock[do] = self.clock.get(do, 0) + seconds
+        self.clock[do] = self.clock.get(do, 0) + seconds
         self.saved.setdefault("took", {})[do] = round(max(seconds, self.saved.get("took", {}).get(do, 0)), 1)
 
 
@@ -155,22 +155,27 @@ def ship(task, a):
         raise Stop(f"超出范围的改动不能提交：{'、'.join(far[:8])}。范围是 {'、'.join(task.scope)}。撤销它；确实该改的，先问用户")
     if "MF_ARM" in git(repo, "diff", base, commit):
         raise Stop("代码里还有 MF_ARM 开关。只留下要提交的写法")
-    found, slow, wrong = {}, [], []
+    found, again = {}, {}
+    trees = {"old": tree_at(repo, base, task.state / "trees/old"), "new": tree_at(repo, commit, task.state / "trees/new")}
+    lib = counters(task); bench.share_kernels(task, ["old", "new"])
 
-    def say(case, r):
-        found[case] = r; x = r["arms"]["new"]; print(report.compared(case, r).splitlines()[1].replace("new", case, 1), flush=True)
-        if x["verdict"] == "失败" or not x["right"]:
-            wrong.append(case)
-        elif x["verdict"] == "慢" or x["diff"] > r["us"] * 0.005 and x["verdict"] == "看不清":
-            slow.append(case)
-    with Lease(task.gpus) as lease:
-        out, lib = folder(task, "ship"), counters(task); bench.share_kernels(task, ["old", "new"])
-        versions = [bench.Version("old", tree_at(repo, base, task.state / "trees/old"), task, out, lease.gpus, lib), bench.Version("new", tree_at(repo, commit, task.state / "trees/new"), task, out, lease.gpus, lib)]
+    def measure(cases, into, lease, **kw):
+        def say(case, r):
+            into[case] = r; print(report.compared(case, r).splitlines()[1].replace("new", case, 1), flush=True)
+        out = folder(task, "ship"); versions = [bench.Version(n, t, task, out, lease.gpus, lib) for n, t in trees.items()]
         try:
-            bench.compare(task, lease, versions, task.cases, right=("new",), split=("new",), ship=True, say=say)
+            bench.compare(task, lease, versions, cases, ship=True, say=say, **kw)
         finally:
             for v in versions:
                 v.close()
+    loss = lambda r: r["arms"]["new"].get("diff", 0) / r["us"]
+    with Lease(task.gpus) as lease:
+        measure(task.cases, found, lease, right=("new",), split=("new",))
+        wrong = [c for c in task.cases if c not in found or found[c]["arms"]["new"]["verdict"] == "失败" or not found[c]["arms"]["new"]["right"]]
+        doubt = [c for c in found if c not in wrong and loss(found[c]) >= SLOWER]
+        if doubt and not wrong:  # a start of the processes alone can make this much: only what is slower after a new start as well counts
+            print(f"{'、'.join(doubt)} 看着慢了 {SLOWER:.0%} 以上，重启进程再测一次："); measure(doubt, again, lease)
+    slow = [c for c in doubt if c not in again or loss(again[c]) >= SLOWER / 2 and loss(found[c]) + loss(again[c]) >= 2 * SLOWER]
     record = dict(do="ship", idea=card.splitlines()[0], began=began, cases=found, card=card)
     if wrong or slow:
         task.save(); task.add(**record, ended=time.time(), found="没有提交：" + "；".join(f"{t} {'、'.join(x)}" for t, x in (("失败或输出错", wrong), ("变慢", slow)) if x))
@@ -227,7 +232,8 @@ def based(task):
 
 
 def folder(task, what):
-    out = task.state / "runs" / f"{time.strftime('%m%d-%H%M%S')}-{what}"; out.mkdir(parents=True)
+    name = f"{time.strftime('%m%d-%H%M%S')}-{what}"
+    out = next(p for k in range(1, 99) if not (p := task.state / "runs" / (name if k == 1 else f"{name}-{k}")).exists()); out.mkdir(parents=True)
     return out
 
 

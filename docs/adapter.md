@@ -7,7 +7,7 @@ from myflow.adapter import Adapter, serve
 
 class Layer(Adapter):
     sets = 4                       # 几组输入轮着用（不同的随机路由、种子）
-    def setup(self): ...           # 建层、随机权重。各版本同时做，所以这里不要调用被测代码
+    def setup(self): ...           # 建层、随机权重
     def need(self, case): ...      # {"bytes": …, "flops": …, "link_us": …}：一张卡至少要读、要算、一条链路至少要传多久
     def case(self, case): ...      # 造好一个 case 的全部输入
     def call(self, i): ...         # 第 i % sets 组输入调用一次，返回输出；只管下发，不用等 GPU

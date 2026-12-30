@@ -1,6 +1,7 @@
 """Runs versions of the code against each other. Every version has its own processes, one a GPU; all versions are up at once and get their work in turn.
-An idle version does not disturb the one at work (two copies of the same code differ by 0-0.4 %), and no version can change another one. Two versions never
-run at the same time: kernels that wait for other GPUs would lock each other out."""
+No version can change another one. Two versions never run at the same time: kernels that wait for other GPUs would lock each other out. Every start of the
+processes has its own luck with memory and queues: two copies of the same code differ by 0.1-0.3 % where a call takes a millisecond or more, by up to
+0.6 % where it is shorter, however small the error within a run is."""
 import json, os, queue, random, shutil, signal, socket, statistics as st, subprocess, threading, time
 from pathlib import Path
 
@@ -115,18 +116,16 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, say
     """Measures versions[0], the old version, against the others on every case: {case: {"need", "us", "arms": {name: {...}}, "gap"}}.
     right: names whose outputs are checked; split: names whose gap is taken apart; ship: a loss has to be ruled out too. say(case, result) after a case."""
     old, out = versions[0], {}
-    fresh, began = [v for v in versions if not v.up], time.time()
-    for v in fresh:
-        v.up = True; v.post("setup")
-    for v in fresh:
-        _try(v, old, v.answers)
-    task.clock["setup"] = task.clock.get("setup", 0) + time.time() - began
+    for v in versions:  # one after the other: built at the same time, two copies of the same code differ by up to 1.5 %, else by 0.6 %
+        if not v.up:
+            v.up = True; _try(v, old, lambda: v.ask("setup"))
     for case in cases:
         live, us, own = [v for v in versions if not v.dead], {}, {}
         need = old.ask("need", case=case)[0]
         rough = {v: r[0]["us"] for v in live if (r := _try(v, old, lambda: v.ask("case", case=case)))}
-        if not rough:
-            continue
+        if versions[1:] and set(rough) == {old}:  # all the new ones have failed: the other cases would tell nothing
+            out[case] = {"need": need, "us": rough[old], "arms": {v.name: {"verdict": "失败", "why": v.dead} for v in versions[1:]}, "gap": {}}; say(case, out[case])
+            break
         lease.settled(); held, most = lease.queues()  # queues come with the first launches
         task.saved["queues"] = max(task.saved.get("queues", 0), -(-held // len(live)))
         if held > most:

@@ -13,7 +13,7 @@ class Adapter:
     rank, world, device = 0, 1, None  # with more than one GPU torch.distributed is up before setup()
 
     def setup(self):
-        """Once: import the code under test, make the weights (random numbers), build the layer. Do not call it here: all versions do this at the same time."""
+        """Once: import the code under test, make the weights (random numbers), build the layer."""
 
     def need(self, case):
         """The least one GPU has to do for a call: {"bytes": read from HBM, every byte once, "flops": without padding, "link_us": on one link}.

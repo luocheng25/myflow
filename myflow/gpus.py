@@ -41,12 +41,12 @@ class Lease:
         self.n, self.say, self.patience, self.ours = n, say, patience, set()
 
     def __enter__(self):
-        self.file = open("/tmp/mf-gpus.lock", "w")
-        fcntl.flock(self.file, fcntl.LOCK_EX)
-        every = range(len(_gpu_ids()))
         if not self.n:
             self.gpus = [None]
             return self
+        self.file = open("/tmp/mf-gpus.lock", "w")
+        fcntl.flock(self.file, fcntl.LOCK_EX)
+        every = range(len(_gpu_ids()))
         until = time.time() + self.patience
         while True:
             taken = set().union(*_users().values()) if _users() else set()
@@ -59,7 +59,8 @@ class Lease:
             self.say(f"GPU {sorted(taken)} 有别人的任务，等它结束……"); time.sleep(30)
 
     def __exit__(self, *_):
-        self.file.close()
+        if self.n:
+            self.file.close()
 
     def settled(self):
         """All our processes are up: whoever comes later is a stranger."""

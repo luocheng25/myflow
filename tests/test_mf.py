@@ -95,7 +95,7 @@ class Toy(unittest.TestCase):
         (self.dir / "bad.md").write_text("只有标题\n"); self.assertIn("卡片缺", self.mf("ship", str(self.dir / "bad.md"), ok=False))
         self.edit("rows * k", "rows * k + 1"); self.assertIn("输出错", self.mf("run", "算错", ok=False)); self.assertIn("输出错", self.mf("ship", str(self.dir / "card.md"), ok=False))
         self.edit("rows * k + 1", "rows * k"); self.edit("+ rows", "+ rows * (2 if rows > 100 else 1)")  # faster at 16, slower at 400
-        self.assertIn("变慢的 case：400", self.mf("ship", str(self.dir / "card.md"), ok=False).replace("TIMES", ""))
+        out = self.mf("ship", str(self.dir / "card.md"), ok=False); self.assertIn("重启进程再测一次", out); self.assertIn("变慢的 case：400", out)
         self.assertEqual(self.git("log", "--format=%s"), "first")
 
     def test_failures_end_at_once(self):

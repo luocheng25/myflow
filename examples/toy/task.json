@@ -1,0 +1,8 @@
+{
+  "goal": "让 toy 层尽量快",
+  "repo": "repo",
+  "cases": ["16", "400"],
+  "scope": ["kernel.py"],
+  "gpus": 0,
+  "machine": {"tbps": 1.0, "tflops": 1000}
+}

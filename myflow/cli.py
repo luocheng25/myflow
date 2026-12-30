@@ -7,7 +7,7 @@ from .gpus import Lease
 from .repo import RepoError, changed, git, outside, snapshot, tree_at
 
 CARD_LINES = 20
-SLOWER = 0.01  # of a call: a case that loses this much, also after a new start of the processes, stops a commit
+SLOWER = lambda us: 0.01 if us >= 1000 else 0.02  # of a call: a case that loses this much on average over two starts of the processes stops a commit
 FIELDS = {"goal": None, "repo": None, "cases": None, "scope": None, "adapter": "adapter.py", "python": "python3", "env": "", "gpus": 1, "dtype": "fp8", "avoid": "",
           "target": "enough", "tests": "", "push": "", "machine": {}}
 
@@ -159,23 +159,25 @@ def ship(task, a):
     trees = {"old": tree_at(repo, base, task.state / "trees/old"), "new": tree_at(repo, commit, task.state / "trees/new")}
     lib = counters(task); bench.share_kernels(task, ["old", "new"])
 
-    def measure(cases, into, lease, **kw):
+    def measure(cases, into, lease, names=("old", "new"), **kw):
         def say(case, r):
             into[case] = r; print(report.compared(case, r).splitlines()[1].replace("new", case, 1), flush=True)
-        out = folder(task, "ship"); versions = [bench.Version(n, t, task, out, lease.gpus, lib) for n, t in trees.items()]
+        out = folder(task, "ship"); versions = {n: bench.Version(n, trees[n], task, out, lease.gpus, lib) for n in names}
         try:
-            bench.compare(task, lease, versions, cases, ship=True, say=say, **kw)
+            for n in names:
+                versions[n].start()
+            bench.compare(task, lease, [versions["old"], versions["new"]], cases, ship=True, say=say, **kw)
         finally:
-            for v in versions:
+            for v in versions.values():
                 v.close()
     loss = lambda r: r["arms"]["new"].get("diff", 0) / r["us"]
     with Lease(task.gpus) as lease:
         measure(task.cases, found, lease, right=("new",), split=("new",))
         wrong = [c for c in task.cases if c not in found or found[c]["arms"]["new"]["verdict"] == "失败" or not found[c]["arms"]["new"]["right"]]
-        doubt = [c for c in found if c not in wrong and loss(found[c]) >= SLOWER]
-        if doubt and not wrong:  # a start of the processes alone can make this much: only what is slower after a new start as well counts
-            print(f"{'、'.join(doubt)} 看着慢了 {SLOWER:.0%} 以上，重启进程再测一次："); measure(doubt, again, lease)
-    slow = [c for c in doubt if c not in again or loss(again[c]) >= SLOWER / 2 and loss(found[c]) + loss(again[c]) >= 2 * SLOWER]
+        doubt = [c for c in found if c not in wrong and loss(found[c]) >= SLOWER(found[c]["us"])]
+        if doubt and not wrong:  # a start of the processes alone can make this much: once more, the new version started first
+            print(f"{'、'.join(doubt)} 看着慢了，重启进程再测一次："); measure(doubt, again, lease, names=("new", "old"))
+    slow = [c for c in doubt if c not in again or loss(found[c]) + loss(again[c]) >= 2 * SLOWER(found[c]["us"])]
     record = dict(do="ship", idea=card.splitlines()[0], began=began, cases=found, card=card)
     if wrong or slow:
         task.save(); task.add(**record, ended=time.time(), found="没有提交：" + "；".join(f"{t} {'、'.join(x)}" for t, x in (("失败或输出错", wrong), ("变慢", slow)) if x))

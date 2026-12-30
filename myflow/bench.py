@@ -1,7 +1,7 @@
 """Runs versions of the code against each other. Every version has its own processes, one a GPU; all versions are up at once and get their work in turn.
 No version can change another one. Two versions never run at the same time: kernels that wait for other GPUs would lock each other out. Every start of the
-processes has its own luck with memory and queues: two copies of the same code differ by 0.1-0.3 % where a call takes a millisecond or more, by up to
-0.6 % where it is shorter, however small the error within a run is."""
+processes has its own luck with memory and queues, the same for all short cases of a run: two copies of the same code differ by 0.1-0.3 % where a call takes
+more than a millisecond, by up to 1-2 % where it is shorter, however small the error within a run is."""
 import json, os, queue, random, shutil, signal, socket, statistics as st, subprocess, threading, time
 from pathlib import Path
 
@@ -44,22 +44,20 @@ class Version:
                 self.lines.put((rank, json.loads(line[3:])))
         self.lines.put((rank, None))
 
-    def ask(self, do, **kw):
-        self.post(do, **kw)
-        return self.answers()
+    def start(self):
+        """Builds the layer. One version after the other: built at the same time, two copies of the same code differ by up to 1.5 %."""
+        if not self.up:
+            self.up = True; self.ask("setup")
+        return True
 
-    def post(self, do, **kw):
-        self.job, self.began = (do, kw), time.time()
+    def ask(self, do, **kw):
+        """Every GPU's answer to a job. A GPU that fails, or a job three times as slow as ever before, ends the version at once."""
+        limit, began, got, wrong = self.task.limit(do), time.time(), {}, {}
         for p in self.procs:
             try:
                 p.stdin.write(json.dumps({"do": do, **kw}) + "\n"); p.stdin.flush()
             except OSError:
-                pass  # it is gone: answers() finds out
-
-    def answers(self):
-        """Every GPU's answer to the job. A GPU that fails, or a job three times as slow as ever before, ends the version at once."""
-        (do, kw), began, got, wrong = self.job, self.began, {}, {}
-        limit = self.task.limit(do)
+                pass  # it is gone: its end of the pipe says so
         while len(got) + len(wrong) < self.world:
             left = began + limit - time.time()
             if wrong:
@@ -116,9 +114,8 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, say
     """Measures versions[0], the old version, against the others on every case: {case: {"need", "us", "arms": {name: {...}}, "gap"}}.
     right: names whose outputs are checked; split: names whose gap is taken apart; ship: a loss has to be ruled out too. say(case, result) after a case."""
     old, out = versions[0], {}
-    for v in versions:  # one after the other: built at the same time, two copies of the same code differ by up to 1.5 %, else by 0.6 %
-        if not v.up:
-            v.up = True; _try(v, old, lambda: v.ask("setup"))
+    for v in versions:
+        _try(v, old, v.start)
     for case in cases:
         live, us, own = [v for v in versions if not v.dead], {}, {}
         need = old.ask("need", case=case)[0]

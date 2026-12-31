@@ -1,7 +1,7 @@
 """The measured side. A task's adapter.py subclasses Adapter - how to build the code under test, how to call it, what it has to do at least - and ends
 with serve(ThatClass). mf runs that program once a GPU for every version of the code, with the version's tree first on PYTHONPATH, and sends it one JSON
 job a line; an answer is a line that starts with "MF ". Timing, counting and comparing are done here and in mf, not in the adapter."""
-import collections, ctypes, hashlib, json, os, resource, statistics as st, sys, time, traceback
+import collections, ctypes, faulthandler, hashlib, json, os, resource, signal, statistics as st, sys, time, traceback
 
 COUNTERS = (("TCC_EA0_RDREQ", "TCC_EA0_RDREQ_32B"), ("TCC_BUBBLE",),  # reads beyond L2: 128-byte ones (BUBBLE), 32-byte ones, the others 64
             ("SQ_INSTS_VALU_MFMA_MOPS_F8", "SQ_INSTS_VALU_MFMA_MOPS_F16"), ("SQ_INSTS_VALU_MFMA_MOPS_BF16", "SQ_INSTS_VALU_MFMA_MOPS_F32"))  # in 512 FLOP
@@ -85,14 +85,14 @@ class _Rank:
         self.a.case(case)
         for i in range(max(3, self.a.sets)):
             self._call(i); self._sync()
-        us = st.median([self._us(*x) for x in self._timed(10)][3:])
-        return {"us": us, "host": 0 if self.a.cpu or us > 1000 else st.median(self._issue(20) for _ in range(9))}
+        marks = self._timed(40)[10:]
+        return {"us": st.median(self._us(a, b) for a, b, _ in marks), "host": 0 if self.a.cpu else st.median(host for *_, host in marks)}
 
     def block(self, calls):
         """us of every single call; the first third settles the clocks."""
         marks = self._timed(calls)
         self._sync()
-        return {"us": [round(self._us(*x), 3) for x in marks][calls // 3 :]}
+        return {"us": [round(self._us(a, b), 3) for a, b, _ in marks][calls // 3 :]}
 
     def check(self, against, again=0):
         """A digest of the outputs, so that two versions can be compared bit by bit; against: also whether they are right, and whether they stay the same
@@ -168,13 +168,6 @@ class _Rank:
     def _call(self, i):
         self.a.between(); self.a.call(i)
 
-    def _issue(self, n):
-        """us of the CPU for one of n calls in a row: few enough that the GPU's queues never fill."""
-        self._sync(); t = time.perf_counter()
-        for i in range(n):
-            self.a.call(i)
-        return (time.perf_counter() - t) / n * 1e6
-
     def _watched(self, watch, i):
         self.watch = watch
         try:
@@ -183,9 +176,10 @@ class _Rank:
             self.watch = None
 
     def _timed(self, calls):
+        """[(start, end, us of the CPU to issue it)] of every call."""
         marks = []
         for i in range(calls):
-            self.a.between(); a = self._mark(); self.a.call(i); marks.append((a, self._mark()))
+            self.a.between(); a = self._mark(); t = time.perf_counter(); self.a.call(i); t = time.perf_counter() - t; marks.append((a, self._mark(), t * 1e6))
         return marks
 
     def _stream(self):
@@ -255,6 +249,7 @@ def serve(cls):
         import torch  # noqa: F401 - seconds; all processes do it at once while mf is still starting them
     out, rank = os.fdopen(os.dup(1), "w", buffering=1), _Rank(a)
     os.dup2(2, 1)  # whatever the code prints goes to the log
+    faulthandler.register(signal.SIGUSR1, all_threads=False)  # mf asks a process that hangs where it is
     for line in sys.stdin:
         job = json.loads(line); do = job.pop("do")
         try:

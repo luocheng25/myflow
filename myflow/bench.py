@@ -71,6 +71,9 @@ class Version:
             else:
                 got[rank] = x["is"]
         if len(got) < self.world:
+            if not wrong:  # a hang: every process writes to the log where it is
+                for p in self.procs:
+                    p.send_signal(signal.SIGUSR1); time.sleep(0.2)  # one after the other: they share the log
             self.close(now=True)
             why = "\n".join(f"GPU {r}: {t.strip()[-1500:]}" for r, t in sorted(wrong.items())[:1]) or f"{do} 超过 {limit:.0f} 秒没有回答（卡死，或者比以往慢 3 倍以上）"
             self.dead = f"{self.name} 在 {do} {kw.get('case', '')} 失败：{why}\n日志 {self.log} 的末尾：\n{self.tail()}"

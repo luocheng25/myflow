@@ -7,7 +7,7 @@ from .gpus import Lease
 from .repo import RepoError, changed, git, outside, snapshot, tree_at
 
 CARD_LINES = 20
-SLOWER = lambda us: 0.01 if us >= 1000 else 0.02  # of a call: a case that loses this much on average over three starts of the processes, surely in each, stops a commit
+SLOWER = lambda us: 0.01 if us >= 1000 else 0.02  # of a call: a case that loses this much, and again in two more starts of the processes, stops a commit
 FIELDS = {"goal": None, "repo": None, "cases": None, "scope": None, "adapter": "adapter.py", "python": "python3", "env": "", "gpus": 1, "dtype": "fp8", "avoid": "",
           "target": "enough", "tests": "", "push": "", "machine": {}}
 
@@ -166,12 +166,14 @@ def ship(task, a):
     found, more = {}, []
     with Lease(task.gpus) as lease:
         every(task, lease, base, commit, task.cases, found, right=("new",), split=("new",), steady=2)
-        wrong = [c for c in task.cases if c not in found or found[c]["arms"]["new"]["verdict"] == "失败" or not found[c]["arms"]["new"]["right"]]
-        slow = [c for c in found if c not in wrong and slower(found[c])]
-        for names in (("new", "old"), ("old", "new")):  # a start of the processes alone can make this much: up to two more, before a case is called slower
+        wrong = [c for c in task.cases if c not in found or failed(found[c]) or not found[c]["arms"]["new"]["right"]]
+        slow = [c for c in found if c not in wrong and loss(found[c]) >= SLOWER(found[c]["us"])]
+        for names in (("new", "old"), ("old", "new")):  # a start of the processes alone can make this much: two more decide, without the first one, which was picked for its bad luck
             if slow and not wrong:
                 print(f"{'、'.join(slow)} 看着慢了，重启进程再测一次："); more.append({}); every(task, lease, base, commit, slow, more[-1], names=names)
-                slow = [c for c in slow if c not in more[-1] or slower(found[c], *(m[c] for m in more))]
+                wrong = [c for c in more[-1] if failed(more[-1][c])]
+                slow = [c for c in slow if c in more[-1] and loss(more[-1][c]) >= SLOWER(found[c]["us"]) / 2]
+        slow = [c for c in slow if not wrong and slower(*(m[c] for m in more))]
     record = dict(do="ship", idea=card.splitlines()[0], began=began, cases=found, again=[{c: {"diff": loss(r), "verdict": r["arms"]["new"]["verdict"]} for c, r in m.items()} for m in more], card=card)
     if wrong or slow:
         task.save(); task.add(**record, ended=time.time(), found="没有提交：" + "；".join(f"{t} {'、'.join(x)}" for t, x in (("失败或输出错", wrong), ("变慢", slow)) if x))
@@ -193,8 +195,13 @@ def loss(r):
 
 
 def slower(*starts):
-    """Slower in every start of the processes, and by enough on average. "看不清" is not slower: some short cases jump between two states."""
-    return all(r["arms"]["new"]["verdict"] == "慢" for r in starts) and sum(map(loss, starts)) >= len(starts) * SLOWER(starts[0]["us"])
+    """Slower in each of these starts of the processes, and by enough on average."""
+    x, line = [loss(r) for r in starts], SLOWER(starts[0]["us"])
+    return min(x) >= line / 2 and sum(x) >= len(x) * line
+
+
+def failed(r):
+    return r["arms"]["new"]["verdict"] == "失败"
 
 
 def every(task, lease, old, new, cases, into, names=("old", "new"), **kw):
@@ -226,7 +233,8 @@ def final(task, a):
     both = {c: (loss(found[c]) + loss(again.get(c, found[c]))) / 2 for c in found}
     apart = {c: abs(loss(found[c]) - loss(again.get(c, found[c]))) / 2 for c in found}
     rows = [["case", "最初 us", "现在", "变化", "两次启动差", "达成率"]] + [[c, f"{found[c]['us']:.0f}", f"{found[c]['us'] * (1 + d):.0f}", f"{d:+.1%}", f"±{apart[c]:.1%}", f"{method.reference(found[c]['need'], task.machine)[0] / (found[c]['us'] * (1 + d)):.0%}" if found[c]["need"] else "-"] for c, d in both.items()]
-    slow, wrong = [c for c in both if c in again and slower(found[c], again[c])], [c for c in task.cases if c not in found or not found[c]["arms"]["new"].get("right")]
+    wrong = [c for c in task.cases if any(c not in x or failed(x[c]) for x in (found, again)) or not found[c]["arms"]["new"]["right"]]
+    slow = [c for c in both if c not in wrong and slower(found[c], again[c])]
     task.save(); task.add(do="final", began=began, ended=time.time(), found="；".join(f"{c} {d:+.1%}" for c, d in both.items()), table=report.cells(rows))
     print("\n" + report.cells(rows))
     tested(task)

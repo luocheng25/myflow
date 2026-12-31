@@ -105,6 +105,12 @@ class Toy(unittest.TestCase):
         out = self.mf("ship", str(self.dir / "card.md"), ok=False); self.assertIn("重启进程再测一次", out); self.assertIn("变慢的 case：400", out)
         self.assertEqual(self.git("log", "--format=%s"), "first")
 
+    def test_fails_when_measured_again(self):
+        """A version that looks slower and then hangs or crashes in the next start is refused for that."""
+        self.mf("start"); self.edit("+ rows", "+ rows * 2"); self.edit("import time", "import os, time")
+        self.edit("def layer(rows):", f"if os.path.exists('{self.dir}/seen') and len(open('{self.dir}/seen').read()) > 1:\n    raise ValueError('second start')\nopen('{self.dir}/seen', 'a').write('x')\n\n\ndef layer(rows):")
+        out = self.mf("ship", str(self.dir / "card.md"), ok=False); self.assertIn("重启进程再测一次", out); self.assertNotIn("Traceback (most recent call last):\n  File \"<string>\"", out); self.assertEqual(self.git("log", "--format=%s"), "first")
+
     def test_guarded_case(self):
         """Another model that shares the code: no row in the table, but it must not get slower."""
         for name, old, new in (("adapter.py", "        rows = int(case)\n", '        if ":" in case:\n            return {}\n        rows = int(case)\n'), ("adapter.py", "self.rows = int(case)", 'self.rows = int(case.split(":")[-1])'),
@@ -130,7 +136,7 @@ class Toy(unittest.TestCase):
         self.mf("start"); f = self.dir / ".mf/state.json"; s = json.loads(f.read_text()); s["took"] = {k: 0.1 for k in s["took"]}; f.write_text(json.dumps(s))
         self.edit('    launch("sum", 100)', "    time.sleep(1000)"); env = os.environ.get("MF_LEAST"); os.environ["MF_LEAST"] = "3"
         try:
-            self.assertIn("没有回答", self.mf("run", "卡死", "--cases", "16", ok=False))
+            out = self.mf("run", "卡死", "--cases", "16", ok=False); self.assertIn("没有回答", out); self.assertRegex(out, r"kernel\.py\", line \d+ in layer")
         finally:
             os.environ.pop("MF_LEAST") if env is None else os.environ.update(MF_LEAST=env)
 

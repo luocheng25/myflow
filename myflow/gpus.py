@@ -1,5 +1,5 @@
 """One mf command at a time on the GPUs, and never beside somebody else's job (also one in another container: the kernel driver lists every process)."""
-import fcntl, time
+import fcntl, statistics as st, threading, time
 from pathlib import Path
 
 KFD = Path("/sys/class/kfd/kfd")
@@ -11,6 +11,35 @@ def _gpu_ids():
     nodes = sorted((KFD / "topology/nodes").glob("*"), key=lambda p: int(p.name)) if KFD.exists() else []
     ids = [(n / "gpu_id").read_text().strip() for n in nodes]
     return [x for x in ids if x != "0"]
+
+
+class Meter:
+    """Power and clocks of GPUs, from the driver's files every 20 ms: mean(from, to) = {"W", "cap", "GPU MHz", "HBM MHz"}, {} where there are none."""
+
+    def __init__(self, gpus):
+        self.files, self.rows, self.on = [], [], True
+        nodes = [n for n in sorted((KFD / "topology/nodes").glob("*"), key=lambda p: int(p.name)) if (n / "gpu_id").read_text().strip() != "0"] if gpus[0] is not None else []
+        for g in gpus if nodes else ():
+            at = dict(x.split() for x in (nodes[g] / "properties").read_text().splitlines()); where = int(at["location_id"])
+            self.files += Path(f"/sys/bus/pci/devices/{int(at.get('domain', 0)):04x}:{where >> 8 & 255:02x}:{where >> 3 & 31:02x}.{where & 7}/hwmon").glob("hwmon*")
+        if self.files:
+            threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        def one(d, *names):
+            for n in names:
+                try:
+                    return int((d / n).read_text()) / 1e6
+                except (OSError, ValueError):
+                    continue
+            return 0.0
+        while self.on:
+            self.rows.append((time.time(), *(st.mean(one(d, *n) for d in self.files) for n in (("power1_average", "power1_input"), ("power1_cap",), ("freq1_input",), ("freq2_input",)))))
+            time.sleep(0.02)
+
+    def mean(self, start, end):
+        x = [r[1:] for r in self.rows if start + (end - start) / 3 <= r[0] <= end]  # the first third settles
+        return dict(zip(("W", "cap", "GPU MHz", "HBM MHz"), (round(st.mean(c)) for c in zip(*x)))) if x else {}
 
 
 def _limit():
@@ -42,7 +71,7 @@ class Lease:
 
     def __enter__(self):
         if not self.n:
-            self.gpus = [None]
+            self.gpus = [None]; self.meter = Meter(self.gpus)
             return self
         self.file = open("/tmp/mf-gpus.lock", "w")
         fcntl.flock(self.file, fcntl.LOCK_EX)
@@ -52,13 +81,14 @@ class Lease:
             taken = set().union(*_users().values()) if _users() else set()
             free = [i for i in every if i not in taken]
             if len(free) >= self.n:
-                self.gpus = sorted(sorted(free, reverse=True)[: self.n])
+                self.gpus = sorted(sorted(free, reverse=True)[: self.n]); self.meter = Meter(self.gpus)
                 return self
             if time.time() > until:
                 raise SystemExit(f"等了 {self.patience // 60} 分钟，仍没有 {self.n} 张空闲的 GPU（被占用：{sorted(taken)}）")
             self.say(f"GPU {sorted(taken)} 有别人的任务，等它结束……"); time.sleep(30)
 
     def __exit__(self, *_):
+        self.meter.on = False
         if self.n:
             self.file.close()
 

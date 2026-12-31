@@ -36,20 +36,22 @@ def gap(call, own, need, work, times, machine):
     work   [(launch, bytes read, FLOPs)] of a call, averaged over the GPUs
     times  for each GPU [(on a side stream?, start, end)] of the same launches
       extra    the bytes really read and the FLOPs really run by the GEMMs, at full speed, - the reference: repeated reads, padding
-      slow     the GEMMs of the main stream take longer than the work done meanwhile at full speed
+      slow     the main GEMMs (all on the main stream, on a side stream those with a quarter of the work) take longer than the work done meanwhile at
+               full speed
       outside  launches without FLOPs - the GEMM work a side stream does meanwhile
       others   waiting: for the slowest GPU, and what a launch without FLOPs takes longer than on the fastest GPU"""
     ref, limit = reference(need, machine)
     full = [full_speed(b, f, machine) if f else 0.0 for _, b, f in work]
     side, n, gpus = [t[0] for t in times[0]], range(len(work)), range(len(times))
     took = lambda g, k: times[g][k][2] - times[g][k][1]
-    main = [k for k in n if full[k] and not side[k]]
-    busy = st.mean(sum(took(g, k) for k in main) for g in gpus)
+    main = [k for k in n if full[k] and (not side[k] or full[k] > sum(full) / 4)]
+    at = [_union([times[g][k][1:] for k in main]) for g in gpus]  # when a main GEMM runs; they may overlap
+    busy = st.mean(sum(z - a for a, z in x) for x in at)
 
-    def meanwhile(g, k):  # the share of side launch k that runs beside the main stream's GEMMs
+    def meanwhile(g, k):  # the share of side launch k that runs beside the main GEMMs
         (_, a, z) = times[g][k]
-        return min(1, sum(max(0, min(z, times[g][m][2]) - max(a, times[g][m][1])) for m in main) / max(z - a, 1e-9))
-    beside = sum(full[k] * st.mean(meanwhile(g, k) for g in gpus) for k in n if full[k] and side[k])
+        return min(1, sum(max(0, min(z, y) - max(a, x)) for x, y in at[g]) / max(z - a, 1e-9))
+    beside = sum(full[k] * st.mean(meanwhile(g, k) for g in gpus) for k in n if full[k] and k not in main)
     rest = sum(full) - sum(full[k] for k in main) - beside
     late = sum(st.mean(took(g, k) for g in gpus) - min(took(g, k) for g in gpus) for k in n if not full[k] and not side[k])
     parts = {"extra": sum(full) - ref, "slow": busy - sum(full[k] for k in main) - beside, "outside": own - busy - rest - late, "others": call - own + late}
@@ -59,6 +61,16 @@ def gap(call, own, need, work, times, machine):
     read = sum(b for _, b, f in work if f or not any(full))
     return {"call": call, "ref": ref, "limit": limit, "reached": ref / call, "parts": parts,
             "bytes": read / need["bytes"] if need.get("bytes") else 0.0, "flops": sum(f for *_, f in work) / need["flops"] if need.get("flops") else 0.0}
+
+
+def _union(spans):
+    out = []
+    for a, z in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], z)
+        else:
+            out.append([a, z])
+    return out
 
 
 def verdict(diffs, base, ship=False, last=False, line=0.01):

@@ -15,10 +15,11 @@ def cells(rows):
 
 def table(gaps):
     """The gap of every case: {case: method.gap()}."""
-    rows = [["case", "受限于", "实测 us", "参考", "达成率", "线", *PARTS.values(), "读/必需", "算/必需"]]
+    power = any("W" in g for g in gaps.values())
+    rows = [["case", "受限于", "实测 us", "参考", "达成率", "线", *PARTS.values(), "读/必需", "算/必需", *(("功率 W", "GPU MHz", "HBM") if power else ())]]
     for case, g in gaps.items():
         rows.append([case, g["limit"], f"{g['call']:.0f}", f"{g['ref']:.0f}", f"{g['reached']:.0%}", f"{ENOUGH[g['limit']]:.0%}", *(f"{g['parts'][k]:.0f}" for k in PARTS),
-                     f"{g['bytes']:.2f}" if g["bytes"] else "-", f"{g['flops']:.2f}" if g["flops"] else "-"])
+                     f"{g['bytes']:.2f}" if g["bytes"] else "-", f"{g['flops']:.2f}" if g["flops"] else "-", *((str(g.get(k, "-")) for k in ("W", "GPU MHz", "HBM MHz")) if power else ())])
     return cells(rows)
 
 
@@ -46,20 +47,40 @@ def advice(gaps):
     for c in at:
         g = gaps[c]; top = sorted(PARTS, key=lambda k: -g["parts"][k])
         out.append(f"  {c}：达成率 {g['reached']:.0%}，线 {ENOUGH[g['limit']]:.0%}；最大的两项 " + "、".join(f"{PARTS[k]} {g['parts'][k]:.0f} us（{g['parts'][k] / g['call']:.0%}）" for k in top[:2]))
+    if full := [c for c, g in gaps.items() if g.get("cap") and g["W"] >= 0.96 * g["cap"]]:
+        out.append(f"功率到顶的 case：{'、'.join(full)}。那里省下的拍数会被降频吃掉，要少读、少算才会快。")
     return "\n".join(out + ["这些数只说明该看哪里。能省多少，要把那部分去掉再测：mf run --remove。"])
+
+
+def timeline(case, res):
+    """Every launch of a call: when it runs, what it reads and computes. * on a side stream."""
+    out = []
+    for name, rows in res.get("launches", {}).items():
+        out += [f"{case} {name}", cells([["kernel", "从 us", "到", "用时", "读 MB", "GFLOP"]] + [[("* " if side else "") + n, f"{a:.0f}", f"{z:.0f}", f"{z - a:.0f}", f"{b / 1e6:.1f}", f"{f / 1e9:.1f}"]
+                                                                              for n, a, z, b, f, side in rows]), ""]
+    return "\n".join(out)
 
 
 def compared(case, res):
     """One case of mf run or mf ship."""
-    out = [f"{case}  原版 {res['us']:.0f} us"]
+    stall = lambda x: f"；有一次调用停了 {x['worst'] / 1000:.0f} ms" if x.get("worst", 0) > 1e5 else ""  # the median does not show it
+    out = [f"{case}  原版 {res['us']:.0f} us{stall(res)}"]
     for name, a in res["arms"].items():
         if a["verdict"] == "失败":
             out.append(f"  {name}：失败。{a['why']}"); continue
         word = "" if "right" not in a else ("，输出对" + ("、与原版逐位相同" if a["same"] else f"、与原版不逐位相同（{a['word']}）") if a["right"] else f"，**输出错**：{a['word']}")
-        out.append(f"  {name}：{res['us'] + a['diff']:.0f} us，{a['diff']:+.0f} ±{a['sem']:.0f}（{a['diff'] / res['us']:+.1%}），{a['verdict']}，{a['blocks']} 轮{word}")
+        out.append(f"  {name}：{res['us'] + a['diff']:.0f} us，{a['diff']:+.0f} ±{a['sem']:.0f}（{a['diff'] / res['us']:+.1%}），{a['verdict']}，{a['blocks']} 轮{word}"
+                   + stall(a) + issued(res["us"] + a["diff"], a.get("host", 0), res.get("host", 0)))
     if res["gap"]:
         out += ["  " + x for x in table({n: g for n, g in res["gap"].items()}).splitlines()]
     return "\n".join(out)
+
+
+def issued(us, host, was=0):
+    """A word on the CPU where issuing a call takes it about as long as the GPU needs to run it; was: with the old version, to speak only of what got worse."""
+    if not host or host < 0.9 * us or host < 1.05 * was:
+        return ""
+    return f"；**主机下发一次 {f'{was:.0f} → ' if was else ''}{host:.0f} us**，GPU 跑一次 {us:.0f} us：不用 graph、连续调用时 GPU 要等主机"
 
 
 def clock(seconds):
@@ -92,6 +113,8 @@ def report(task, state, log):
     out = [f"# {task.goal}", "", spent(log), ""]
     if state.get("table"):
         out += ["## 现在", "", "```", table(state["table"]), "```", "", advice(state["table"]), ""]
+    if last := next((e for e in reversed(log) if e["do"] == "final" and "table" in e), None):
+        out += ["## 和最初的基线比", "", "```", last["table"], "```", ""]
     ships = [e for e in log if e["do"] == "ship" and e.get("commit")]
     if ships:
         out += [f"## 提交（{len(ships)} 次）", ""]

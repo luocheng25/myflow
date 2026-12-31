@@ -1,4 +1,4 @@
-"""mf: start (where are we), run (is this change better, or: what is this part worth), ship (no case slower: commit), status."""
+"""mf: start (where are we), run (is this change better, or: what is this part worth), ship (no case slower: commit), final (against the first baseline), status."""
 import argparse, json, os, re, subprocess, sys, time
 from pathlib import Path
 
@@ -7,7 +7,7 @@ from .gpus import Lease
 from .repo import RepoError, changed, git, outside, snapshot, tree_at
 
 CARD_LINES = 20
-SLOWER = lambda us: 0.01 if us >= 1000 else 0.02  # of a call: a case that loses this much on average over two starts of the processes stops a commit
+SLOWER = lambda us: 0.01 if us >= 1000 else 0.02  # of a call: a case that loses this much on average over three starts of the processes, surely in each, stops a commit
 FIELDS = {"goal": None, "repo": None, "cases": None, "scope": None, "adapter": "adapter.py", "python": "python3", "env": "", "gpus": 1, "dtype": "fp8", "avoid": "",
           "target": "enough", "tests": "", "push": "", "machine": {}}
 
@@ -75,12 +75,12 @@ def start(task, a):
     gaps, wrong = {}, []
 
     def say(case, r):
-        gaps.update({case: r["gap"]["old"]} if "old" in r["gap"] else {})
-        print(f"{case}  {r['us']:.0f} us，输出{'对' if r['right'] else '**错**'}（{r['word']}）", flush=True)
+        gaps.update({case: r["gap"]["old"]} if "old" in r["gap"] else {}); launches(task, case, r)
+        print(f"{case}  {r['us']:.0f} us，输出{'对' if r['right'] else '**错**'}（{r['word']}）{report.issued(r['us'], r['host'])}", flush=True)
         if not r["right"]:
             wrong.append(case)
     with Lease(task.gpus) as lease:
-        out = folder(task, "start"); old = bench.Version("old", tree_at(repo, base, task.state / "trees/old"), task, out, lease.gpus, counters(task))
+        out = task.out = folder(task, "start"); old = bench.Version("old", tree_at(repo, base, task.state / "trees/old"), task, out, lease.gpus, counters(task))
         try:
             bench.compare(task, lease, [old], a.cases or task.cases, right=("old",), split=("old",), say=say)
         finally:
@@ -100,7 +100,10 @@ def plan(task):
     rows = [["case", "必需字节", "必需 FLOPs", "FLOP/B", "受限于", "参考 us"]]
     try:
         for case in task.cases:
-            need = v.ask("need", case=case)[0]; us, limit = method.reference(need, task.machine); b, f = need.get("bytes", 0), need.get("flops", 0)
+            need = v.ask("need", case=case)[0]
+            if not need:
+                continue
+            us, limit = method.reference(need, task.machine); b, f = need.get("bytes", 0), need.get("flops", 0)
             rows.append([case, f"{b / 1e6:.1f} MB", f"{f / 1e9:.1f} G", f"{f / b:.0f}" if b else "-", limit, f"{us:.0f}"])
     finally:
         v.close(now=True)
@@ -122,9 +125,10 @@ def run(task, a):
     found = {}
 
     def say(case, r):
-        found[case] = {**r, "arms": {**found.get(case, r)["arms"], **r["arms"]}, "gap": {**r["gap"], **found.get(case, r)["gap"]}}; print(report.compared(case, r) + "\n", flush=True)
+        found[case] = {**r, "arms": {**found.get(case, r)["arms"], **r["arms"]}, "gap": {**r["gap"], **found.get(case, r)["gap"]}}; print(report.compared(case, r) + "\n", flush=True); launches(task, case, r)
     with Lease(task.gpus) as lease:
-        out, lib = folder(task, "run"), counters(task); new = tree_at(repo, commit, task.state / "trees/new"); bench.share_kernels(task, ["old", *names])
+        out, lib = folder(task, "run"), counters(task); task.out, new = out, tree_at(repo, commit, task.state / "trees/new")
+        bench.share_kernels(task, ["old", *names])
         versions = [bench.Version("old", tree_at(repo, base, task.state / "trees/old"), task, out, lease.gpus, lib)]
         fit = max(1, lease.queues()[1] // max(1, task.saved.get("queues", 1)) - 1)  # versions beside the old one that the GPUs have hardware queues for
         try:
@@ -140,6 +144,10 @@ def run(task, a):
     task.add(do="run", idea=a.idea, began=began, ended=time.time(), commit=commit, tries=tries, remove=a.remove, cases=found, found=brief(found, a.remove))
     if a.remove:
         print(f"移除后省不到 {report.WORTH:.0%} 的部分不值得为它写新 kernel 或改数据流。")
+    print(f"每个 kernel 从什么时候到什么时候、读了多少：{out}/launches.txt")
+    won = {n: [c for c, r in found.items() if r["arms"].get(n, {}).get("verdict") == "快"] for n in tries}; lost = {n: [c for c, r in found.items() if r["arms"].get(n, {}).get("verdict") == "慢"] for n in tries}
+    if best := next((n for n in tries if won[n] and not lost[n]), None):
+        print(f"{'这个写法' if best == 'new' else best} 有收益、没有变慢的 case：先 mf ship，再做下一项。")
     bad = [f"{c} {n}" for c, r in found.items() for n, x in r["arms"].items() if x["verdict"] == "失败" or x.get("right") is False]
     if bad:
         raise Stop(f"失败或输出错：{'、'.join(bad)}")
@@ -155,30 +163,16 @@ def ship(task, a):
         raise Stop(f"超出范围的改动不能提交：{'、'.join(far[:8])}。范围是 {'、'.join(task.scope)}。撤销它；确实该改的，先问用户")
     if "MF_ARM" in git(repo, "diff", base, commit):
         raise Stop("代码里还有 MF_ARM 开关。只留下要提交的写法")
-    found, again = {}, {}
-    trees = {"old": tree_at(repo, base, task.state / "trees/old"), "new": tree_at(repo, commit, task.state / "trees/new")}
-    lib = counters(task); bench.share_kernels(task, ["old", "new"])
-
-    def measure(cases, into, lease, names=("old", "new"), **kw):
-        def say(case, r):
-            into[case] = r; print(report.compared(case, r).splitlines()[1].replace("new", case, 1), flush=True)
-        out = folder(task, "ship"); versions = {n: bench.Version(n, trees[n], task, out, lease.gpus, lib) for n in names}
-        try:
-            for n in names:
-                versions[n].start()
-            bench.compare(task, lease, [versions["old"], versions["new"]], cases, ship=True, say=say, **kw)
-        finally:
-            for v in versions.values():
-                v.close()
-    loss = lambda r: r["arms"]["new"].get("diff", 0) / r["us"]
+    found, more = {}, []
     with Lease(task.gpus) as lease:
-        measure(task.cases, found, lease, right=("new",), split=("new",))
+        every(task, lease, base, commit, task.cases, found, right=("new",), split=("new",), steady=2)
         wrong = [c for c in task.cases if c not in found or found[c]["arms"]["new"]["verdict"] == "失败" or not found[c]["arms"]["new"]["right"]]
-        doubt = [c for c in found if c not in wrong and loss(found[c]) >= SLOWER(found[c]["us"])]
-        if doubt and not wrong:  # a start of the processes alone can make this much: once more, the new version started first
-            print(f"{'、'.join(doubt)} 看着慢了，重启进程再测一次："); measure(doubt, again, lease, names=("new", "old"))
-    slow = [c for c in doubt if c not in again or loss(found[c]) + loss(again[c]) >= 2 * SLOWER(found[c]["us"])]
-    record = dict(do="ship", idea=card.splitlines()[0], began=began, cases=found, card=card)
+        slow = [c for c in found if c not in wrong and slower(found[c])]
+        for names in (("new", "old"), ("old", "new")):  # a start of the processes alone can make this much: up to two more, before a case is called slower
+            if slow and not wrong:
+                print(f"{'、'.join(slow)} 看着慢了，重启进程再测一次："); more.append({}); every(task, lease, base, commit, slow, more[-1], names=names)
+                slow = [c for c in slow if c not in more[-1] or slower(found[c], *(m[c] for m in more))]
+    record = dict(do="ship", idea=card.splitlines()[0], began=began, cases=found, again=[{c: {"diff": loss(r), "verdict": r["arms"]["new"]["verdict"]} for c, r in m.items()} for m in more], card=card)
     if wrong or slow:
         task.save(); task.add(**record, ended=time.time(), found="没有提交：" + "；".join(f"{t} {'、'.join(x)}" for t, x in (("失败或输出错", wrong), ("变慢", slow)) if x))
         raise Stop((f"失败或输出错：{'、'.join(wrong)}。" if wrong else "") + (f"变慢的 case：{'、'.join(slow)}。只在有收益的 case 上启用，或者查清原因再来。" if slow else ""))
@@ -194,21 +188,73 @@ def ship(task, a):
         push(task)
 
 
+def loss(r):
+    return r["arms"]["new"].get("diff", 0) / r["us"]
+
+
+def slower(*starts):
+    """Slower in every start of the processes, and by enough on average. "看不清" is not slower: some short cases jump between two states."""
+    return all(r["arms"]["new"]["verdict"] == "慢" for r in starts) and sum(map(loss, starts)) >= len(starts) * SLOWER(starts[0]["us"])
+
+
+def every(task, lease, old, new, cases, into, names=("old", "new"), **kw):
+    """Two commits against each other; names: which of them starts first."""
+    def say(case, r):
+        into[case] = r; print(report.compared(case, r).splitlines()[1].replace("new", case, 1), flush=True); launches(task, case, r)
+    trees = {"old": tree_at(task.repo, old, task.state / "trees/old"), "new": tree_at(task.repo, new, task.state / "trees/new")}
+    task.out, lib = folder(task, "ship"), counters(task)
+    bench.share_kernels(task, names)
+    versions = {n: bench.Version(n, trees[n], task, task.out, lease.gpus, lib) for n in names}
+    try:
+        for n in names:
+            versions[n].start()
+        bench.compare(task, lease, [versions["old"], versions["new"]], cases, ship=True, say=say, **kw)
+    finally:
+        for v in versions.values():
+            v.close()
+
+
+def final(task, a):
+    """What all commits together are worth, and the repository's own tests. Every commit may have been a little slower somewhere without anybody seeing it:
+    against the first baseline it shows."""
+    began, now, found, again = time.time(), based(task), {}, {}; first = task.saved["first"]
+    if now == first:
+        raise Stop("还没有提交过，没有可比的")
+    with Lease(task.gpus) as lease:
+        every(task, lease, first, now, task.cases, found, right=("new",), steady=10)
+        print("重启进程，换个启动顺序再测一遍："); every(task, lease, first, now, task.cases, again, names=("new", "old"))
+    both = {c: (loss(found[c]) + loss(again.get(c, found[c]))) / 2 for c in found}
+    apart = {c: abs(loss(found[c]) - loss(again.get(c, found[c]))) / 2 for c in found}
+    rows = [["case", "最初 us", "现在", "变化", "两次启动差", "达成率"]] + [[c, f"{found[c]['us']:.0f}", f"{found[c]['us'] * (1 + d):.0f}", f"{d:+.1%}", f"±{apart[c]:.1%}", f"{method.reference(found[c]['need'], task.machine)[0] / (found[c]['us'] * (1 + d)):.0%}" if found[c]["need"] else "-"] for c, d in both.items()]
+    slow, wrong = [c for c in both if c in again and slower(found[c], again[c])], [c for c in task.cases if c not in found or not found[c]["arms"]["new"].get("right")]
+    task.save(); task.add(do="final", began=began, ended=time.time(), found="；".join(f"{c} {d:+.1%}" for c, d in both.items()), table=report.cells(rows))
+    print("\n" + report.cells(rows))
+    tested(task)
+    if slow or wrong:
+        raise Stop((f"输出错：{'、'.join(wrong)}。" if wrong else "") + (f"比最初慢的 case：{'、'.join(slow)}。一次次小的变慢加起来了：查清是哪次提交，补回来，或者在报告里写明代价。" if slow else ""))
+
+
 def push(task):
     if not task.push:
         raise Stop("task.json 没有写推送到哪（push: \"远端 分支\"）")
     remote, branch = task.push.split()
     if branch in ("main", "master"):
         raise Stop("不推 main")
-    if task.tests:
-        began = time.time()
-        with Lease(task.gpus):
-            r = subprocess.run(["bash", "-c", f"{f'. {task.env} && ' if task.env else ''}export PYTHONPATH={task.repo}:$PYTHONPATH && {task.tests}"], cwd=task.repo, capture_output=True, text=True)
-        last = (r.stdout.strip().splitlines() or [""])[-1]
-        task.add(do="tests", began=began, ended=time.time(), found=last[:200]); print(f"功能测试：{last}")
-        if r.returncode:
-            raise Stop(f"功能测试没过，没有推送：\n{(r.stdout + r.stderr)[-3000:]}")
+    tested(task)
     git(task.repo, "push", remote, f"HEAD:{branch}"); print(f"已推送到 {task.push}")
+
+
+def tested(task):
+    """The repository's own tests on what has been committed."""
+    if not task.tests:
+        return
+    began = time.time()
+    with Lease(task.gpus):
+        r = subprocess.run(["bash", "-c", f"{f'. {task.env} && ' if task.env else ''}export PYTHONPATH={task.repo}:$PYTHONPATH && {task.tests}"], cwd=task.repo, capture_output=True, text=True)
+    last = (r.stdout.strip().splitlines() or [""])[-1]
+    task.add(do="tests", began=began, ended=time.time(), found=last[:200]); print(f"仓库自己的测试：{last}")
+    if r.returncode:
+        raise Stop(f"仓库自己的测试没过：\n{(r.stdout + r.stderr)[-3000:]}")
 
 
 def status(task, a):
@@ -251,6 +297,11 @@ def peak(task):
         raise Stop(f"测不出这台机器的上限，可以在 task.json 里写 machine: {{\"tbps\": …, \"tflops\": …}}：\n{r.stderr[-1500:]}")
     task.machine = json.loads(m.group(1)); task.save(machine=task.machine)
     print(f"这台机器单卡（{task.dtype}）：读 {task.machine['tbps']} TB/s，稠密 GEMM {task.machine['tflops']} TFLOPS")
+
+
+def launches(task, case, r):
+    with open(task.out / "launches.txt", "a") as f:
+        f.write(report.timeline(case, r))
 
 
 def counters(task):
@@ -309,10 +360,11 @@ def main():
     p.add_argument("--try", dest="tries", nargs="+", default=[], metavar="名字", help="几个写法一起比，代码里用环境变量 MF_ARM 区分"); p.add_argument("--remove", nargs="+", default=[], metavar="名字", help="移除实验：只看时间，不查输出")
     p.add_argument("--cases", **cases)
     p = sub.add_parser("ship", help="全部 case 都对、都不慢：提交"); p.add_argument("card", help="卡片文件，它就是提交信息"); p.add_argument("--push", action="store_true", help="跑功能测试，然后推送")
+    sub.add_parser("final", help="停下来之前：全部提交加起来，和最初的基线比")
     sub.add_parser("status", help="现在的差距、移除实验、时间花在哪")
     a, task, began = ap.parse_args(), None, time.time()
     try:
-        task = Task(a.C); {"start": start, "run": run, "ship": ship, "status": status}[a.do](task, a)
+        task = Task(a.C); {"start": start, "run": run, "ship": ship, "final": final, "status": status}[a.do](task, a)
     except (Stop, bench.Failure, RepoError) as e:
         print(f"\nmf {a.do}：{e}", file=sys.stderr)
         if task and not task.added and time.time() - began > 5:  # time went into it: it belongs to the history

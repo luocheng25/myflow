@@ -38,6 +38,12 @@ class Method(unittest.TestCase):
         one = method.gap(500, 480, {"bytes": 1.5e9}, [("call", 3e9, 0)], [[(False, 0, 480)]], self.MI325X)
         self.assertAlmostEqual(sum(one["parts"].values()), 500 - one["ref"], places=6); self.assertAlmostEqual(one["bytes"], 2)
 
+    def test_gap_of_overlapping_gemms(self):
+        """Down starts on a side stream while Gate/Up is still at work: both are main GEMMs, the time they share counts once."""
+        work, times = [("up", 1e9, 1e12), ("down", 1e9, 1e12), ("sum", 0, 0)], [[(False, 0, 1000), (True, 800, 1900), (False, 1900, 2000)]]
+        g = method.gap(2000, 2000, {"bytes": 2e9, "flops": 2e12}, work, times, self.MI325X)["parts"]
+        self.assertAlmostEqual(g["outside"], 100); self.assertAlmostEqual(g["slow"], 1900 - 2 * method.full_speed(1e9, 1e12, self.MI325X))
+
     def test_verdict(self):
         v = method.verdict
         self.assertIsNone(v([-50, -50], 1000)); self.assertEqual(v([-50, -48, -52], 1000), "快"); self.assertEqual(v([12, 13, 12], 1000), "慢")
@@ -83,6 +89,7 @@ class Toy(unittest.TestCase):
         self.assertIn("已提交", self.mf("ship", str(self.dir / "card.md")))
         said = self.git("log", "-1", "--format=%B"); self.assertTrue(said.startswith("权重只读一遍")); self.assertRegex(said, r"16：\d+ → \d+ us（-\d"); self.assertIn("多做的功", said)
         self.assertEqual(self.git("status", "--porcelain"), "")
+        self.assertRegex(self.mf("final"), r"16 +\d+ +\d+ +-4\d\.\d%"); self.assertIn("gemm", next((self.dir / ".mf/runs").glob("*run*/launches.txt")).read_text())
         out = self.mf("status"); self.assertIn("mf 运行", out)
         page = (self.dir / "report.md").read_text(); self.assertIn("权重只读一遍", page); self.assertIn("去掉 nosum", page)
 
@@ -98,11 +105,26 @@ class Toy(unittest.TestCase):
         out = self.mf("ship", str(self.dir / "card.md"), ok=False); self.assertIn("重启进程再测一次", out); self.assertIn("变慢的 case：400", out)
         self.assertEqual(self.git("log", "--format=%s"), "first")
 
+    def test_guarded_case(self):
+        """Another model that shares the code: no row in the table, but it must not get slower."""
+        for name, old, new in (("adapter.py", "        rows = int(case)\n", '        if ":" in case:\n            return {}\n        rows = int(case)\n'), ("adapter.py", "self.rows = int(case)", 'self.rows = int(case.split(":")[-1])'),
+                               ("task.json", '"400"]', '"400", "flash:50"]')):
+            f = self.dir / name; s = f.read_text(); self.assertIn(old, s); f.write_text(s.replace(old, new))
+        self.assertIn("flash:50", self.mf("start")); self.assertNotIn("flash:50", json.loads((self.dir / ".mf/state.json").read_text())["table"])
+        self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.edit("+ rows", "+ (400 if rows == 50 else rows)")
+        self.assertIn("变慢的 case：flash:50", self.mf("ship", str(self.dir / "card.md"), ok=False)); self.assertEqual(self.git("log", "--format=%s"), "first")
+
     def test_failures_end_at_once(self):
         self.mf("start")
         for code, says in (("raise ValueError('boom')", "boom"), ("import os; os._exit(3)", "进程退出")):
             self.git("checkout", "-q", "kernel.py"); self.edit('    launch("sum", 100)', f"    {code}")
             began = time.time(); self.assertIn(says, self.mf("run", "坏的", "--cases", "16", ok=False)); self.assertLess(time.time() - began, 20)
+
+    def test_race(self):
+        """Right most of the time is not right."""
+        self.mf("start"); self.edit("    return [rows * k for k in range(4)]", "    launch.n = getattr(launch, 'n', 0) + 1\n    return [rows * k + (launch.n % 50 == 49) for k in range(4)]")
+        self.edit("def layer(rows):", "count = [0]\n\n\ndef layer(rows):\n    count[0] += 1"); self.edit("launch.n = getattr(launch, 'n', 0) + 1\n    ", ""); self.edit("launch.n % 50 == 49", "count[0] % 50 == 49")
+        self.assertIn("输出和第一次不同", self.mf("run", "偶尔错", "--cases", "16", ok=False))
 
     def test_hang(self):
         self.mf("start"); f = self.dir / ".mf/state.json"; s = json.loads(f.read_text()); s["took"] = {k: 0.1 for k in s["took"]}; f.write_text(json.dumps(s))

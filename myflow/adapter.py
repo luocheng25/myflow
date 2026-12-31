@@ -8,8 +8,9 @@ COUNTERS = (("TCC_EA0_RDREQ", "TCC_EA0_RDREQ_32B"), ("TCC_BUBBLE",),  # reads be
 
 
 class Adapter:
-    sets = 1       # sets of inputs that call(i) goes through (i % sets): random routes, seeds, ...
+    sets = 1       # sets of inputs (best with weights of their own) that call(i) goes through (i % sets): random routes, seeds, ...
     cpu = False    # no GPU: calls are timed by the wall clock (examples/toy)
+    exact = True   # the same inputs give the same bits every time; False where they need not (atomic sums of floats)
     rank, world, device = 0, 1, None  # with more than one GPU torch.distributed is up before setup()
 
     def setup(self):
@@ -17,7 +18,8 @@ class Adapter:
 
     def need(self, case):
         """The least one GPU has to do for a call: {"bytes": read from HBM, every byte once, "flops": without padding, "link_us": on one link}.
-        Arithmetic only: `mf start --plan` asks for it before there is any code."""
+        Arithmetic only: `mf start --plan` asks for it before there is any code. {}: a case that is only guarded (another model that shares the code):
+        it has to stay right and must not get slower."""
         return {}
 
     def case(self, case):
@@ -33,14 +35,16 @@ class Adapter:
         raise NotImplementedError
 
     def between(self):
-        """Before every call: lets the GPUs start together."""
+        """Before every call, not timed: reads 512 MB, so that the call does not find in the caches what the last one left there (in a model other layers run
+        in between), then lets the GPUs start together. Written instead of read, they would slow the call down: by up to 15 % on a MI325X."""
+        if self.cpu:
+            return
+        import torch
+        if not hasattr(self, "_other"):
+            self._other, self._tick = torch.zeros(1 << 27, device=self.device), torch.ones(1, device=self.device)
+        self._other.sum()
         if self.world > 1:
-            self._tick = getattr(self, "_tick", None)
-            if self._tick is None:
-                import torch
-                self._tick = torch.ones(1, device=self.device)
-            import torch.distributed as dist
-            dist.all_reduce(self._tick)
+            torch.distributed.all_reduce(self._tick)
 
     def hook(self, around):
         """Have every kernel launch of the code go through around(launch, name): launch() does it, its result has to be returned. Without a hook a call
@@ -77,27 +81,33 @@ class _Rank:
         a.hook(around)
 
     def case(self, case):
-        """Inputs and compiling; how long a call takes."""
+        """Inputs and the first calls, which compile; how long a call takes, and how long the CPU to issue one: it can be the slower of the two in a short case."""
         self.a.case(case)
         for i in range(max(3, self.a.sets)):
             self._call(i); self._sync()
-        us = [self._us(*x) for x in self._timed(10)]
-        return {"us": st.median(us[3:])}
+        us = st.median([self._us(*x) for x in self._timed(10)][3:])
+        return {"us": us, "host": 0 if self.a.cpu or us > 1000 else st.median(self._issue(20) for _ in range(9))}
 
-    def block(self, calls, repeat):
-        """us of sustained calls, one by one; the first third settles the clocks."""
-        marks = self._timed(calls, repeat)
+    def block(self, calls):
+        """us of every single call; the first third settles the clocks."""
+        marks = self._timed(calls)
         self._sync()
-        return {"us": [round(self._us(*x) / repeat, 3) for x in marks][calls // 3 :]}
+        return {"us": [round(self._us(*x), 3) for x in marks][calls // 3 :]}
 
-    def check(self, against):
-        """A digest of the outputs, so that two versions can be compared bit by bit; against: also whether they are right."""
-        outs, h = [], hashlib.sha1()
+    def check(self, against, again=0):
+        """A digest of the outputs, so that two versions can be compared bit by bit; against: also whether they are right, and whether they stay the same
+        in `again` more calls: a race shows only now and then. Every other round of them follows without a pause, as in a model."""
+        outs, h, off = [], hashlib.sha1(), 0
         for i in range(self.a.sets):
             self.a.between(); y = self.a.call(i); outs.append(y.clone() if hasattr(y, "clone") else y)
             h.update(self._bytes(y) if hasattr(y, "clone") else repr(y).encode())
         ok, word = self.a.right(outs) if against else (True, "")
-        return {"ok": bool(ok), "word": str(word), "digest": h.hexdigest()}
+        for i in range(again if self.a.exact else 0):
+            if i // self.a.sets % 2:
+                self.a.between()
+            y, was = self.a.call(i), outs[i % self.a.sets]
+            off = off + ((y != was).any().int() if hasattr(y, "clone") else int(y != was))  # on the GPU: nothing waits
+        return {"ok": bool(ok) and not int(off), "word": f"连续调用 {again} 次，{int(off)} 次输出和第一次不同（竞争？）" if int(off) else str(word), "digest": h.hexdigest()}
 
     def work(self):
         """[(launch, bytes, FLOPs)] of a call: the counters are read between its launches, the GPU idle at each read. Only the process with MF_COUNTERS
@@ -158,6 +168,13 @@ class _Rank:
     def _call(self, i):
         self.a.between(); self.a.call(i)
 
+    def _issue(self, n):
+        """us of the CPU for one of n calls in a row: few enough that the GPU's queues never fill."""
+        self._sync(); t = time.perf_counter()
+        for i in range(n):
+            self.a.call(i)
+        return (time.perf_counter() - t) / n * 1e6
+
     def _watched(self, watch, i):
         self.watch = watch
         try:
@@ -165,13 +182,10 @@ class _Rank:
         finally:
             self.watch = None
 
-    def _timed(self, calls, repeat=1):
+    def _timed(self, calls):
         marks = []
         for i in range(calls):
-            self.a.between(); a = self._mark()
-            for _ in range(repeat):
-                self.a.call(i)
-            marks.append((a, self._mark()))
+            self.a.between(); a = self._mark(); self.a.call(i); marks.append((a, self._mark()))
         return marks
 
     def _stream(self):

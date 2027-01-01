@@ -69,6 +69,7 @@ case  受限于  实测 us  参考  达成率   线  多做的功  GEMM 慢  GEM
 | [myflow/gpus.py](myflow/gpus.py)、[repo.py](myflow/repo.py)、[report.py](myflow/report.py)、[peak.py](myflow/peak.py) | 占卡、git、打印、测本机上限 |
 | [docs/](docs) | 适配脚本；带宽、算力两份优化清单 |
 | [knowledge/](knowledge) | 以前踩过的坑，每张卡片一条 |
+| [opt_myflow.md](opt_myflow.md) | myflow 自己的优化目标和过程，只追加 |
 
 测试：`python3 -m unittest tests/test_mf.py`（不需要 GPU，约 3 分钟）。
 

@@ -2,7 +2,7 @@
 No version can change another one. Two versions never run at the same time: kernels that wait for other GPUs would lock each other out. Every start of the
 processes has its own luck with memory and queues: two copies of the same code differ by 1-2 %, now and then by 5 % where a call takes about a millisecond,
 however small the error within a start is."""
-import json, os, queue, random, shutil, signal, socket, statistics as st, subprocess, threading, time
+import json, os, queue, random, shutil, signal, statistics as st, subprocess, tempfile, threading, time
 from pathlib import Path
 
 from . import method
@@ -22,9 +22,8 @@ class Version:
     def __init__(self, name, tree, task, run_dir, gpus, counters, arm=""):
         self.name, self.task, self.log, self.dead, self.up = name, task, Path(run_dir) / f"{name}.log", "", False
         self.world, self.lines, self.procs = len(gpus), queue.Queue(), []
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        env = {**os.environ, "MF_WORLD": str(self.world), "MF_PORT": str(port), "MF_CACHE": str(Path(task.state) / f"cache{task.place}" / name), "MF_ARM": arm}
+        self.store = tempfile.mktemp(prefix="mf-", suffix=".store")  # where the processes find each other: a port could be taken before they get it
+        env = {**os.environ, "MF_WORLD": str(self.world), "MF_STORE": self.store, "MF_CACHE": str(Path(task.state) / f"cache{task.place}" / name), "MF_ARM": arm}
         if not arm:
             del env["MF_ARM"]
         first = f". {task.env} >/dev/null && " if task.env else ""
@@ -76,14 +75,14 @@ class Version:
                     p.send_signal(signal.SIGUSR1); time.sleep(0.2)  # one after the other: they share the log
             self.close(now=True)
             why = "\n".join(f"GPU {r}: {t.strip().splitlines()[-1]}\n{t.strip()[-1500:]}" for r, t in sorted(wrong.items())[:1]) or f"{do} 超过 {limit:.0f} 秒没有回答（卡死，或者比以往慢 3 倍以上）"
-            self.dead = f"{self.name} 在 {do} {kw.get('case', '')} 失败：{why}\n日志 {self.log} 的末尾：\n{self.tail()}"
+            self.dead = f"{self.name} 在 {' '.join(filter(None, (do, kw.get('case'), kw.get('setting'))))} 失败：{why}\n日志 {self.log} 的末尾：\n{self.tail()}"
             raise Failure(self.dead)
         self.task.took(do, time.time() - began)
         return [got[r] for r in range(self.world)]
 
     def tail(self, lines=12):
         text = self.log.read_text(errors="replace").splitlines() if self.log.exists() else []
-        return "\n".join(x[:300] for x in text[-lines:])
+        return "\n".join(x[:300] for x in [*[x for x in text[:-lines] if "Memory Fault Error" in x][:1], *text[-lines:]])
 
     def close(self, now=False):
         for p in self.procs:
@@ -101,6 +100,7 @@ class Version:
                 except ProcessLookupError:
                     pass
                 p.wait()
+        Path(self.store).unlink(missing_ok=True)
 
 
 def share_kernels(task, names):
@@ -165,7 +165,7 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, ste
         res = out[case] = {"need": need, "us": st.mean(us[old]), "worst": worst[old], "host": host[old], "arms": {}, "gap": {}}
         ref = old.ask("check", against=old.name in right, again=again if old.name in right else 0) if old.name in right or any(v.name in right for v in rough) else None
         if old.name in right:
-            res["right"], res["word"] = _judged(ref)
+            res["right"], res["word"] = judged(ref)
         for v in versions[1:]:
             if v.dead or v not in us or len(us[v]) < 2:
                 res["arms"][v.name] = {"verdict": "失败", "why": v.dead or "没有测到"}
@@ -173,7 +173,7 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, ste
             d = [a - b for a, b in zip(us[v], us[old])]
             x = res["arms"][v.name] = {"diff": st.mean(d), "sem": st.stdev(d) / len(d) ** 0.5, "blocks": len(d), "verdict": said.get(v, "看不清"), "worst": worst[v], "host": host[v]}
             if v.name in right and (c := _try(v, old, lambda: v.ask("check", against=True, again=again))):
-                (x["right"], x["word"]), x["same"] = _judged(c), [q["digest"] for q in c] == [q["digest"] for q in ref]
+                (x["right"], x["word"]), x["same"] = judged(c), [q["digest"] for q in c] == [q["digest"] for q in ref]
         for v in [v for v in versions if v.name in split and not v.dead and v in us and need]:
             call = res["us"] + res["arms"].get(v.name, {}).get("diff", 0.0)
             work = [w for w in _try(v, old, lambda: v.ask("work")) or () if w]
@@ -195,15 +195,19 @@ def scan(make, lease, settings, cases, say):
             us, rough = {}, None
             for s in ("", *(s for s in settings if s not in bad)):
                 try:
-                    if s == "" or v.dead:
-                        v = make() if v.dead else v; v.start(); v.ask("case", case=case)
-                    r = v.ask("case", case=case, setting=s); rough, us[s] = rough or r[0]["us"], []
+                    fresh = v.dead
+                    if fresh:
+                        v = make()
+                    v.start()
+                    if fresh and s:
+                        v.ask("case", case=case, setting="")
+                    r = v.ask("case", case=case, setting=s, inputs=s == ""); rough, us[s] = rough or r[0]["us"], []
                 except Failure as e:
                     if s == "":
                         raise
                     bad.add(s); print(f"  {s} 在 {case} 上失败，后面不再试：{str(e).splitlines()[0][:200]}", flush=True)
             if v.dead:
-                v = make(); v.start(); v.ask("case", case=case)
+                v = make(); v.start(); v.ask("case", case=case, setting="")
             lease.settled(); calls = int(min(1000, max(30, 0.4e6 / rough)))
             for k in range(8):
                 if k >= 3 and all(max(x) - min(x) < 0.02 * min(x) for x in us.values()):
@@ -224,7 +228,7 @@ def _mean(rows):
     return {k: round(st.mean(r[k] for r in rows)) for k in rows[0]} if rows else {}
 
 
-def _judged(answers):
+def judged(answers):
     """(right on every GPU?, the words of a GPU where it is not, else of the first)."""
     bad = [(g, x) for g, x in enumerate(answers) if not x["ok"]]
     return not bad, f"GPU {bad[0][0]}：{bad[0][1]['word']}" if bad else answers[0]["word"]

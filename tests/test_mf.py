@@ -5,7 +5,7 @@ from unittest import mock
 
 HOME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HOME))
-from myflow import gpus, method  # noqa: E402
+from myflow import cli, gpus, method  # noqa: E402
 
 CARD = """权重只读一遍
 改前  gemm(读 2 遍权重); sum
@@ -73,6 +73,7 @@ class Toy(unittest.TestCase):
         shutil.copy(HOME / "examples/toy/kernel.py", self.repo)
         self.git("init", "-q", "-b", "main"); self.git("config", "user.name", "t"); self.git("config", "user.email", "t@t"); self.git("add", "-A"); self.git("commit", "-qm", "first")
         (self.dir / "card.md").write_text(CARD); os.environ["MF_COPILOT"] = "/bin/echo"  # stands for a command line that is there and answers
+        os.environ.pop("COPILOT_AGENT_SESSION_ID", None)  # the chat that runs these tests has nothing to do with them
 
     def tearDown(self):
         shutil.rmtree(self.dir)
@@ -109,6 +110,17 @@ class Toy(unittest.TestCase):
     def test_scan(self):
         self.mf("start"); out = self.mf("scan", "1", "3", "x", "--cases", "16"); self.assertRegex(out, r"16 +\d+ +-4\d\.\d%\* +\+4\d\.\d% +失败"); self.assertIn("x 在 16 上失败", out)
 
+    def test_seen_before_it_costs_anything(self):
+        """A name that is nowhere, and a line that Python does not understand: no process is started for them."""
+        self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1 + nowhere"); began = time.time(); self.assertIn("没有定义的名字：nowhere", self.mf("run", "写错", ok=False))
+        self.edit("1 + nowhere", "1 +"); self.assertIn("语法错", self.mf("scan", "1", ok=False)); self.assertLess(time.time() - began, 5)
+
+    def test_left_over(self):
+        """A call that is wrong only behind one of another size: measuring calls the same size again and again and does not see it."""
+        self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.edit("def layer(rows):", "last = [0]\n\n\ndef layer(rows):\n    other, last[0] = last[0] not in (0, rows), rows")
+        self.edit("    return [rows * k for k", "    return [rows * k + other for k"); self.assertIn("输出对", self.mf("run", "换尺寸就错", "--cases", "16")); self.mf("ship", str(self.dir / "card.md"))
+        self.assertIn("换着尺寸跑", self.mf("final", ok=False))
+
     def test_two_at_once(self):
         """Each has its own copy of the code, and neither undoes what the other saves."""
         self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16"); slow = threading.Thread(target=self.mf, args=("scan", *"1345678")); slow.start(); time.sleep(2)
@@ -131,8 +143,15 @@ class Toy(unittest.TestCase):
     def test_fails_when_measured_again(self):
         """A version that crashes only in the second start of the last check does not pass it."""
         self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.edit("import time", "import os, time")
-        self.edit("def layer(rows):", f"if os.path.exists('{self.dir}/seen') and len(open('{self.dir}/seen').read()) > 1:\n    raise ValueError('second start')\nopen('{self.dir}/seen', 'a').write('x')\n\n\ndef layer(rows):")
-        self.mf("run", "第三次启动才崩", "--cases", "16"); self.mf("ship", str(self.dir / "card.md")); self.assertIn("new 在 setup  失败：GPU 0: ValueError: second start", self.mf("final", ok=False))
+        self.edit("def layer(rows):", f"if os.path.exists('{self.dir}/seen') and len(open('{self.dir}/seen').read()) > 2:\n    raise ValueError('second start')\nopen('{self.dir}/seen', 'a').write('x')\n\n\ndef layer(rows):")
+        self.mf("run", "第四次启动才崩", "--cases", "16"); self.mf("ship", str(self.dir / "card.md")); self.assertIn("new 在 setup 失败：GPU 0: ValueError: second start", self.mf("final", ok=False))
+
+    def test_tests_that_hang(self):
+        """The repository's tests wait for each other for ever: they are stopped, and what they said is shown."""
+        d = json.loads((self.dir / "task.json").read_text()); (self.dir / "task.json").write_text(json.dumps({**d, "tests": "echo one failed; sleep 99"})); began = time.time()
+        with mock.patch.object(cli, "TESTS", 1), self.assertRaises(cli.Stop) as got:
+            cli.tested(cli.Task(str(self.dir)))
+        self.assertIn("one failed", str(got.exception)); self.assertIn("没跑完", str(got.exception)); self.assertLess(time.time() - began, 20)
 
     def test_guarded_case(self):
         """Another model that shares the code: no row in the table, but it must not get slower."""
@@ -186,7 +205,7 @@ if do == "done": mf("note", "晨报：都做完了"); mf("keep", "--stop")
 
 class Keep(Toy):
     """Who goes on when the chat falls silent."""
-    test_whole_flow = test_refusals = test_failures_end_at_once = test_race = test_hang = test_guarded_case = test_fails_when_measured_again = None
+    test_whole_flow = test_refusals = test_failures_end_at_once = test_race = test_hang = test_guarded_case = test_fails_when_measured_again = test_left_over = test_seen_before_it_costs_anything = test_tests_that_hang = None
 
     def night(self, *plan, until):
         (self.dir / "session-state/chat").mkdir(parents=True); (self.dir / "session-state/chat/events.jsonl").write_text('{"data": {"selectedModel": "m", "reasoningEffort": "max"}}\n')
@@ -196,6 +215,19 @@ class Keep(Toy):
         while time.time() < end and not (page.exists() and until in page.read_text()):
             time.sleep(0.3)
         text = page.read_text(); self.assertIn(until, text); return text, (self.dir / "launches").read_text().splitlines()
+
+    def test_told_or_only_thought(self):
+        """The diagnosis, a card, a question: told when a message of the chat has them, not when a command has printed them."""
+        f = self.dir / "session-state/chat/events.jsonl"; f.parent.mkdir(parents=True); f.write_text("")
+        env = {"COPILOT_HOME": str(self.dir), "COPILOT_AGENT_SESSION_ID": "chat"}; os.environ.update(env); self.addCleanup(lambda: [os.environ.pop(k, None) for k in env])
+
+        def say(text):
+            with open(f, "a") as out:
+                out.write(json.dumps({"type": "assistant.message", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 1)), "data": {"content": text}}) + "\n")
+        self.mf("start"); self.assertIn("目标、诊断和打算", self.mf("status")); say("目标和打算" * 40)
+        self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16"); self.assertNotIn("还没告诉用户", self.mf("ship", str(self.dir / "card.md")))
+        self.mf("note", "--ask", "两条队列：建议做，快 2%"); out = self.mf("status"); self.assertNotIn("诊断和打算", out); self.assertIn("卡片：权重只读一遍", out); self.assertIn("要他决定的：两条队列", out)
+        say("**权重只读一遍**\n改前…"); say("【等你决定】两条队列：建议做，快 2%"); self.assertNotIn("还没告诉用户", self.mf("status"))
 
     def test_takes_over_until_done(self):
         """Silence, a launch that hangs, two without a network, one that works, one that finishes: then nobody is launched any more."""

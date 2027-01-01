@@ -1,5 +1,5 @@
 """The few things mf does with git: a snapshot of what is being worked on, clean trees to run versions from, and what was changed where."""
-import fnmatch, os, shutil, subprocess, tempfile
+import builtins, fnmatch, os, shutil, subprocess, symtable, tempfile
 from pathlib import Path
 
 
@@ -39,6 +39,22 @@ def tree_at(repo, commit, path):
 
 def changed(repo, old, new):
     return [x for x in git(repo, "diff", "--name-only", old, new).splitlines() if x]
+
+
+def undefined(text):
+    """Names that a module uses and has nowhere. Python finds them when it gets there: with the processes up, or a kernel half built."""
+    have, used = {*dir(builtins), "__file__", "__path__"}, set()
+
+    def see(table, top=False):
+        for s in table.get_symbols():
+            if (top or s.is_global()) and (s.is_assigned() or s.is_imported() or s.is_namespace()):
+                have.add(s.get_name())
+            elif (top or s.is_global()) and s.is_referenced():
+                used.add(s.get_name())
+        for t in table.get_children():
+            see(t)
+    see(symtable.symtable(text, "<code>", "exec"), True)
+    return [] if " import *" in text else sorted(used - have)
 
 
 def outside(files, scope):

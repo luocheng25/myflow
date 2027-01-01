@@ -1,13 +1,14 @@
 """mf: start (where are we), run (is this change better, or: what is this part worth), scan (which of the numbers it has is best where), ship (commit what run has measured), final (every case against the first
 baseline), status, note (for whoever reads on), keep (who goes on when the chat falls silent)."""
-import argparse, contextlib, fcntl, json, os, re, subprocess, sys, time
+import argparse, contextlib, fcntl, json, os, random, re, signal, subprocess, sys, time
 from pathlib import Path
 
 from . import bench, keep, method, report
 from .gpus import Lease
-from .repo import RepoError, changed, git, outside, snapshot, tree_at
+from .repo import RepoError, changed, git, outside, snapshot, tree_at, undefined
 
 CARD_LINES = 20
+TESTS = float(os.environ.get("MF_TESTS", 3600))  # s that the repository's own tests may take
 MOVED = 0.02  # a change worth a line in a card: less than this can be the luck of a start
 SLOWER = lambda us: 0.01 if us >= 1000 else 0.02  # of a call: a case that loses this much on average over the starts of the processes stops a commit
 FIELDS = {"goal": None, "repo": None, "cases": None, "scope": None, "adapter": "adapter.py", "python": "python3", "env": "", "gpus": 1, "dtype": "fp8", "avoid": "",
@@ -72,7 +73,7 @@ class Task:
     def add(self, **kw):
         self.added = True
         with open(self._file("log.jsonl"), "a") as f:
-            f.write(json.dumps({**kw, "clock": {k: round(v, 1) for k, v in self.clock.items()}}, ensure_ascii=False) + "\n")
+            f.write(json.dumps({**kw, "clock": {k: round(v, 1) for k, v in self.clock.items()}, "chat": os.environ.get("COPILOT_AGENT_SESSION_ID", "")}, ensure_ascii=False) + "\n")
         (self.folder / "report.md").write_text(report.report(self, self.saved, self.log()))
 
     def limit(self, do):
@@ -144,7 +145,7 @@ def run(task, a):
         raise Stop(f"改动里没有 {'、'.join(lost)} 这个名字。几个写法放在一起试时，代码里用 os.environ.get(\"MF_ARM\") == \"{lost[0]}\" 区分；拼错的名字测出来只会是原版")
     if "MF_ARM" in diff and not arms:
         raise Stop("代码里有 MF_ARM 开关，但没有说要测哪个：mf run --try 名字 … 或 --remove 名字 …")
-    names = arms or ["new"]; tries = a.tries or ([] if arms else ["new"])
+    readable(repo, base, commit); names = arms or ["new"]; tries = a.tries or ([] if arms else ["new"])
     cases = a.cases or report.focus(task.saved["table"]) or task.cases[-1:]
     found = {}
 
@@ -179,7 +180,7 @@ def run(task, a):
 
 def scan(task, a):
     """Which of the numbers the code already has - a row of its tables, a tile, a constant - is the best one where? The adapter's setting() switches them."""
-    began, found, letters = time.time(), {}, [chr(65 + k) for k in range(len(a.settings))]; commit = snapshot(task.repo, "mf scan"); os.environ["MF_SCAN"] = "1"
+    began, found, letters = time.time(), {}, [chr(65 + k) for k in range(len(a.settings))]; commit = snapshot(task.repo, "mf scan"); readable(task.repo, based(task), commit); os.environ["MF_SCAN"] = "1"
     print("\n".join(f"{x}  {s}" for x, s in zip(letters, a.settings)) + "\n", flush=True)
 
     def say(case, us):
@@ -264,6 +265,7 @@ def final(task, a):
     if now == first:
         raise Stop("还没有提交过，没有可比的")
     with task.at_work(Lease(task.gpus)) as lease:
+        odd(task, lease, now)
         every(task, lease, first, now, task.cases, found, right=("new",), steady=10)
         print("重启进程，换个启动顺序再测一遍："); every(task, lease, first, now, task.cases, again, names=("new", "old"))
     both = {c: (loss(found[c]) + loss(again.get(c, found[c]))) / 2 for c in found}
@@ -280,9 +282,26 @@ def final(task, a):
         push(task)
 
 
+def odd(task, lease, commit):
+    """What measuring does not see: an access past a buffer, and a call that depends on the one before it. Every case twice, the second time in any order."""
+    out = folder(task, "odd"); tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); os.environ["MF_FENCE"] = "1"
+    v = bench.Version("new", tree, task, out, lease.gpus, None); del os.environ["MF_FENCE"]
+    try:
+        v.start()
+        for case in [*task.cases, *random.Random(0).sample(task.cases, len(task.cases))]:
+            ok, word = bench.judged(v.ask("odd", case=case))
+            if not ok:
+                raise Stop(f"{case}：{word}（缓冲贴着内存末尾放、换着尺寸跑）")
+    finally:
+        v.close()
+    print("缓冲贴着内存末尾放、换着尺寸跑：没有越界，输出都对")
+
+
 def note(task, a):
     """A line for whoever reads on: what is being done, why, what comes next; --ask: what the user has to decide; --settled: what he decided."""
     task.add(do="ask" if a.ask else "settled" if a.settled else "note", idea=" ".join(a.text), began=time.time(), ended=time.time())
+    if a.ask:
+        print(f"把这段原样发给用户：\n【等你决定】{' '.join(a.text)}")
 
 
 def night(task, a):
@@ -316,11 +335,16 @@ def tested(task):
     began = time.time()
     with Lease(task.gpus, most=True) as lease:
         see = f"HIP_VISIBLE_DEVICES={','.join(map(str, lease.gpus))}" if task.gpus else ""
-        r = subprocess.run(["bash", "-c", f"{f'. {task.env} && ' if task.env else ''}export PYTHONPATH={task.repo}:$PYTHONPATH {see} && {task.tests}"], cwd=task.repo, capture_output=True, text=True)
-    last = (r.stdout.strip().splitlines() or [""])[-1]
+        p = subprocess.Popen(["bash", "-c", f"{f'. {task.env} && ' if task.env else ''}export PYTHONPATH={task.repo}:$PYTHONPATH {see} && {task.tests}"],
+                             cwd=task.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        try:
+            said = p.communicate(timeout=TESTS)[0]
+        except subprocess.TimeoutExpired:  # tests with a process per GPU often wait for each other for ever once one has failed
+            os.killpg(p.pid, signal.SIGKILL); said = p.communicate()[0] + f"\n{TESTS / 60:.0f} 分钟没跑完，停掉了（卡住？）"
+    last = (said.strip().splitlines() or [""])[-1]
     task.add(do="tests", began=began, ended=time.time(), found=last[:200]); print(f"仓库自己的测试：{last}")
-    if r.returncode:
-        raise Stop(f"仓库自己的测试没过：\n{(r.stdout + r.stderr)[-3000:]}")
+    if p.returncode:
+        raise Stop(f"仓库自己的测试没过：\n{said[-3000:]}")
 
 
 def status(task, a):
@@ -342,6 +366,17 @@ def status(task, a):
 
 
 # ---- helpers
+def readable(repo, base, commit):
+    """Before any GPU is taken: does Python understand what was changed?"""
+    for f in changed(repo, base, commit):
+        if f.endswith(".py") and git(repo, "ls-tree", commit, "--", f):
+            try:
+                if lost := undefined(git(repo, "show", f"{commit}:{f}")):
+                    raise Stop(f"{f} 用了没有定义的名字：{'、'.join(lost)}")
+            except SyntaxError as e:
+                raise Stop(f"{f} 第 {e.lineno} 行语法错：{e.msg}")
+
+
 def based(task):
     if not task.saved.get("base"):
         raise Stop("还没有基线：先 mf start")
@@ -424,7 +459,7 @@ def brief(found, removed):
 def main():
     ap = argparse.ArgumentParser(prog="mf", description="GPU kernel 优化：找差距 → 估值 → 改 → 比 → 提交。说明见 README.md")
     ap.add_argument("-C", default=".", metavar="目录", help="任务目录（有 task.json 的那个），默认当前目录")
-    sub = ap.add_subparsers(dest="do", required=True); cases = dict(type=lambda t: t.split(","), metavar="a,b", help="只测这些 case")
+    sub = ap.add_subparsers(dest="do", required=True); cases = dict(type=lambda t: t.split(","), nargs="+", metavar="a,b", help="只测这些 case，逗号或空格隔开")
     p = sub.add_parser("start", help="记下基线，扫全部 case：离参考时间多远，差在哪里"); p.add_argument("--plan", action="store_true", help="只算参考时间，还没有代码时用"); p.add_argument("--cases", **cases)
     p = sub.add_parser("run", help="改动和原版比；或者去掉一部分，看它值多少"); p.add_argument("idea", help="一句话：试什么，为什么")
     p.add_argument("--try", dest="tries", nargs="+", default=[], metavar="名字", help="几个写法一起比，代码里用环境变量 MF_ARM 区分"); p.add_argument("--remove", nargs="+", default=[], metavar="名字", help="移除实验：只看时间，不查输出")
@@ -436,6 +471,7 @@ def main():
     p = sub.add_parser("note", help="记一行：在做什么、为什么、接下来"); p.add_argument("text", nargs="+"); p.add_argument("--ask", action="store_true", help="要用户决定的事：建议、依据、代价"); p.add_argument("--settled", action="store_true", help="用户定了：前面 --ask 的都了结")
     p = sub.add_parser("keep", help="聊天没动静了（断网、关窗口、卡死），由服务器上的另一个会话接着做"); p.add_argument("--hours", type=float, default=14, help="管多久，默认 14 小时"); p.add_argument("--stop", action="store_true", help="把活接回来")
     a, task, began = ap.parse_args(), None, time.time()
+    a.cases = [c for part in getattr(a, "cases", None) or () for c in part if c]
     try:
         task = Task(a.C)
         if a.do in ("start", "run", "scan", "ship", "final") and keep.on_duty(task):
@@ -444,6 +480,8 @@ def main():
         {"start": start, "run": run, "scan": scan, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
         if wait:
             wrong = wait(); task.save(ready=not wrong); print(f"\n{wrong}\n这句要告诉用户。" if wrong else "", end="\n" if wrong else "")
+        if a.do != "keep" and (quiet := keep.unsaid(task, began)):
+            print("\n**还没告诉用户**：聊天里找不到，写在思考里、记在 mf note 里都不算。现在原样发出去：\n" + "\n".join(f"- {x}" for x in quiet))
     except (Stop, bench.Failure, RepoError) as e:
         print(f"\nmf {a.do}：{e}", file=sys.stderr)
         if task and not task.added and time.time() - began > 5:  # time went into it: it belongs to the history

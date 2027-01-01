@@ -64,7 +64,7 @@ class _Rank:
     """Answers mf's jobs on one GPU."""
 
     def __init__(self, a):
-        self.a, self.watch, self.ready, self.hooked, self.hw = a, None, False, False, None
+        self.a, self.watch, self.ready, self.hooked, self.hw, self.seen = a, None, False, False, None, {}
 
     # ---- jobs
     def need(self, case):
@@ -77,7 +77,7 @@ class _Rank:
             a.device = torch.device("cuda", a.rank % torch.cuda.device_count())
             torch.cuda.set_device(a.device)
             if a.world > 1:
-                torch.distributed.init_process_group("nccl", init_method=f"tcp://127.0.0.1:{os.environ['MF_PORT']}", rank=a.rank, world_size=a.world)
+                torch.distributed.init_process_group("nccl", init_method=f"file://{os.environ['MF_STORE']}", rank=a.rank, world_size=a.world)
         a.setup()
 
         def around(launch, name):
@@ -85,10 +85,13 @@ class _Rank:
             return self.watch(launch, name) if self.watch else launch()
         a.hook(around)
 
-    def case(self, case, setting=None):
+    def case(self, case, setting=None, inputs=True):
         """Inputs and the first calls, which compile; how long a call takes, and how long the CPU to issue one: it can be the slower of the two in a short case.
-        setting: only that changes, the inputs stay."""
-        self.a.case(case) if setting is None else self.a.setting(setting)
+        setting: with which of its own numbers; without inputs only that changes."""
+        if setting is not None:
+            self.a.setting(setting)
+        if inputs:
+            self.a.case(case)
         for i in range(max(3, self.a.sets)):
             self._call(i); self._sync()
         marks = self._timed(40)[10:]
@@ -116,6 +119,14 @@ class _Rank:
             y, was = self.a.call(i), outs[i % self.a.sets]
             off = off + ((y != was).any().int() if hasattr(y, "clone") else int(y != was))  # on the GPU: nothing waits
         return {"ok": bool(ok) and not int(off), "word": f"连续调用 {again} 次，{int(off)} 次输出和第一次不同（竞争？）" if int(off) else str(word), "digest": h.hexdigest()}
+
+    def odd(self, case):
+        """A case as measuring never has it: behind another size, and with every buffer at the end of its memory (fence). Checked the first time; after that
+        the output has to be the same."""
+        self.a.case(case); r = self.check(case not in self.seen)
+        if self.a.exact and self.seen.setdefault(case, r["digest"]) != r["digest"]:
+            r.update(ok=False, word="跑过别的尺寸以后，输出和之前不同：有东西从上一次调用留了下来")
+        return r
 
     def work(self):
         """[(launch, bytes, FLOPs)] of a call: the counters are read between its launches, the GPU idle at each read. Only the process with MF_COUNTERS
@@ -254,6 +265,8 @@ def serve(cls):
         os.environ["FLYDSL_RUNTIME_CACHE_DIR"] = os.path.join(cache, f"rank{a.rank}")
         os.makedirs(os.environ["FLYDSL_RUNTIME_CACHE_DIR"], exist_ok=True)
     if not a.cpu:
+        if "MF_FENCE" in os.environ:
+            from . import fence; fence.on()
         import torch  # noqa: F401 - seconds; all processes do it at once while mf is still starting them
     out, rank = os.fdopen(os.dup(1), "w", buffering=1), _Rank(a)
     os.dup2(2, 1)  # whatever the code prints goes to the log

@@ -1,7 +1,7 @@
 """The night shift: when the chat that works on a task falls silent - the network is gone, its window is closed, a tool hangs, it just stopped - a session of
 the Copilot command line on this machine takes the task over from what is on disk. It never opens the chat's own session: two programs in one session block
 each other. `mf keep` starts a watcher of its own; `mf keep --stop` ends it and hands the work back."""
-import json, os, shutil, signal, subprocess, sys, threading, time, uuid
+import json, os, re, shutil, signal, subprocess, sys, threading, time, uuid
 from pathlib import Path
 
 HOME = Path(__file__).resolve().parent.parent
@@ -96,6 +96,20 @@ def start(task, hours):
     subprocess.Popen([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(HOME)!r}); from myflow import cli, keep; keep.watch(cli.Task({str(task.folder)!r}))"],
                      stdin=subprocess.DEVNULL, stdout=open(task.state / "keep.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)
     return k, f"聊天超过 {SILENT / 60:.0f} 分钟没有动静，就由服务器上的另一个会话接着做，到 {time.strftime('%m-%d %H:%M', time.localtime(k['until']))} 为止"
+
+
+def unsaid(task, before):
+    """What the user should know by now and no message of this chat tells him: what was only thought, or noted, an agent takes for said."""
+    chat = os.environ.get("COPILOT_AGENT_SESSION_ID", "-"); f = sessions() / chat / "events.jsonl"
+    due = [e for e in task.log() if e.get("chat") == chat and e["do"] in ("start", "ship", "ask") and e["ended"] < before]
+    if not due or not f.is_file() or state(task).get("night") == chat:
+        return []
+    bare = lambda text: re.sub(r"\W", "", text)
+    said = [(d["timestamp"], bare(d["data"].get("content") or "")) for line in open(f, errors="replace") if '"assistant.message"' in line[:60] for d in [json.loads(line)]]
+    told = {"start": lambda e: any(len(x) > 150 and t > time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(e["ended"])) for t, x in said),
+            "ship": lambda e: any(bare(e["idea"]) in x for _, x in said), "ask": lambda e: any(bare(e["idea"])[:20] in x for _, x in said)}
+    words = {"start": "目标、诊断和打算（开工以后还没有一条像样的汇报）", "ship": "卡片：", "ask": "要他决定的："}
+    return [words[e["do"]] + (e["idea"] if e["do"] != "start" else "") for e in due if not told[e["do"]](e)]
 
 
 def stop(task):

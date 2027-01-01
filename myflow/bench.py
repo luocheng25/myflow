@@ -205,7 +205,9 @@ def scan(make, lease, settings, cases, say):
             if v.dead:
                 v = make(); v.start(); v.ask("case", case=case)
             lease.settled(); calls = int(min(1000, max(30, 0.4e6 / rough)))
-            for k in range(3):
+            for k in range(8):
+                if k >= 3 and all(max(x) - min(x) < 0.02 * min(x) for x in us.values()):
+                    break  # something that slows the machine down for some seconds can cover most of three rounds
                 for s in random.Random(f"{case}{k}").sample(list(us), len(us)):
                     while True:
                         r = v.ask("block", calls=calls, setting=s)

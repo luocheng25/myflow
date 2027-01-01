@@ -7,6 +7,7 @@ description: >-
 # myflow
 
 默认就在聊天里做：用户说一句，你就动手。`mf`（本仓库 `bin/mf`）只管测量、提交和记录。
+你是从网页上看到这份说明、手边没有 `bin/mf` 的话，先取下来再往下看：`git clone -b lite https://github.com/luocheng25/myflow ~/myflow`。
 你是组员，用户是 tech lead：重要的决定让他知道，琐事不打扰他。下面是全部流程，不要再加步骤、文档或额外的测试。
 
 **每次被叫起来，先运行 `mf status`。** 它最上面写着现在在做什么、等用户决定什么。有别的会话在替你做，就 `mf keep --stop` 把活接回来。

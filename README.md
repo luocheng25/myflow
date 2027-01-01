@@ -13,7 +13,7 @@ agent 会复述目标、报告差在哪和打算，然后一项一项做：改�
 ## 换机器
 说明和工具都在这个仓库里，不放在某台机器上。选一种：
 - **装成 VS Code 插件**（推荐，只做一次）：在你自己的 VS Code 里打开 [vscode://chat-plugin/install?source=luocheng25%2Fmyflow%23lite&plugin=myflow](vscode://chat-plugin/install?source=luocheng25%2Fmyflow%23lite&plugin=myflow)。它装在你这一侧，连到哪台服务器都带过去。
-- **什么都不装**：在话里加一句“按 https://github.com/luocheng25/myflow/tree/lite 的流程”。
+- **什么都不装**：在话里加一句“按 https://github.com/luocheng25/myflow/blob/lite/skills/myflow/SKILL.md 做”，agent 会自己把仓库取下来。
 
 夜里要在服务器上接着做，那台服务器还需要 Copilot 命令行，装一次：`curl -fsSL https://gh.io/copilot-install | PREFIX=$HOME/.local bash`，并用 `gh auth login` 或 `copilot` 里的 `/login` 登录。
 

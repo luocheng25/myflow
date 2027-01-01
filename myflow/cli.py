@@ -1,6 +1,6 @@
-"""mf: start (where are we), run (is this change better, or: what is this part worth), ship (commit what run has measured), final (every case against the first
+"""mf: start (where are we), run (is this change better, or: what is this part worth), scan (which of the numbers it has is best where), ship (commit what run has measured), final (every case against the first
 baseline), status, note (for whoever reads on), keep (who goes on when the chat falls silent)."""
-import argparse, json, os, re, subprocess, sys, time
+import argparse, contextlib, fcntl, json, os, re, subprocess, sys, time
 from pathlib import Path
 
 from . import bench, keep, method, report
@@ -19,7 +19,8 @@ class Stop(Exception):
 
 
 class Task:
-    """task.json, and in .mf next to it: state.json, log.jsonl, runs/ (logs), trees/ (the versions), cache/ (compiled kernels)."""
+    """task.json, and in .mf next to it: state.json, log.jsonl, runs/ (logs), trees/ (the versions), cache/ (compiled kernels); trees2/, cache2/ for a second
+    command at the same time."""
 
     def __init__(self, folder):
         self.folder = Path(folder).resolve(); path = self.folder / "task.json"
@@ -32,8 +33,7 @@ class Task:
             setattr(self, k, d.get(k, v))
         self.repo = str((self.folder / self.repo).resolve()); self.adapter = str((self.folder / self.adapter).resolve()); self.env = self.env and str((self.folder / self.env).resolve())
         self.state = self.folder / ".mf"
-        for d in ("runs", "trees", "cache"):
-            (self.state / d).mkdir(parents=True, exist_ok=True)
+        (self.state / "runs").mkdir(parents=True, exist_ok=True); self.place = ""
         self.saved = json.loads(self._file("state.json").read_text()) if self._file("state.json").exists() else {}
         self.machine, self.added, self.clock = self.machine or self.saved.get("machine", {}), False, {}
 
@@ -41,7 +41,29 @@ class Task:
         return self.state / name
 
     def save(self, **kw):
-        self.saved.update(kw); self._file("state.json").write_text(json.dumps(self.saved, ensure_ascii=False, indent=1))
+        """What this command has found out; the rest stays as another command may have saved it meanwhile."""
+        f, mine = self._file("state.json"), self.saved; now = json.loads(f.read_text()) if f.exists() else {}
+        took = {k: max(d.get("took", {}).get(k, 0) for d in (now, mine)) for k in {**now.get("took", {}), **mine.get("took", {})}}
+        self.saved = {**now, "took": took, "queues": max(now.get("queues", 0), mine.get("queues", 0)), **kw}
+        new = f.with_suffix(f".{os.getpid()}"); new.write_text(json.dumps(self.saved, ensure_ascii=False, indent=1)); new.replace(f)
+
+    @contextlib.contextmanager
+    def at_work(self, lease):
+        """The GPUs, and a place for the versions that no other command of this task uses."""
+        with lease:
+            for self.place in ("", *map(str, range(2, 9))):
+                with open(self._file(f"place{self.place}.lock"), "w") as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        continue
+                    for d in ("trees", "cache"):
+                        (self.state / f"{d}{self.place}").mkdir(exist_ok=True)
+                    yield lease
+                    return
+
+    def tree(self, name, commit):
+        return tree_at(self.repo, commit, self.state / f"trees{self.place}" / name)
 
     def log(self):
         f = self._file("log.jsonl")
@@ -81,8 +103,8 @@ def start(task, a):
         print(f"{case}  {r['us']:.0f} us，输出{'对' if r['right'] else '**错**'}（{r['word']}）{report.issued(r['us'], r['host'])}", flush=True)
         if not r["right"]:
             wrong.append(case)
-    with Lease(task.gpus) as lease:
-        out = task.out = folder(task, "start"); old = bench.Version("old", tree_at(repo, base, task.state / "trees/old"), task, out, lease.gpus, counters(task))
+    with task.at_work(Lease(task.gpus)) as lease:
+        out = task.out = folder(task, "start"); old = bench.Version("old", task.tree("old", base), task, out, lease.gpus, counters(task))
         try:
             bench.compare(task, lease, [old], a.cases or task.cases, right=("old",), split=("old",), say=say)
         finally:
@@ -128,10 +150,10 @@ def run(task, a):
 
     def say(case, r):
         found[case] = {**r, "arms": {**found.get(case, r)["arms"], **r["arms"]}, "gap": {**r["gap"], **found.get(case, r)["gap"]}}; print(report.compared(case, r) + "\n", flush=True); launches(task, case, r)
-    with Lease(task.gpus) as lease:
-        out, lib = folder(task, "run"), counters(task); task.out, new = out, tree_at(repo, commit, task.state / "trees/new")
+    with task.at_work(Lease(task.gpus)) as lease:
+        out, lib = folder(task, "run"), counters(task); task.out, new = out, task.tree("new", commit)
         bench.share_kernels(task, ["old", *names])
-        versions = [bench.Version("old", tree_at(repo, base, task.state / "trees/old"), task, out, lease.gpus, lib)]
+        versions = [bench.Version("old", task.tree("old", base), task, out, lease.gpus, lib)]
         fit = max(1, lease.queues()[1] // max(1, task.saved.get("queues", 1)) - 1)  # versions beside the old one that the GPUs have hardware queues for
         try:
             for k in range(0, len(names), fit):
@@ -153,6 +175,21 @@ def run(task, a):
     bad = [f"{c} {n}" for c, r in found.items() for n, x in r["arms"].items() if x["verdict"] == "失败" or x.get("right") is False]
     if bad:
         raise Stop(f"失败或输出错：{'、'.join(bad)}")
+
+
+def scan(task, a):
+    """Which of the numbers the code already has - a row of its tables, a tile, a constant - is the best one where? The adapter's setting() switches them."""
+    began, found, letters = time.time(), {}, [chr(65 + k) for k in range(len(a.settings))]; commit = snapshot(task.repo, "mf scan"); os.environ["MF_SCAN"] = "1"
+    print("\n".join(f"{x}  {s}" for x, s in zip(letters, a.settings)) + "\n", flush=True)
+
+    def say(case, us):
+        found[case] = us; print(report.scanned({case: us}, letters, head=len(found) == 1), flush=True)
+    with task.at_work(Lease(task.gpus)) as lease:
+        task.out, tree = folder(task, "scan"), task.tree("new", commit); bench.share_kernels(task, ["new"])
+        bench.scan(lambda: bench.Version("new", tree, task, task.out, lease.gpus, None), lease, a.settings, a.cases or task.cases, say)
+    task.save(); best = {c: min((s for s in us if us[s]), key=us.get) for c, us in found.items()}
+    task.add(do="scan", idea=f"{len(a.settings)} 种设置", began=began, ended=time.time(), found="；".join(f"{c} {s or '现在的'} {us[s] / us[''] - 1:+.1%}" for c, us in found.items() for s in [best[c]]))
+    print("\n同一组进程里切换，差 1% 以上可信；没有查对错。改好表以后 mf run 确认。")
 
 
 def ship(task, a):
@@ -207,7 +244,7 @@ def every(task, lease, old, new, cases, into, names=("old", "new"), **kw):
     """Two commits against each other; names: which of them starts first."""
     def say(case, r):
         into[case] = r; print(report.compared(case, r).splitlines()[1].replace("new", case, 1), flush=True); launches(task, case, r)
-    trees = {"old": tree_at(task.repo, old, task.state / "trees/old"), "new": tree_at(task.repo, new, task.state / "trees/new")}
+    trees = {"old": task.tree("old", old), "new": task.tree("new", new)}
     task.out, lib = folder(task, "ship"), counters(task)
     bench.share_kernels(task, names)
     versions = {n: bench.Version(n, trees[n], task, task.out, lease.gpus, lib) for n in names}
@@ -226,7 +263,7 @@ def final(task, a):
     began, now, found, again = time.time(), based(task), {}, {}; first = task.saved["first"]
     if now == first:
         raise Stop("还没有提交过，没有可比的")
-    with Lease(task.gpus) as lease:
+    with task.at_work(Lease(task.gpus)) as lease:
         every(task, lease, first, now, task.cases, found, right=("new",), steady=10)
         print("重启进程，换个启动顺序再测一遍："); every(task, lease, first, now, task.cases, again, names=("new", "old"))
     both = {c: (loss(found[c]) + loss(again.get(c, found[c]))) / 2 for c in found}
@@ -277,8 +314,9 @@ def tested(task):
     if not task.tests:
         return
     began = time.time()
-    with Lease(task.gpus):
-        r = subprocess.run(["bash", "-c", f"{f'. {task.env} && ' if task.env else ''}export PYTHONPATH={task.repo}:$PYTHONPATH && {task.tests}"], cwd=task.repo, capture_output=True, text=True)
+    with Lease(task.gpus, most=True) as lease:
+        see = f"HIP_VISIBLE_DEVICES={','.join(map(str, lease.gpus))}" if task.gpus else ""
+        r = subprocess.run(["bash", "-c", f"{f'. {task.env} && ' if task.env else ''}export PYTHONPATH={task.repo}:$PYTHONPATH {see} && {task.tests}"], cwd=task.repo, capture_output=True, text=True)
     last = (r.stdout.strip().splitlines() or [""])[-1]
     task.add(do="tests", began=began, ended=time.time(), found=last[:200]); print(f"仓库自己的测试：{last}")
     if r.returncode:
@@ -391,6 +429,7 @@ def main():
     p = sub.add_parser("run", help="改动和原版比；或者去掉一部分，看它值多少"); p.add_argument("idea", help="一句话：试什么，为什么")
     p.add_argument("--try", dest="tries", nargs="+", default=[], metavar="名字", help="几个写法一起比，代码里用环境变量 MF_ARM 区分"); p.add_argument("--remove", nargs="+", default=[], metavar="名字", help="移除实验：只看时间，不查输出")
     p.add_argument("--cases", **cases)
+    p = sub.add_parser("scan", help="代码里现成的数字（表里的一行、tile、常量）各是多少最好：同一组进程里切换，不用重启"); p.add_argument("settings", nargs="+", metavar="设置", help="adapter 的 setting() 认得的写法"); p.add_argument("--cases", **cases)
     p = sub.add_parser("ship", help="提交 mf run 测过的这份代码，不再重测"); p.add_argument("card", help="卡片文件，它就是提交信息")
     p = sub.add_parser("final", help="收尾：全部 case，全部提交加起来和最初的基线比，再跑仓库的测试"); p.add_argument("--push", action="store_true", help="都过了就推送，用户同意以后用")
     sub.add_parser("status", help="现在的差距、移除实验、时间花在哪")
@@ -399,10 +438,10 @@ def main():
     a, task, began = ap.parse_args(), None, time.time()
     try:
         task = Task(a.C)
-        if a.do in ("start", "run", "ship", "final") and keep.on_duty(task):
+        if a.do in ("start", "run", "scan", "ship", "final") and keep.on_duty(task):
             raise Stop("服务器上的另一个会话正在做这个任务。先把活接回来：mf keep --stop")
         wait = keep.getting_ready() if a.do == "start" and not task.saved.get("ready") else None  # a new task: who goes on if the chat breaks off?
-        {"start": start, "run": run, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
+        {"start": start, "run": run, "scan": scan, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
         if wait:
             wrong = wait(); task.save(ready=not wrong); print(f"\n{wrong}\n这句要告诉用户。" if wrong else "", end="\n" if wrong else "")
     except (Stop, bench.Failure, RepoError) as e:

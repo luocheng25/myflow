@@ -1,10 +1,11 @@
 """python3 -m unittest -v tests/test_mf.py: the method, then every command on the toy, no GPU needed."""
-import json, os, shutil, subprocess, sys, tempfile, time, unittest
+import json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
+from unittest import mock
 
 HOME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HOME))
-from myflow import method  # noqa: E402
+from myflow import gpus, method  # noqa: E402
 
 CARD = """权重只读一遍
 改前  gemm(读 2 遍权重); sum
@@ -52,6 +53,18 @@ class Method(unittest.TestCase):
         self.assertEqual(v([4, 10, 4], 1000), "平"); self.assertIsNone(v([4, 10, 4], 1000, ship=True))  # exploring, no gain is enough; a commit has to rule out a loss
 
 
+class Share(unittest.TestCase):
+    def test_gpus(self):
+        """Two commands that need half of the GPUs run side by side; a third one waits."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(gpus, LOCK=f"{d}/gpu", _gpu_ids=lambda: list("abcdefgh"), _users=dict, Meter=mock.Mock()):
+            with gpus.Lease(4) as a, gpus.Lease(4) as b:
+                self.assertEqual((a.gpus, b.gpus), ([4, 5, 6, 7], [0, 1, 2, 3]))
+                with self.assertRaises(SystemExit):
+                    gpus.Lease(1, patience=-1).__enter__()
+            with gpus.Lease(4, most=True) as c:
+                self.assertEqual(c.gpus, list(range(8)))
+
+
 class Toy(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="mf-toy-")); self.repo = self.dir / "repo"; self.repo.mkdir()
@@ -92,6 +105,15 @@ class Toy(unittest.TestCase):
         self.assertRegex(self.mf("final"), r"16 +\d+ +\d+ +-4\d\.\d%"); self.assertIn("gemm", next((self.dir / ".mf/runs").glob("*run*/launches.txt")).read_text())
         out = self.mf("status"); self.assertIn("mf 运行", out)
         page = (self.dir / "report.md").read_text(); self.assertIn("权重只读一遍", page); self.assertIn("去掉 nosum", page)
+
+    def test_scan(self):
+        self.mf("start"); out = self.mf("scan", "1", "3", "x", "--cases", "16"); self.assertRegex(out, r"16 +\d+ +-4\d\.\d%\* +\+4\d\.\d% +失败"); self.assertIn("x 在 16 上失败", out)
+
+    def test_two_at_once(self):
+        """Each has its own copy of the code, and neither undoes what the other saves."""
+        self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16"); slow = threading.Thread(target=self.mf, args=("scan", *"1345678")); slow.start(); time.sleep(2)
+        self.mf("ship", str(self.dir / "card.md")); self.edit("launch(\"sum\", 100)", "launch(\"sum\", 50)"); self.assertRegex(self.mf("run", "求和减半", "--cases", "16"), r"new：.*快"); self.assertTrue(slow.is_alive()); slow.join()
+        self.assertEqual(json.loads((self.dir / ".mf/state.json").read_text())["base"], self.git("rev-parse", "HEAD"))
 
     def test_refusals(self):
         self.mf("start")

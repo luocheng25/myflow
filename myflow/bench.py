@@ -24,7 +24,7 @@ class Version:
         self.world, self.lines, self.procs = len(gpus), queue.Queue(), []
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]
-        env = {**os.environ, "MF_WORLD": str(self.world), "MF_PORT": str(port), "MF_CACHE": str(Path(task.state) / "cache" / name), "MF_ARM": arm}
+        env = {**os.environ, "MF_WORLD": str(self.world), "MF_PORT": str(port), "MF_CACHE": str(Path(task.state) / f"cache{task.place}" / name), "MF_ARM": arm}
         if not arm:
             del env["MF_ARM"]
         first = f". {task.env} >/dev/null && " if task.env else ""
@@ -107,13 +107,13 @@ def share_kernels(task, names):
     """Gives versions that are about to start the kernels compiled for the old and the new one (as links): only what differs is compiled again. Every version
     has its own store, so that no two processes write into one; the stores of other names go."""
     def link(a, b):
-        if not os.path.exists(b) and not a.endswith(".lock"):
+        if not os.path.exists(b) and not a.endswith(".lock") and time.time() - os.stat(a).st_mtime > 60:  # another command may just be writing it
             os.link(a, b)
-    stores = task.state / "cache"
+    stores = task.state / f"cache{task.place}"
     for name in names:
-        for other in ("old", "new"):
-            if other != name and (stores / other).exists():
-                shutil.copytree(stores / other, stores / name, dirs_exist_ok=True, copy_function=link)
+        for other in (x / n for x in (stores, *task.state.glob("cache*")) for n in ("old", "new")):
+            if other != stores / name and other.exists():
+                shutil.copytree(other, stores / name, dirs_exist_ok=True, copy_function=link)
     for x in stores.iterdir():
         if x.name not in ("old", "new", *names):
             shutil.rmtree(x)
@@ -184,6 +184,37 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, ste
                 res.setdefault("launches", {})[v.name] = [(n, *(st.mean(t[k][q] for t in times) for q in (1, 2)), b, f, bool(times[0][k][0])) for k, (n, b, f) in enumerate(did)]
         say(case, res)
     return out
+
+
+def scan(make, lease, settings, cases, say):
+    """One version under several numbers of its own, switched while it runs: no start of processes between them, neither its time nor its luck. make(): a new
+    version, also after a setting that ended the last one. say(case, {setting: us, None when it failed}) after a case; "" is the code's own."""
+    v = make()
+    try:
+        for case in cases:
+            us, rough = {}, None
+            for s in ("", *settings):
+                try:
+                    if s == "" or v.dead:
+                        v = make() if v.dead else v; v.start(); v.ask("case", case=case)
+                    r = v.ask("case", case=case, setting=s); rough, us[s] = rough or r[0]["us"], []
+                except Failure as e:
+                    if s == "":
+                        raise
+                    print(f"  {s} 在 {case} 上失败：{str(e).splitlines()[0][:200]}", flush=True)
+            if v.dead:
+                v = make(); v.start(); v.ask("case", case=case)
+            lease.settled(); calls = int(min(1000, max(30, 0.4e6 / rough)))
+            for k in range(3):
+                for s in random.Random(f"{case}{k}").sample(list(us), len(us)):
+                    while True:
+                        r = v.ask("block", calls=calls, setting=s)
+                        if not lease.strangers():
+                            break
+                    us[s].append(st.median(max(x) for x in zip(*(q["us"] for q in r))))
+            say(case, {s: st.median(us[s]) if s in us else None for s in ("", *settings)})
+    finally:
+        v.close()
 
 
 def _mean(rows):

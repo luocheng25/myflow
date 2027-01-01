@@ -29,6 +29,8 @@ serve(Layer)
 - **hook**：换掉代码里启动 kernel 的那个函数即可，例如
   `launch = lib.launch; lib.launch = lambda k, *a: around(lambda: launch(k, *a), k.name)`。没有它也能用，只是一次调用算一个 kernel，分不出 GEMM 以外的部分。
 - **exact**（可选）：同样的输入本来就可能算出不同的位（浮点原子累加）时设为 `False`，否则会被当成竞争错误。
+- **setting**（可选，`mf scan` 要）：把已经建好的层换成另一组现成的数字（表里的一行、tile、某个常量），空字符串换回原来的。命令行里写什么格式由你定，例如 `Stream(32, rxcd=4)`。
+  这时环境变量 `MF_SCAN` 是 1，缓冲区要按最大的需要建。例子：[examples/toy](../examples/toy/adapter.py)。
 - **work**（可选）：没有硬件计数器的机器上，自己给出每个 kernel 读的字节和 FLOPs。
 
 **主机时间**：mf 同时量主机下发一次调用要多久。它和 GPU 时间差不多或更长时会提示：不用 graph、一层接一层调用时，GPU 要等主机，改 kernel 没用，要减少下发的开销。

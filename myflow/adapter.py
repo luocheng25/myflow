@@ -54,6 +54,11 @@ class Adapter:
         """[(launch, bytes read, FLOPs)] of a call where the GPU has no counters for them; None: read the counters."""
         return None
 
+    def setting(self, text):
+        """For mf scan, which starts the process with MF_SCAN=1: has the layer that is already built run with other numbers of its own (a row of its tables,
+        a tile, a constant), written the way you like; "": the code's own again."""
+        raise NotImplementedError("mf scan 要在 adapter.py 里写 setting(text)，见 docs/adapter.md")
+
 
 class _Rank:
     """Answers mf's jobs on one GPU."""
@@ -80,16 +85,19 @@ class _Rank:
             return self.watch(launch, name) if self.watch else launch()
         a.hook(around)
 
-    def case(self, case):
-        """Inputs and the first calls, which compile; how long a call takes, and how long the CPU to issue one: it can be the slower of the two in a short case."""
-        self.a.case(case)
+    def case(self, case, setting=None):
+        """Inputs and the first calls, which compile; how long a call takes, and how long the CPU to issue one: it can be the slower of the two in a short case.
+        setting: only that changes, the inputs stay."""
+        self.a.case(case) if setting is None else self.a.setting(setting)
         for i in range(max(3, self.a.sets)):
             self._call(i); self._sync()
         marks = self._timed(40)[10:]
         return {"us": st.median(self._us(a, b) for a, b, _ in marks), "host": 0 if self.a.cpu else st.median(host for *_, host in marks)}
 
-    def block(self, calls):
+    def block(self, calls, setting=None):
         """us of every single call; the first third settles the clocks."""
+        if setting is not None:
+            self.a.setting(setting)
         marks = self._timed(calls)
         self._sync()
         return {"us": [round(self._us(a, b), 3) for a, b, _ in marks][calls // 3 :]}

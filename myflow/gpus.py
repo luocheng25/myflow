@@ -1,9 +1,10 @@
-"""One mf command at a time on the GPUs, and never beside somebody else's job (also one in another container: the kernel driver lists every process)."""
+"""One mf command at a time on a GPU, and never beside somebody else's job (also one in another container: the kernel driver lists every process)."""
 import fcntl, statistics as st, threading, time
 from pathlib import Path
 
 KFD = Path("/sys/class/kfd/kfd")
 GIB = 1 << 30
+LOCK = "/tmp/mf-gpu"
 
 
 def _gpu_ids():
@@ -64,33 +65,44 @@ def _users():
 
 
 class Lease:
-    """with Lease(n) as l: l.gpus are n free GPUs (GPU 0 last), [None] on a machine without any."""
+    """with Lease(n) as l: l.gpus are n free GPUs (GPU 0 last), [None] on a machine without any; most: all that are free, at least n. Every GPU has a lock of
+    its own: two commands that need half of the GPUs each run side by side."""
 
-    def __init__(self, n, say=print, patience=3600):
-        self.n, self.say, self.patience, self.ours = n, say, patience, set()
+    def __init__(self, n, say=print, patience=3600, most=False):
+        self.n, self.say, self.patience, self.most, self.ours, self.held = n, say, patience, most, set(), {}
 
     def __enter__(self):
         if not self.n:
             self.gpus = [None]; self.meter = Meter(self.gpus)
             return self
-        self.file = open("/tmp/mf-gpus.lock", "w")
-        fcntl.flock(self.file, fcntl.LOCK_EX)
-        every = range(len(_gpu_ids()))
         until = time.time() + self.patience
         while True:
-            taken = set().union(*_users().values()) if _users() else set()
-            free = [i for i in every if i not in taken]
-            if len(free) >= self.n:
-                self.gpus = sorted(sorted(free, reverse=True)[: self.n]); self.meter = Meter(self.gpus)
+            with open(f"{LOCK}s.lock", "w") as turn:  # one chooses at a time
+                fcntl.flock(turn, fcntl.LOCK_EX); used = set().union(*_users().values()); self._take(used)
+            if len(self.held) >= self.n:
+                self.gpus = sorted(self.held); self.meter = Meter(self.gpus)
                 return self
+            busy = sorted(set(range(len(_gpu_ids()))) - set(self.held)); self._drop()
             if time.time() > until:
-                raise SystemExit(f"等了 {self.patience // 60} 分钟，仍没有 {self.n} 张空闲的 GPU（被占用：{sorted(taken)}）")
-            self.say(f"GPU {sorted(taken)} 有别人的任务，等它结束……"); time.sleep(30)
+                raise SystemExit(f"等了 {self.patience // 60} 分钟，仍没有 {self.n} 张空闲的 GPU（被占用：{busy}）")
+            self.say(f"GPU {busy} 有任务在跑，等它结束……"); time.sleep(20)
+
+    def _take(self, used):
+        for g in reversed(range(len(_gpu_ids()))):
+            if g not in used and (self.most or len(self.held) < self.n):
+                f = open(f"{LOCK}{g}.lock", "w")
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); self.held[g] = f
+                except BlockingIOError:
+                    f.close()
+
+    def _drop(self):
+        for f in self.held.values():
+            f.close()
+        self.held = {}
 
     def __exit__(self, *_):
-        self.meter.on = False
-        if self.n:
-            self.file.close()
+        self.meter.on = False; self._drop()
 
     def settled(self):
         """All our processes are up: whoever comes later is a stranger."""

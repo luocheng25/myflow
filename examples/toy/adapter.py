@@ -27,6 +27,9 @@ class Toy(Adapter):
         launch = self.kernel.launch
         self.kernel.launch = lambda name, us: around(lambda: launch(name, us), name)
 
+    def setting(self, text):
+        self.kernel.TIMES_READ = int(text or 2)
+
     def work(self):
         return [("gemm", 300e6 * self.kernel.TIMES_READ, 1e9 * self.rows), ("sum", 0, 0)]
 

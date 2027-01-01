@@ -77,6 +77,15 @@ def compared(case, res):
     return "\n".join(out)
 
 
+def scanned(found, letters, head=True):
+    """mf scan: a row a case, a column a setting; * the best one, where it is better by more than 1 %."""
+    rows = [["case      ", "现在 us", *(f"{x:>8}" for x in letters)]]
+    for case, us in found.items():
+        was, best = us[""], min((s for s in us if us[s]), key=us.get)
+        rows.append([case, f"{was:.0f}", *("失败" if us[s] is None else f"{us[s] / was - 1:+.1%}{'*' if s == best and us[s] < 0.99 * was else ' '}" for s in list(us)[1:])])
+    return "\n".join(cells(rows).splitlines()[0 if head else 1:])
+
+
 def issued(us, host, was=0):
     """A word on the CPU where issuing a call takes it about as long as the GPU needs to run it; was: with the old version, to speak only of what got worse."""
     if not host or host < 0.9 * us or host < 1.05 * was:

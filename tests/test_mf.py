@@ -32,16 +32,16 @@ class Method(unittest.TestCase):
     def test_gap_adds_up(self):
         work = [("sort", 0, 0), ("shared", 2e9, 1e12), ("gemm", 4e9, 3e12), ("sum", 1e8, 0)]
         times = [[(False, 0, 100 + 20 * g), (True, 50, 1000), (False, 100 + 20 * g, 3400), (False, 3400, 3600)] for g in range(2)]
-        g = method.gap(3650, 3600, {"bytes": 2.5e9, "flops": 3.8e12}, work, times, self.MI325X)
+        g = method.gap(3650, {"bytes": 2.5e9, "flops": 3.8e12}, work, times, self.MI325X)
         self.assertAlmostEqual(sum(g["parts"].values()), 3650 - g["ref"], places=6)
-        self.assertGreater(g["parts"]["extra"], 0); self.assertAlmostEqual(g["parts"]["others"], 60)
-        one = method.gap(500, 480, {"bytes": 1.5e9}, [("call", 3e9, 0)], [[(False, 0, 480)]], self.MI325X)
+        self.assertGreater(g["parts"]["extra"], 0); self.assertAlmostEqual(g["parts"]["outside"], 300)
+        one = method.gap(500, {"bytes": 1.5e9}, [("call", 3e9, 0)], [[(False, 0, 480)]], self.MI325X)
         self.assertAlmostEqual(sum(one["parts"].values()), 500 - one["ref"], places=6); self.assertAlmostEqual(one["bytes"], 2)
 
     def test_gap_of_overlapping_gemms(self):
         """Down starts on a side stream while Gate/Up is still at work: both are main GEMMs, the time they share counts once."""
         work, times = [("up", 1e9, 1e12), ("down", 1e9, 1e12), ("sum", 0, 0)], [[(False, 0, 1000), (True, 800, 1900), (False, 1900, 2000)]]
-        g = method.gap(2000, 2000, {"bytes": 2e9, "flops": 2e12}, work, times, self.MI325X)["parts"]
+        g = method.gap(2000, {"bytes": 2e9, "flops": 2e12}, work, times, self.MI325X)["parts"]
         self.assertAlmostEqual(g["outside"], 100); self.assertAlmostEqual(g["slow"], 1900 - 2 * method.full_speed(1e9, 1e12, self.MI325X))
 
     def test_verdict(self):
@@ -86,7 +86,7 @@ class Toy(unittest.TestCase):
         self.assertIn("MF_ARM", self.mf("ship", str(self.dir / "card.md"), ok=False))
         self.git("checkout", "-q", "kernel.py"); self.edit("TIMES_READ = 2", "TIMES_READ = 1")
         self.assertRegex(self.mf("run", "权重只读一遍"), r"new：.*快.*输出对、与原版逐位相同")
-        self.assertIn("已提交", self.mf("ship", str(self.dir / "card.md")))
+        began = time.time(); self.assertIn("已提交", self.mf("ship", str(self.dir / "card.md"))); self.assertLess(time.time() - began, 5)  # nothing is measured again
         said = self.git("log", "-1", "--format=%B"); self.assertTrue(said.startswith("权重只读一遍")); self.assertRegex(said, r"16：\d+ → \d+ us（-\d"); self.assertIn("多做的功", said)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertRegex(self.mf("final"), r"16 +\d+ +\d+ +-4\d\.\d%"); self.assertIn("gemm", next((self.dir / ".mf/runs").glob("*run*/launches.txt")).read_text())
@@ -100,16 +100,17 @@ class Toy(unittest.TestCase):
         self.assertIn("超出范围", self.mf("ship", str(self.dir / "card.md"), ok=False)); (self.repo / "other.py").unlink()
         self.assertIn("没有 typo 这个名字", self.mf("run", "拼错", "--remove", "typo", ok=False))
         (self.dir / "bad.md").write_text("只有标题\n"); self.assertIn("卡片缺", self.mf("ship", str(self.dir / "bad.md"), ok=False))
+        self.assertIn("还没测过", self.mf("ship", str(self.dir / "card.md"), ok=False))
         self.edit("rows * k", "rows * k + 1"); self.assertIn("输出错", self.mf("run", "算错", ok=False)); self.assertIn("输出错", self.mf("ship", str(self.dir / "card.md"), ok=False))
-        self.edit("rows * k + 1", "rows * k"); self.edit("+ rows", "+ rows * (2 if rows > 100 else 1)")  # faster at 16, slower at 400
-        out = self.mf("ship", str(self.dir / "card.md"), ok=False); self.assertIn("重启进程再测一次", out); self.assertIn("变慢的 case：400", out)
+        self.edit("rows * k + 1", "rows * k"); self.edit("+ rows", "+ rows * (2 if rows > 100 else 1)"); self.mf("run", "16 快、400 慢")
+        self.assertIn("变慢的 case：400", self.mf("ship", str(self.dir / "card.md"), ok=False))
         self.assertEqual(self.git("log", "--format=%s"), "first")
 
     def test_fails_when_measured_again(self):
-        """A version that looks slower and then hangs or crashes in the next start is refused for that."""
-        self.mf("start"); self.edit("+ rows", "+ rows * 2"); self.edit("import time", "import os, time")
+        """A version that crashes only in the second start of the last check does not pass it."""
+        self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.edit("import time", "import os, time")
         self.edit("def layer(rows):", f"if os.path.exists('{self.dir}/seen') and len(open('{self.dir}/seen').read()) > 1:\n    raise ValueError('second start')\nopen('{self.dir}/seen', 'a').write('x')\n\n\ndef layer(rows):")
-        out = self.mf("ship", str(self.dir / "card.md"), ok=False); self.assertIn("重启进程再测一次", out); self.assertNotIn("Traceback (most recent call last):\n  File \"<string>\"", out); self.assertEqual(self.git("log", "--format=%s"), "first")
+        self.mf("run", "第三次启动才崩", "--cases", "16"); self.mf("ship", str(self.dir / "card.md")); self.assertIn("new 在 setup  失败：GPU 0: ValueError: second start", self.mf("final", ok=False))
 
     def test_guarded_case(self):
         """Another model that shares the code: no row in the table, but it must not get slower."""
@@ -118,7 +119,7 @@ class Toy(unittest.TestCase):
             f = self.dir / name; s = f.read_text(); self.assertIn(old, s); f.write_text(s.replace(old, new))
         self.assertIn("flash:50", self.mf("start")); self.assertNotIn("flash:50", json.loads((self.dir / ".mf/state.json").read_text())["table"])
         self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.edit("+ rows", "+ (400 if rows == 50 else rows)")
-        self.assertIn("变慢的 case：flash:50", self.mf("ship", str(self.dir / "card.md"), ok=False)); self.assertEqual(self.git("log", "--format=%s"), "first")
+        self.mf("run", "只测了自己的", "--cases", "16"); self.mf("ship", str(self.dir / "card.md")); self.assertIn("比最初慢的 case：flash:50", self.mf("final", ok=False))
 
     def test_failures_end_at_once(self):
         self.mf("start")
@@ -139,6 +140,56 @@ class Toy(unittest.TestCase):
             out = self.mf("run", "卡死", "--cases", "16", ok=False); self.assertIn("没有回答", out); self.assertRegex(out, r"kernel\.py\", line \d+ in layer")
         finally:
             os.environ.pop("MF_LEAST") if env is None else os.environ.update(MF_LEAST=env)
+
+
+FAKE = """#!{python}
+# Stands for the Copilot command line: what it does on launch n is line n of the file `plan`.
+import os, subprocess, sys, time
+from pathlib import Path
+here = Path({here!r}); a = sys.argv[1:]
+if "只回复 ok" in a: print("ok"); sys.exit()
+night = a[a.index("--session-id") + 1] if "--session-id" in a else next(x for x in a if x.startswith("--resume=")).split("=")[1]
+n = here / "launches"; k = len(n.read_text().splitlines()) if n.exists() else 0; n.open("a").write(" ".join(a[:3])[:60].replace(chr(10), " ") + chr(10))
+do = (here / "plan").read_text().splitlines()[k]
+if do == "offline": sys.exit(1)
+d = here / "session-state" / night; d.mkdir(parents=True, exist_ok=True); time.sleep(1.2); (d / "events.jsonl").open("a").write("x" + chr(10))
+mf = lambda *w: subprocess.run([{mf!r}, "-C", {here!r}, *w], env=dict(os.environ, COPILOT_AGENT_SESSION_ID=night))
+if do == "hang": time.sleep(600)
+if do == "work": mf("note", "接着做第", str(k), "项")
+if do == "done": mf("note", "晨报：都做完了"); mf("keep", "--stop")
+"""
+
+
+class Keep(Toy):
+    """Who goes on when the chat falls silent."""
+    test_whole_flow = test_refusals = test_failures_end_at_once = test_race = test_hang = test_guarded_case = test_fails_when_measured_again = None
+
+    def night(self, *plan, until):
+        (self.dir / "session-state/chat").mkdir(parents=True); (self.dir / "session-state/chat/events.jsonl").write_text('{"data": {"selectedModel": "m", "reasoningEffort": "max"}}\n')
+        fake = self.dir / "copilot"; fake.write_text(FAKE.format(python=sys.executable, here=str(self.dir), mf=str(HOME / "bin/mf"))); fake.chmod(0o755); (self.dir / "plan").write_text("\n".join(plan) + "\n")
+        self.env = {"COPILOT_HOME": str(self.dir), "COPILOT_AGENT_SESSION_ID": "chat", "MF_COPILOT": str(fake), "MF_SILENT": "3"}; os.environ.update(self.env); self.addCleanup(lambda: [os.environ.pop(k, None) for k in self.env])
+        self.assertIn("没有动静", self.mf("keep")); end = time.time() + 60; page = self.dir / "report.md"
+        while time.time() < end and not (page.exists() and until in page.read_text()):
+            time.sleep(0.3)
+        text = page.read_text(); self.assertIn(until, text); return text, (self.dir / "launches").read_text().splitlines()
+
+    def test_takes_over_until_done(self):
+        """Silence, a launch without a network, one that hangs, one that works, one that finishes: then nobody is launched any more."""
+        text, launches = self.night("offline", "hang", "work", "done", "work", until="晨报")
+        self.assertIn("连不上", text); self.assertIn("卡住了，重启它", text); self.assertIn("接着做第 2 项", text); time.sleep(5)
+        self.assertEqual(len((self.dir / "launches").read_text().splitlines()), 4); self.assertTrue(launches[1].startswith("--session-id")); self.assertTrue(launches[2].startswith("--resume="))
+        self.assertFalse((self.dir / ".mf/keep.json").exists())
+
+    def test_gives_up_without_progress(self):
+        text, _ = self.night("nothing", "nothing", "work", until="没有进展"); time.sleep(3); self.assertEqual(len((self.dir / "launches").read_text().splitlines()), 2)
+
+    def test_handed_back(self):
+        """The chat is back: it may not work beside the other one, and gets the work with what was done."""
+        self.night("hang", until="接手"); self.assertIn("先把活接回来", self.mf("start", ok=False)); self.assertIn("正在做这个任务", self.mf("status", ok=False))
+        self.assertIn("活接回来了", self.mf("keep", "--stop")); self.assertFalse((self.dir / ".mf/keep.json").exists()); self.mf("start")
+
+    def test_waits_for_the_user(self):
+        self.mf("note", "--ask", "4 行用哪条路径"); page = self.dir / "report.md"; self.assertIn("等你决定", page.read_text()); self.mf("note", "--settled", "用 decode"); self.assertNotIn("等你决定", page.read_text())
 
 
 if __name__ == "__main__":

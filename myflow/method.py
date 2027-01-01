@@ -4,7 +4,7 @@ import statistics as st
 
 SHARP = 2.35  # how sharply the two limits meet: fits a measured MI325X roofline (16-2048 FLOP/B, on 304 and on 64 CUs) to 2 % on average, 5.5 % at most
 ENOUGH = {"带宽": 0.78, "两者": 0.65, "算力": 0.75}  # share of the reference good code reaches (V4-Pro's MoE layer on a MI325X, EP and TP)
-PARTS = {"extra": "多做的功", "slow": "GEMM 慢", "outside": "GEMM 外", "others": "等别人"}
+PARTS = {"extra": "多做的功", "slow": "GEMM 慢", "outside": "GEMM 外"}
 T95 = {2: 12.7, 3: 4.30, 4: 3.18, 5: 2.78, 6: 2.57, 7: 2.45, 8: 2.36, 9: 2.31, 10: 2.26}  # two-sided 95 % of Student's t, by the number of blocks
 
 
@@ -30,20 +30,18 @@ def reference(need, machine):
     return us, "算力" if not read or flops / read > 2.3 * corner else "带宽" if flops / read < 0.43 * corner else "两者"
 
 
-def gap(call, own, need, work, times, machine):
+def gap(call, need, work, times, machine):
     """What a call takes beyond its reference, in parts that add up.
-    call   us of the slowest GPU; own: of a GPU on average
+    call   us of the slowest GPU
     work   [(launch, bytes read, FLOPs)] of a call, averaged over the GPUs
     times  for each GPU [(on a side stream?, start, end)] of the same launches
       extra    the bytes really read and the FLOPs really run by the GEMMs, at full speed, - the reference: repeated reads, padding
       slow     the main GEMMs (all on the main stream, on a side stream those with a quarter of the work) take longer than the work done meanwhile at
                full speed
-      outside  launches without FLOPs - the GEMM work a side stream does meanwhile
-      others   waiting: for the slowest GPU, and what a launch without FLOPs takes longer than on the fastest GPU"""
+      outside  everything else: launches without FLOPs, waiting for links and for the slowest GPU; less the GEMM work a side stream does meanwhile"""
     ref, limit = reference(need, machine)
     full = [full_speed(b, f, machine) if f else 0.0 for _, b, f in work]
     side, n, gpus = [t[0] for t in times[0]], range(len(work)), range(len(times))
-    took = lambda g, k: times[g][k][2] - times[g][k][1]
     main = [k for k in n if full[k] and (not side[k] or full[k] > sum(full) / 4)]
     at = [_union([times[g][k][1:] for k in main]) for g in gpus]  # when a main GEMM runs; they may overlap
     busy = st.mean(sum(z - a for a, z in x) for x in at)
@@ -53,11 +51,9 @@ def gap(call, own, need, work, times, machine):
         return min(1, sum(max(0, min(z, y) - max(a, x)) for x, y in at[g]) / max(z - a, 1e-9))
     beside = sum(full[k] * st.mean(meanwhile(g, k) for g in gpus) for k in n if full[k] and k not in main)
     rest = sum(full) - sum(full[k] for k in main) - beside
-    late = sum(st.mean(took(g, k) for g in gpus) - min(took(g, k) for g in gpus) for k in n if not full[k] and not side[k])
-    parts = {"extra": sum(full) - ref, "slow": busy - sum(full[k] for k in main) - beside, "outside": own - busy - rest - late, "others": call - own + late}
+    parts = {"extra": sum(full) - ref, "slow": busy - sum(full[k] for k in main) - beside, "outside": call - busy - rest}
     if not any(full):  # no GEMM: the reads are the work
-        real = full_speed(sum(b for _, b, _ in work), 0, machine)
-        parts = {"extra": real - ref, "slow": own - real - late, "outside": 0.0, "others": call - own + late}
+        real = full_speed(sum(b for _, b, _ in work), 0, machine); parts = {"extra": real - ref, "slow": call - real, "outside": 0.0}
     read = sum(b for _, b, f in work if f or not any(full))
     return {"call": call, "ref": ref, "limit": limit, "reached": ref / call, "parts": parts,
             "bytes": read / need["bytes"] if need.get("bytes") else 0.0, "flops": sum(f for *_, f in work) / need["flops"] if need.get("flops") else 0.0}

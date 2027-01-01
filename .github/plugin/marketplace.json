@@ -1,0 +1,7 @@
+{
+  "name": "myflow",
+  "owner": { "name": "luocheng25" },
+  "plugins": [
+    { "name": "myflow", "source": "./", "description": "优化 GPU kernel 或写新算子的流程和工具" }
+  ]
+}

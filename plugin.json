@@ -1,0 +1,7 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "myflow",
+  "version": "0.3.0",
+  "description": "优化 GPU kernel 或写新算子：先算最快能多快、现在差在哪，只改证明了值得改的",
+  "repository": "https://github.com/luocheng25/myflow"
+}

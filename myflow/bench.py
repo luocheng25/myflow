@@ -75,7 +75,7 @@ class Version:
                 for p in self.procs:
                     p.send_signal(signal.SIGUSR1); time.sleep(0.2)  # one after the other: they share the log
             self.close(now=True)
-            why = "\n".join(f"GPU {r}: {t.strip()[-1500:]}" for r, t in sorted(wrong.items())[:1]) or f"{do} 超过 {limit:.0f} 秒没有回答（卡死，或者比以往慢 3 倍以上）"
+            why = "\n".join(f"GPU {r}: {t.strip().splitlines()[-1]}\n{t.strip()[-1500:]}" for r, t in sorted(wrong.items())[:1]) or f"{do} 超过 {limit:.0f} 秒没有回答（卡死，或者比以往慢 3 倍以上）"
             self.dead = f"{self.name} 在 {do} {kw.get('case', '')} 失败：{why}\n日志 {self.log} 的末尾：\n{self.tail()}"
             raise Failure(self.dead)
         self.task.took(do, time.time() - began)
@@ -127,7 +127,7 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, ste
     for v in versions:
         _try(v, old, v.start)
     for case in cases:
-        live, us, own, worst, load = [v for v in versions if not v.dead], {}, {}, {}, {}
+        live, us, worst, load = [v for v in versions if not v.dead], {}, {}, {}
         need = old.ask("need", case=case)[0]
         first = {v: r for v in live if (r := _try(v, old, lambda: v.ask("case", case=case)))}
         # the CPU's time of a busy GPU: some may have no part in the case, and the slowest one jumps
@@ -147,9 +147,9 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, ste
                 if not lease.strangers():
                     break
             slowest = [max(x) for x in zip(*(q["us"] for q in r))]
-            us.setdefault(v, []).append(st.median(slowest)); own.setdefault(v, []).append(st.mean(st.median(q["us"]) for q in r))
+            us.setdefault(v, []).append(st.median(slowest))
             worst[v] = max(slowest + [worst.get(v, 0)]); load.setdefault(v, []).append(lease.meter.mean(began, ended) if rough[old] >= 1000 else {})
-        block(old); [x.clear() for x in (us, own, worst, load)]  # settles the clocks; no power below a millisecond: it would be that of emptying the caches
+        block(old); [x.clear() for x in (us, worst, load)]  # settles the clocks; no power below a millisecond: it would be that of emptying the caches
         again = int(min(20000, steady * 1e6 / rough[old]))
         said, left = {}, [v for v in rough if v is not old]
         for k in range(MOST if left else 2):
@@ -180,7 +180,7 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, ste
             times = work and _try(v, old, lambda: v.ask("times", calls=int(min(1500, max(200, 1e6 / rough[old])))))
             if times:
                 did = [(work[0][k][0], *(st.mean(w[k][q] for w in work) for q in (1, 2))) for k in range(len(work[0]))]
-                res["gap"][v.name] = {**method.gap(call, call - st.mean(us[v]) + st.mean(own[v]), need, did, times, task.machine), **_mean(load[v])}
+                res["gap"][v.name] = {**method.gap(call, need, did, times, task.machine), **_mean(load[v])}
                 res.setdefault("launches", {})[v.name] = [(n, *(st.mean(t[k][q] for t in times) for q in (1, 2)), b, f, bool(times[0][k][0])) for k, (n, b, f) in enumerate(did)]
         say(case, res)
     return out

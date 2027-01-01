@@ -3,6 +3,7 @@ import time, unicodedata
 
 from .method import ENOUGH, PARTS
 
+WORDS = ("note", "ask", "settled", "keep")  # entries that say something and take no time
 WORTH = 0.03  # of a call: what removing something has to save before it is worth a larger change
 
 
@@ -93,12 +94,13 @@ def history(log):
     for e in log:
         if last is not None and e["began"] - last > 60:
             out.append(f"| | *（{clock(e['began'] - last)}：读代码、想、写）* | | |")
-        out.append(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['began']))} | {e['do']}{'：' + e['idea'] if e.get('idea') else ''} | {e.get('found', '')} | {clock(e['ended'] - e['began'])} |")
+        out.append(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['began']))} | {e['do']}{'：' + e['idea'] if e.get('idea') else ''} | {e.get('found', '')} | {clock(e['ended'] - e['began']) if e['do'] not in WORDS else ''} |")
         last = e["ended"]
     return "\n".join(["| 时间 | 做了什么 | 结果 | 用时 |", "|---|---|---|---:|", *out])
 
 
 def spent(log):
+    log = [e for e in log if e["do"] not in WORDS]
     if not log:
         return "还没有运行过。"
     mf = sum(e["ended"] - e["began"] for e in log); whole = log[-1]["ended"] - log[0]["began"]
@@ -108,9 +110,16 @@ def spent(log):
     return (f"从开工到现在 {clock(whole)}：mf 运行 {clock(mf)}（" + "，".join(f"{k} {len(v)} 次 {clock(sum(v))}" for k, v in by.items()) + f"），其余 {clock(whole - mf)} 在读代码、想和写。")
 
 
+def now(log):
+    """What a reader wants first: what is being done, and what waits for his decision."""
+    at = lambda e: time.strftime("%m-%d %H:%M", time.localtime(e["began"])); last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
+    ask = [e for e in log[max((i for i, e in enumerate(log) if e["do"] == "settled"), default=0):] if e["do"] == "ask"]
+    return ([f"**现在**（{at(last)}）：{last['idea']}", ""] if last else []) + (["**等你决定**", "", *(f"- （{at(e)}）{e['idea']}" for e in ask), ""] if ask else [])
+
+
 def report(task, state, log):
     """report.md: the one page to read."""
-    out = [f"# {task.goal}", "", spent(log), ""]
+    out = [f"# {task.goal}", "", *now(log), spent(log), ""]
     if state.get("table"):
         out += ["## 现在", "", "```", table(state["table"]), "```", "", advice(state["table"]), ""]
     if last := next((e for e in reversed(log) if e["do"] == "final" and "table" in e), None):

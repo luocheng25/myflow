@@ -1,0 +1,139 @@
+"""The night shift: when the chat that works on a task falls silent - the network is gone, its window is closed, a tool hangs, it just stopped - a session of
+the Copilot command line on this machine takes the task over from what is on disk. It never opens the chat's own session: two programs in one session block
+each other. `mf keep` starts a watcher of its own; `mf keep --stop` ends it and hands the work back."""
+import json, os, shutil, signal, subprocess, sys, time, uuid
+from pathlib import Path
+
+HOME = Path(__file__).resolve().parent.parent
+INSTALL = "curl -fsSL https://gh.io/copilot-install | PREFIX=$HOME/.local bash"
+SILENT = float(os.environ.get("MF_SILENT", 30 * 60))  # s without an event in a session: a step may think or wait for a GPU for 10 minutes
+TICK = min(60, SILENT / 4)
+IDLE = 2  # launches in a row that leave nothing in the record: a person has to look
+
+TAKE_OVER = """你来接手一个没人看着的任务。原来的聊天已经 {silent} 分钟没有动静，用户不在。
+任务目录 {folder}，流程说明 {home}/skills/myflow/SKILL.md，命令 {home}/bin/mf -C {folder}。
+1. 先看 mf status、{folder}/report.md 最上面的“现在”和最近几条过程、被改仓库的 git status；手上没提交的改动先弄清楚再动，不要重复做过的。
+2. 接着做下一项。每开始一项、每得出一个结论，用 mf note 记一行：做什么、为什么、接下来。
+3. 需要用户决定的事不要做，用 mf note --ask 记下来（建议、依据、代价），先做别的。不推送。
+4. 清单做完了，或者只剩要用户决定的，用 mf note 写一段晨报（做成了什么、数字、没做成的、等他决定的），然后运行 mf keep --stop。"""
+GO_ON = "你又停下来了，任务还没完，仍然没人看着。看一眼 mf status，接着做；做完了或者只剩要用户决定的，就写晨报并运行 mf keep --stop。"
+
+
+def sessions():
+    return Path(os.environ.get("COPILOT_HOME") or Path.home() / ".copilot") / "session-state"
+
+
+def state(task):
+    f = task.state / "keep.json"
+    try:
+        return json.loads(f.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def on_duty(task):
+    """The night shift works on the task now, and the caller is not it."""
+    k = state(task)
+    return bool(k.get("since")) and os.environ.get("COPILOT_AGENT_SESSION_ID") != k["night"]
+
+
+def command():
+    return os.environ.get("MF_COPILOT") or shutil.which("copilot", path=f"{os.environ['PATH']}:{Path.home()}/.local/bin")
+
+
+def call(k, *more, **kw):
+    """The command line without questions; it must not push. gh, which knows the login, is often in ~/.local/bin only."""
+    env = {**os.environ, "PATH": f"{os.environ['PATH']}:{Path.home()}/.local/bin"}
+    env.pop("COPILOT_AGENT_SESSION_ID", None)
+    return subprocess.Popen([command(), *more, "--allow-all-tools", "--allow-all-paths", "--deny-tool=shell(git push)", "--no-ask-user", "-s", *k["model"]], env=env, stdin=subprocess.DEVNULL, start_new_session=True, **kw)
+
+
+def model_of(chat):
+    """The chat's model and effort, so that the night shift works like it."""
+    now = {}
+    for line in open(sessions() / chat / "events.jsonl", errors="replace"):
+        if '"selectedModel"' in line or '"newModel"' in line:
+            d = json.loads(line)["data"]; now.update({a: v for a, v in (("--model", d.get("newModel") or d.get("selectedModel")), ("--reasoning-effort", d.get("reasoningEffort"))) if v})
+    return [x for kv in now.items() for x in kv]
+
+
+def start(task, hours):
+    """Tries the command line while the user is still there, then leaves a watcher behind. Returns what to tell him."""
+    chat = os.environ.get("COPILOT_AGENT_SESSION_ID", "")
+    if not (sessions() / chat / "events.jsonl").is_file():
+        return None, "这里不是 Copilot 的聊天，没有可以接替的会话"
+    if not command():
+        return None, f"这台机器没有 Copilot 命令行，没法接手。装一次就行：{INSTALL}"
+    stop(task)
+    k = {"chat": chat, "night": str(uuid.uuid4()), "until": time.time() + hours * 3600, "model": model_of(chat), "since": 0}
+    p = call(k, "-p", "只回复 ok", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=task.folder)
+    try:
+        said = p.communicate(timeout=180)[0]
+    except subprocess.TimeoutExpired:
+        p.kill(); said = "180 秒没有回答"
+    if p.returncode or "ok" not in said.lower():
+        return None, f"Copilot 命令行现在就跑不起来，夜里也不行：{said.strip()[-400:]}"
+    (task.state / "keep.json").write_text(json.dumps(k))
+    subprocess.Popen([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(HOME)!r}); from myflow import cli, keep; keep.watch(cli.Task({str(task.folder)!r}))"],
+                     stdin=subprocess.DEVNULL, stdout=open(task.state / "keep.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)
+    return k, f"聊天超过 {SILENT / 60:.0f} 分钟没有动静，就由服务器上的另一个会话接着做，到 {time.strftime('%m-%d %H:%M', time.localtime(k['until']))} 为止"
+
+
+def stop(task):
+    """Ends the night shift; True if it had taken over."""
+    k = state(task); (task.state / "keep.json").unlink(missing_ok=True)
+    if k.get("pid") and os.environ.get("COPILOT_AGENT_SESSION_ID") != k["night"]:
+        _end(k["pid"])
+    return bool(k.get("since"))
+
+
+def _end(pid):
+    for s in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(pid, s); time.sleep(2)
+        except (ProcessLookupError, PermissionError):
+            return
+
+
+def _last(session):
+    """When something last happened in a session; 0 if never."""
+    try:
+        return (sessions() / session / "events.jsonl").stat().st_mtime
+    except OSError:
+        return 0
+
+
+def watch(task):
+    """The watcher. A launch without an answer (no network, no login) is tried again every few minutes until the end; one that does nothing counts as idle."""
+    say = lambda text: type(task)(task.folder).add(do="keep", idea=text, began=time.time(), ended=time.time())  # a new one: the others change its state
+    p, idle, dead = None, 0, False
+    while (k := state(task)) and time.time() < k["until"]:
+        if p and p.poll() is None:
+            if time.time() - max(_last(k["night"]), k["launched"]) > SILENT:  # it hangs: this process is ours to end
+                _end(p.pid); say("接手的会话卡住了，重启它")
+        elif p or k["since"] or time.time() - _last(k["chat"]) > SILENT:
+            if p:  # it stopped by itself
+                answered = _last(k["night"]) > k["launched"] + 1
+                if not answered and not dead:
+                    say("接手的会话连不上，每隔几分钟再试"); dead = True
+                done = [e for e in task.log() if e["began"] >= k["launched"] and e["do"] != "keep"]
+                idle = 0 if done or not answered else idle + 1
+                if idle == IDLE:
+                    say(f"接手的会话连着 {IDLE} 次没有进展，停了，等人来看"); (task.state / "keep.json").unlink(missing_ok=True); return
+                if not answered:
+                    time.sleep(min(300, SILENT))
+            first = not _last(k["night"])
+            if not k["since"]:
+                k["since"] = time.time(); say(f"聊天 {(time.time() - _last(k['chat'])) / 60:.0f} 分钟没有动静，服务器上的另一个会话接手")
+            k["launched"] = time.time()
+            p = call(k, *(("--session-id", k["night"], "-p", TAKE_OVER.format(silent=round(SILENT / 60), folder=task.folder, home=HOME)) if first else (f"--resume={k['night']}", "-p", GO_ON)),
+                     cwd=task.folder, stdout=open(task.state / "keep.log", "a"), stderr=subprocess.STDOUT)
+            k["pid"] = p.pid
+            if state(task):  # not stopped meanwhile
+                (task.state / "keep.json").write_text(json.dumps(k))
+            else:
+                _end(p.pid)
+        time.sleep(TICK)
+    if p and p.poll() is None and state(task):  # the time is up
+        say("到时间了，接手的会话停下"); _end(p.pid)
+    (task.state / "keep.json").unlink(missing_ok=True)

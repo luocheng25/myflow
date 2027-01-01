@@ -401,7 +401,10 @@ def main():
         task = Task(a.C)
         if a.do in ("start", "run", "ship", "final") and keep.on_duty(task):
             raise Stop("服务器上的另一个会话正在做这个任务。先把活接回来：mf keep --stop")
+        wait = keep.getting_ready() if a.do == "start" and not task.saved.get("ready") else None  # a new task: who goes on if the chat breaks off?
         {"start": start, "run": run, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
+        if wait:
+            wrong = wait(); task.save(ready=not wrong); print(f"\n{wrong}\n这句要告诉用户。" if wrong else "", end="\n" if wrong else "")
     except (Stop, bench.Failure, RepoError) as e:
         print(f"\nmf {a.do}：{e}", file=sys.stderr)
         if task and not task.added and time.time() - began > 5:  # time went into it: it belongs to the history

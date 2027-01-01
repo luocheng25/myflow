@@ -1,11 +1,11 @@
 """The night shift: when the chat that works on a task falls silent - the network is gone, its window is closed, a tool hangs, it just stopped - a session of
 the Copilot command line on this machine takes the task over from what is on disk. It never opens the chat's own session: two programs in one session block
 each other. `mf keep` starts a watcher of its own; `mf keep --stop` ends it and hands the work back."""
-import json, os, shutil, signal, subprocess, sys, time, uuid
+import json, os, shutil, signal, subprocess, sys, threading, time, uuid
 from pathlib import Path
 
 HOME = Path(__file__).resolve().parent.parent
-INSTALL = "curl -fsSL https://gh.io/copilot-install | PREFIX=$HOME/.local bash"
+INSTALL = "curl -fsSL https://gh.io/copilot-install | bash"
 SILENT = float(os.environ.get("MF_SILENT", 30 * 60))  # s without an event in a session: a step may think or wait for a GPU for 10 minutes
 TICK = min(60, SILENT / 4)
 IDLE = 2  # launches in a row that leave nothing in the record: a person has to look
@@ -37,15 +37,41 @@ def on_duty(task):
     return bool(k.get("since")) and os.environ.get("COPILOT_AGENT_SESSION_ID") != k["night"]
 
 
+def _env():
+    """gh, which knows the login, and the command line itself are often in ~/.local/bin only."""
+    return {**{k: v for k, v in os.environ.items() if k != "COPILOT_AGENT_SESSION_ID"}, "PATH": f"{os.environ['PATH']}:{Path.home()}/.local/bin", "PREFIX": f"{Path.home()}/.local"}
+
+
 def command():
-    return os.environ.get("MF_COPILOT") or shutil.which("copilot", path=f"{os.environ['PATH']}:{Path.home()}/.local/bin")
+    return os.environ.get("MF_COPILOT") or shutil.which("copilot", path=_env()["PATH"])
+
+
+def ready(model=()):
+    """Installs the command line if it is not there, and lets it answer once. What is wrong, "" if nothing."""
+    if not command():
+        try:  # without a terminal: the installer would ask there whether to change PATH
+            said = subprocess.run(["bash", "-c", "set -o pipefail; " + os.environ.get("MF_INSTALL", INSTALL)], env=_env(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=900, start_new_session=True).stdout
+        except subprocess.TimeoutExpired:
+            said = "15 分钟没有下载完"
+        if not command():
+            return f"**Copilot 命令行装不上，聊天断了没人能接手。** 原因：{said.strip()[-300:] or '没有输出'}\n手动装：{INSTALL.replace('| bash', '| PREFIX=$HOME/.local bash')}"
+    p = call({"model": model}, "-p", "只回复 ok", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        said = p.communicate(timeout=180)[0]
+    except subprocess.TimeoutExpired:
+        p.kill(); said = "180 秒没有回答"
+    return "" if not p.returncode and "ok" in said.lower() else f"**Copilot 命令行在，但用不了，聊天断了没人能接手。** 没登录的话，运行一次 copilot，输入 /login。它说：{said.strip()[-300:]}"
+
+
+def getting_ready():
+    """ready() beside other work; the result is a function that waits for it."""
+    said = []; t = threading.Thread(target=lambda: said.append(ready()), daemon=True); t.start()
+    return lambda: t.join() or said[0]
 
 
 def call(k, *more, **kw):
-    """The command line without questions; it must not push. gh, which knows the login, is often in ~/.local/bin only."""
-    env = {**os.environ, "PATH": f"{os.environ['PATH']}:{Path.home()}/.local/bin"}
-    env.pop("COPILOT_AGENT_SESSION_ID", None)
-    return subprocess.Popen([command(), *more, "--allow-all-tools", "--allow-all-paths", "--deny-tool=shell(git push)", "--no-ask-user", "-s", *k["model"]], env=env, stdin=subprocess.DEVNULL, start_new_session=True, **kw)
+    """The command line without questions; it must not push."""
+    return subprocess.Popen([command(), *more, "--allow-all-tools", "--allow-all-paths", "--deny-tool=shell(git push)", "--no-ask-user", "-s", *k["model"]], env=_env(), stdin=subprocess.DEVNULL, start_new_session=True, **kw)
 
 
 def model_of(chat):
@@ -58,21 +84,14 @@ def model_of(chat):
 
 
 def start(task, hours):
-    """Tries the command line while the user is still there, then leaves a watcher behind. Returns what to tell him."""
+    """Sees to the command line while the user is still there, then leaves a watcher behind. Returns what to tell him."""
     chat = os.environ.get("COPILOT_AGENT_SESSION_ID", "")
     if not (sessions() / chat / "events.jsonl").is_file():
         return None, "这里不是 Copilot 的聊天，没有可以接替的会话"
-    if not command():
-        return None, f"这台机器没有 Copilot 命令行，没法接手。装一次就行：{INSTALL}"
     stop(task)
     k = {"chat": chat, "night": str(uuid.uuid4()), "until": time.time() + hours * 3600, "model": model_of(chat), "since": 0}
-    p = call(k, "-p", "只回复 ok", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, cwd=task.folder)
-    try:
-        said = p.communicate(timeout=180)[0]
-    except subprocess.TimeoutExpired:
-        p.kill(); said = "180 秒没有回答"
-    if p.returncode or "ok" not in said.lower():
-        return None, f"Copilot 命令行现在就跑不起来，夜里也不行：{said.strip()[-400:]}"
+    if wrong := ready(k["model"]):
+        return None, wrong
     (task.state / "keep.json").write_text(json.dumps(k))
     subprocess.Popen([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(HOME)!r}); from myflow import cli, keep; keep.watch(cli.Task({str(task.folder)!r}))"],
                      stdin=subprocess.DEVNULL, stdout=open(task.state / "keep.log", "a"), stderr=subprocess.STDOUT, start_new_session=True)

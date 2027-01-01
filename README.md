@@ -1,23 +1,30 @@
 # myflow（lite）
 
-GPU kernel 优化的最小流程：**在聊天里做，先算最快能多快、现在差在哪，只改证明了值得改的。** 纯 Python 标准库；被测的一侧用 torch。
+**在聊天里优化 GPU kernel。** 你只在聊天里说话；这个仓库给 agent 两样东西：一份流程说明，和一个在后台测量、记录、断线接手的小工具（纯 Python 标准库）。
 
 ## 怎么用
-你在聊天里说一句话就行：
+新开一个聊天，第一句带上说明的链接，后面写你要做的事：
 
-> 优化 V4-Pro 的 4096 行，做到最好，别动接口，今晚接着做。
+```
+按 https://github.com/luocheng25/myflow/blob/lite/skills/myflow/SKILL.md 做。
+优化 V4-Pro 的 4096 行，做到最好，别动接口，今晚接着做。
+```
 
-agent 会复述目标、报告差在哪和打算，然后一项一项做：改、测 1 分钟、有收益就提交并给你一张卡片。重要的技术决定它会告诉你，琐事只进记录。
+- 链接只在每个新聊天的第一句加，同一个聊天里后面不用再加。嫌长就存成输入法的快捷短语。
+- 换机器也是同一句话：agent 会自己把仓库取到 `~/myflow`，已经有就更新。服务器要能访问 GitHub。
+- 断线接手要用 Copilot 命令行，新任务开始时会自动检查并安装；装不上或没登录才会告诉你。
+
+## 你要做的
+| 什么时候 | 做什么 |
+|---|---|
+| 开头 | 说一句话：目标、能改什么、不能碰什么 |
+| 新算子 | 看一页方案（做法、上限、测试用例），同意或改 |
+| 中途 | 看提交的卡片和【决定】；标着“等你同意”的回一句；随时可以插话 |
+| 最后 | 看一页报告，同意推送 |
+
 完整流程只有一份，人和 agent 看同一份：[skills/myflow/SKILL.md](skills/myflow/SKILL.md)。
 
-## 换机器
-说明和工具都在这个仓库里，不放在某台机器上。选一种：
-- **装成 VS Code 插件**（推荐，只做一次）：在你自己的 VS Code 里打开 [vscode://chat-plugin/install?source=luocheng25%2Fmyflow%23lite&plugin=myflow](vscode://chat-plugin/install?source=luocheng25%2Fmyflow%23lite&plugin=myflow)。它装在你这一侧，连到哪台服务器都带过去。
-- **什么都不装**：在话里加一句“按 https://github.com/luocheng25/myflow/blob/lite/skills/myflow/SKILL.md 做”，agent 会自己把仓库取下来。
-
-夜里要在服务器上接着做，那台服务器还需要 Copilot 命令行，装一次：`curl -fsSL https://gh.io/copilot-install | PREFIX=$HOME/.local bash`，并用 `gh auth login` 或 `copilot` 里的 `/login` 登录。
-
-## 命令
+## 命令（agent 用的，你不用运行）
 ```
 mf start [--plan]                  记下基线，扫全部 case；--plan：还没有代码，只算参考时间
 mf run "试什么，为什么" [--try a b] [--remove c d] [--cases x,y]
@@ -72,7 +79,7 @@ case  受限于  实测 us  参考  达成率   线  多做的功  GEMM 慢  GEM
 | [myflow/bench.py](myflow/bench.py) | 起各版本的进程，轮流测 |
 | [myflow/adapter.py](myflow/adapter.py) | 被测进程这一侧：计时、计数器、输出摘要 |
 | [myflow/gpus.py](myflow/gpus.py)、[repo.py](myflow/repo.py)、[report.py](myflow/report.py)、[peak.py](myflow/peak.py) | 占卡、git、打印、测本机上限 |
-| [docs/](docs) | 适配脚本；带宽、算力两份优化清单 |
+| [docs/](docs) | 测试用例、代码写法、差距分析；带宽、算力两份优化清单；适配脚本 |
 | [knowledge/](knowledge) | 以前踩过的坑，每张卡片一条 |
 | [opt_myflow.md](opt_myflow.md) | myflow 自己的优化目标和过程，只追加 |
 

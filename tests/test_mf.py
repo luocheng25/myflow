@@ -59,7 +59,7 @@ class Toy(unittest.TestCase):
             shutil.copy(HOME / "examples/toy" / f, self.dir)
         shutil.copy(HOME / "examples/toy/kernel.py", self.repo)
         self.git("init", "-q", "-b", "main"); self.git("config", "user.name", "t"); self.git("config", "user.email", "t@t"); self.git("add", "-A"); self.git("commit", "-qm", "first")
-        (self.dir / "card.md").write_text(CARD)
+        (self.dir / "card.md").write_text(CARD); os.environ["MF_COPILOT"] = "/bin/echo"  # stands for a command line that is there and answers
 
     def tearDown(self):
         shutil.rmtree(self.dir)
@@ -169,7 +169,7 @@ class Keep(Toy):
     def night(self, *plan, until):
         (self.dir / "session-state/chat").mkdir(parents=True); (self.dir / "session-state/chat/events.jsonl").write_text('{"data": {"selectedModel": "m", "reasoningEffort": "max"}}\n')
         fake = self.dir / "copilot"; fake.write_text(FAKE.format(python=sys.executable, here=str(self.dir), mf=str(HOME / "bin/mf"))); fake.chmod(0o755); (self.dir / "plan").write_text("\n".join(plan) + "\n")
-        self.env = {"COPILOT_HOME": str(self.dir), "COPILOT_AGENT_SESSION_ID": "chat", "MF_COPILOT": str(fake), "MF_SILENT": "3"}; os.environ.update(self.env); self.addCleanup(lambda: [os.environ.pop(k, None) for k in self.env])
+        self.env = {"COPILOT_HOME": str(self.dir), "COPILOT_AGENT_SESSION_ID": "chat", "MF_COPILOT": str(fake), "MF_SILENT": "3"}; os.environ.update(self.env); self.addCleanup(lambda: [os.environ.pop(k, None) for k in self.env if k != "MF_COPILOT"])
         self.assertIn("没有动静", self.mf("keep")); end = time.time() + 60; page = self.dir / "report.md"
         while time.time() < end and not (page.exists() and until in page.read_text()):
             time.sleep(0.3)
@@ -189,6 +189,17 @@ class Keep(Toy):
         """The chat is back: it may not work beside the other one, and gets the work with what was done."""
         self.night("hang", until="接手"); self.assertIn("先把活接回来", self.mf("start", ok=False)); self.assertIn("正在做这个任务", self.mf("status", ok=False))
         self.assertIn("活接回来了", self.mf("keep", "--stop")); self.assertFalse((self.dir / ".mf/keep.json").exists()); self.mf("start")
+
+    def test_sees_to_the_command_line(self):
+        """A new task installs it without a word; it is only told when that fails, or when it does not answer."""
+        home = self.dir / "home"; old = {k: os.environ.get(k) for k in ("HOME", "MF_COPILOT", "MF_INSTALL")}; os.environ.update(HOME=str(home)); del os.environ["MF_COPILOT"]
+        put = lambda says: f"mkdir -p {home}/.local/bin && printf '#!/bin/sh\\necho {says}\\n' > {home}/.local/bin/copilot && chmod +x {home}/.local/bin/copilot"
+        try:
+            os.environ["MF_INSTALL"] = "echo no route to host; false"; out = self.mf("start"); self.assertIn("装不上", out); self.assertIn("no route to host", out); self.assertIn("先看", out)
+            os.environ["MF_INSTALL"] = put("please log in"); self.assertIn("/login", self.mf("start")); self.assertIn("/login", self.mf("start"))
+            os.environ["MF_INSTALL"] = put("ok"); shutil.rmtree(home); self.assertNotIn("Copilot", self.mf("start")); self.assertTrue((home / ".local/bin/copilot").exists())
+        finally:
+            [os.environ.pop(k, None) if v is None else os.environ.update({k: v}) for k, v in old.items()]
 
     def test_waits_for_the_user(self):
         self.mf("note", "--ask", "4 行用哪条路径"); page = self.dir / "report.md"; self.assertIn("等你决定", page.read_text()); self.mf("note", "--settled", "用 decode"); self.assertNotIn("等你决定", page.read_text())

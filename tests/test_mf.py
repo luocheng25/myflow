@@ -227,7 +227,8 @@ class Keep(Toy):
         self.mf("start"); self.assertIn("mf note --plan", self.mf("status")); self.mf("note", "--plan", "权重读了两遍，先改它\n1. 读一遍：-40%")
         out = self.mf("status"); self.assertIn("权重读了两遍，先改它", out); self.assertNotIn("1. 读一遍", out.split("还没告诉用户")[1]); say("【打算】**权重读了两遍**，先改它"); self.assertNotIn("还没告诉用户", self.mf("status"))
         self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16"); self.assertRegex(self.mf("ship", str(self.dir / "card.md")), r"权重只读一遍（16 -4\d\.\d%）")
-        self.mf("note", "--ask", "两条队列：建议做，快 2%"); out = self.mf("status"); self.assertIn("- 权重只读一遍", out); self.assertIn("- 两条队列：建议做", out)
+        self.mf("note", "--ask", "先问的"); self.mf("note", "--settled", "先问的不用了"); self.mf("note", "--ask", "两条队列：建议做，快 2%")
+        out = self.mf("status"); self.assertIn("- 权重只读一遍", out); self.assertIn("- 两条队列：建议做", out); self.assertNotIn("- 先问的", out)
         say("提交 1：权重只读一遍（-40%）"); say("【决定】两条队列：建议做，快 2%"); self.assertNotIn("还没告诉用户", self.mf("status"))
         page = (self.dir / "report.md").read_text(); self.assertIn("**打算**", page); self.assertIn("| 权重只读一遍 | 16 -4", page)
 

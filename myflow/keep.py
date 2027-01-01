@@ -107,7 +107,8 @@ def unsaid(task, before):
         return []
     bare = lambda text: re.sub(r"\W", "", text.strip().splitlines()[0]) if text.strip() else ""
     said = "\n".join(re.sub(r"\W", "", json.loads(line)["data"].get("content") or "") for line in open(f, errors="replace") if '"assistant.message"' in line[:60])
-    out = [e["idea"].splitlines()[0] for e in log if e["do"] in ("plan", "ask", "ship") and bare(e["idea"])[:40] not in said]
+    settled = max((i for i, e in enumerate(log) if e["do"] == "settled"), default=-1)  # no question before it is open any more
+    out = [e["idea"].splitlines()[0] for i, e in enumerate(log) if e["do"] in ("plan", "ask", "ship") and not (e["do"] == "ask" and i < settled) and bare(e["idea"])[:40] not in said]
     return ["差在哪、打算怎么做：先用 mf note --plan 写下来"] * (log[0]["do"] == "start" and all(e["do"] != "plan" for e in log)) + out
 
 

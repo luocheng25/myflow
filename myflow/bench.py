@@ -189,11 +189,11 @@ def compare(task, lease, versions, cases, *, right=(), split=(), ship=False, ste
 def scan(make, lease, settings, cases, say):
     """One version under several numbers of its own, switched while it runs: no start of processes between them, neither its time nor its luck. make(): a new
     version, also after a setting that ended the last one. say(case, {setting: us, None when it failed}) after a case; "" is the code's own."""
-    v = make()
+    v, bad = make(), set()  # a start of the processes for every failure: a setting gets one
     try:
         for case in cases:
             us, rough = {}, None
-            for s in ("", *settings):
+            for s in ("", *(s for s in settings if s not in bad)):
                 try:
                     if s == "" or v.dead:
                         v = make() if v.dead else v; v.start(); v.ask("case", case=case)
@@ -201,7 +201,7 @@ def scan(make, lease, settings, cases, say):
                 except Failure as e:
                     if s == "":
                         raise
-                    print(f"  {s} 在 {case} 上失败：{str(e).splitlines()[0][:200]}", flush=True)
+                    bad.add(s); print(f"  {s} 在 {case} 上失败，后面不再试：{str(e).splitlines()[0][:200]}", flush=True)
             if v.dead:
                 v = make(); v.start(); v.ask("case", case=case)
             lease.settled(); calls = int(min(1000, max(30, 0.4e6 / rough)))

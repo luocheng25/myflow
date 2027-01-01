@@ -57,7 +57,7 @@ def timeline(case, res):
     """Every launch of a call: when it runs, what it reads and computes. * on a side stream."""
     out = []
     for name, rows in res.get("launches", {}).items():
-        out += [f"{case} {name}", cells([["kernel", "从 us", "到", "用时", "读 MB", "GFLOP"]] + [[("* " if side else "") + n, f"{a:.0f}", f"{z:.0f}", f"{z - a:.0f}", f"{b / 1e6:.1f}", f"{f / 1e9:.1f}"]
+        out += [f"{case} {name}", cells([["kernel", "从 us", "到", "用时", "读 MB", "GFLOP"]] + [[("* " if side else "") + (n or "?"), f"{a:.0f}", f"{z:.0f}", f"{z - a:.0f}", f"{b / 1e6:.1f}", f"{f / 1e9:.1f}"]
                                                                               for n, a, z, b, f, side in rows]), ""]
     return "\n".join(out)
 

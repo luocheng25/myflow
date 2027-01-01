@@ -217,17 +217,19 @@ class Keep(Toy):
         text = page.read_text(); self.assertIn(until, text); return text, (self.dir / "launches").read_text().splitlines()
 
     def test_told_or_only_thought(self):
-        """The diagnosis, a card, a question: told when a message of the chat has them, not when a command has printed them."""
+        """The plan, a card, a question: told when a message of the chat has their first line, not when a command has printed it."""
         f = self.dir / "session-state/chat/events.jsonl"; f.parent.mkdir(parents=True); f.write_text("")
         env = {"COPILOT_HOME": str(self.dir), "COPILOT_AGENT_SESSION_ID": "chat"}; os.environ.update(env); self.addCleanup(lambda: [os.environ.pop(k, None) for k in env])
 
         def say(text):
             with open(f, "a") as out:
-                out.write(json.dumps({"type": "assistant.message", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() + 1)), "data": {"content": text}}) + "\n")
-        self.mf("start"); self.assertIn("目标、诊断和打算", self.mf("status")); say("目标和打算" * 40)
-        self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16"); self.assertNotIn("还没告诉用户", self.mf("ship", str(self.dir / "card.md")))
-        self.mf("note", "--ask", "两条队列：建议做，快 2%"); out = self.mf("status"); self.assertNotIn("诊断和打算", out); self.assertIn("卡片：权重只读一遍", out); self.assertIn("要他决定的：两条队列", out)
-        say("**权重只读一遍**\n改前…"); say("【等你决定】两条队列：建议做，快 2%"); self.assertNotIn("还没告诉用户", self.mf("status"))
+                out.write(json.dumps({"type": "assistant.message", "data": {"content": text}}) + "\n")
+        self.mf("start"); self.assertIn("mf note --plan", self.mf("status")); self.mf("note", "--plan", "权重读了两遍，先改它\n1. 读一遍：-40%")
+        out = self.mf("status"); self.assertIn("权重读了两遍，先改它", out); self.assertNotIn("1. 读一遍", out.split("还没告诉用户")[1]); say("【打算】**权重读了两遍**，先改它"); self.assertNotIn("还没告诉用户", self.mf("status"))
+        self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16"); self.assertRegex(self.mf("ship", str(self.dir / "card.md")), r"权重只读一遍（16 -4\d\.\d%）")
+        self.mf("note", "--ask", "两条队列：建议做，快 2%"); out = self.mf("status"); self.assertIn("- 权重只读一遍", out); self.assertIn("- 两条队列：建议做", out)
+        say("提交 1：权重只读一遍（-40%）"); say("【决定】两条队列：建议做，快 2%"); self.assertNotIn("还没告诉用户", self.mf("status"))
+        page = (self.dir / "report.md").read_text(); self.assertIn("**打算**", page); self.assertIn("| 权重只读一遍 | 16 -4", page)
 
     def test_takes_over_until_done(self):
         """Silence, a launch that hangs, two without a network, one that works, one that finishes: then nobody is launched any more."""

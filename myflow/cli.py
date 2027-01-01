@@ -224,7 +224,7 @@ def ship(task, a):
     new = git(repo, "rev-parse", "HEAD")
     task.save(base=new, table=table)
     task.add(do="ship", idea=card.splitlines()[0], began=began, ended=time.time(), cases=found, card=text, commit=new, found=brief(found, ()))
-    print(f"已提交 {new[:10]}，它是新的原版。把这张卡片发给用户：\n\n{text}\n\n{report.advice(table)}")
+    print(f"已提交 {new[:10]}，它是新的原版。卡片在 report.md 里了，聊天里发这一行：\n{card.splitlines()[0]}（{report.moved({'cases': found})}）\n\n{report.advice(table)}")
 
 
 def loss(r):
@@ -298,10 +298,11 @@ def odd(task, lease, commit):
 
 
 def note(task, a):
-    """A line for whoever reads on: what is being done, why, what comes next; --ask: what the user has to decide; --settled: what he decided."""
-    task.add(do="ask" if a.ask else "settled" if a.settled else "note", idea=" ".join(a.text), began=time.time(), ended=time.time())
-    if a.ask:
-        print(f"把这段原样发给用户：\n【等你决定】{' '.join(a.text)}")
+    """A line for whoever reads on: what is being done, why, what comes next; --plan: the gap, and what is done about it in which order; --ask: what the user has
+    to decide; --settled: what he decided."""
+    text = " ".join(a.text); task.add(do=next((k for k in ("plan", "ask", "settled") if getattr(a, k)), "note"), idea=text, began=time.time(), ended=time.time())
+    if a.ask or a.plan:
+        print(f"全文在 report.md 里了，聊天里发这一行：\n{'【决定】' if a.ask else '【打算】'}{text.splitlines()[0]}")
 
 
 def night(task, a):
@@ -468,7 +469,7 @@ def main():
     p = sub.add_parser("ship", help="提交 mf run 测过的这份代码，不再重测"); p.add_argument("card", help="卡片文件，它就是提交信息")
     p = sub.add_parser("final", help="收尾：全部 case，全部提交加起来和最初的基线比，再跑仓库的测试"); p.add_argument("--push", action="store_true", help="都过了就推送，用户同意以后用")
     sub.add_parser("status", help="现在的差距、移除实验、时间花在哪")
-    p = sub.add_parser("note", help="记一行：在做什么、为什么、接下来"); p.add_argument("text", nargs="+"); p.add_argument("--ask", action="store_true", help="要用户决定的事：建议、依据、代价"); p.add_argument("--settled", action="store_true", help="用户定了：前面 --ask 的都了结")
+    p = sub.add_parser("note", help="记一行：在做什么、为什么、接下来"); p.add_argument("text", nargs="+"); p.add_argument("--plan", action="store_true", help="差在哪、按什么顺序做、每项值多少"); p.add_argument("--ask", action="store_true", help="要用户决定的事：建议、依据、代价；第一行要能单独看懂"); p.add_argument("--settled", action="store_true", help="用户定了：前面 --ask 的都了结")
     p = sub.add_parser("keep", help="聊天没动静了（断网、关窗口、卡死），由服务器上的另一个会话接着做"); p.add_argument("--hours", type=float, default=14, help="管多久，默认 14 小时"); p.add_argument("--stop", action="store_true", help="把活接回来")
     a, task, began = ap.parse_args(), None, time.time()
     a.cases = [c for part in getattr(a, "cases", None) or () for c in part if c]
@@ -481,7 +482,7 @@ def main():
         if wait:
             wrong = wait(); task.save(ready=not wrong); print(f"\n{wrong}\n这句要告诉用户。" if wrong else "", end="\n" if wrong else "")
         if a.do != "keep" and (quiet := keep.unsaid(task, began)):
-            print("\n**还没告诉用户**：聊天里找不到，写在思考里、记在 mf note 里都不算。现在原样发出去：\n" + "\n".join(f"- {x}" for x in quiet))
+            print("\n**还没告诉用户**：聊天里找不到。写在思考里不算；带着工具调用发的长正文也常常到不了。每条再发一行，全文他看 report.md：\n" + "\n".join(f"- {x}" for x in quiet))
     except (Stop, bench.Failure, RepoError) as e:
         print(f"\nmf {a.do}：{e}", file=sys.stderr)
         if task and not task.added and time.time() - began > 5:  # time went into it: it belongs to the history

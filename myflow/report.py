@@ -3,7 +3,7 @@ import time, unicodedata
 
 from .method import ENOUGH, PARTS
 
-WORDS = ("note", "ask", "settled", "keep")  # entries that say something and take no time
+WORDS = ("note", "plan", "ask", "settled", "keep")  # entries that say something and take no time
 WORTH = 0.03  # of a call: what removing something has to save before it is worth a larger change
 
 
@@ -103,7 +103,7 @@ def history(log):
     for e in log:
         if last is not None and e["began"] - last > 60:
             out.append(f"| | *（{clock(e['began'] - last)}：读代码、想、写）* | | |")
-        out.append(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['began']))} | {e['do']}{'：' + e['idea'] if e.get('idea') else ''} | {e.get('found', '')} | {clock(e['ended'] - e['began']) if e['do'] not in WORDS else ''} |")
+        out.append(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['began']))} | {e['do']}{'：' + e['idea'].replace(chr(10), ' / ') if e.get('idea') else ''} | {e.get('found', '')} | {clock(e['ended'] - e['began']) if e['do'] not in WORDS else ''} |")
         last = e["ended"]
     return "\n".join(["| 时间 | 做了什么 | 结果 | 用时 |", "|---|---|---|---:|", *out])
 
@@ -120,22 +120,31 @@ def spent(log):
 
 
 def now(log):
-    """What a reader wants first: what is being done, and what waits for his decision."""
+    """What a reader wants first: what is being done, what waits for his decision, and what is planned."""
     at = lambda e: time.strftime("%m-%d %H:%M", time.localtime(e["began"])); last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
-    ask = [e for e in log[max((i for i, e in enumerate(log) if e["do"] == "settled"), default=0):] if e["do"] == "ask"]
-    return ([f"**现在**（{at(last)}）：{last['idea']}", ""] if last else []) + (["**等你决定**", "", *(f"- （{at(e)}）{e['idea']}" for e in ask), ""] if ask else [])
+    ask = [e for e in log[max((i for i, e in enumerate(log) if e["do"] == "settled"), default=0):] if e["do"] == "ask"]; plan = next((e for e in reversed(log) if e["do"] == "plan"), None)
+    full = lambda e, pad="": e["idea"].replace("\n", "  \n" + pad)  # its lines stay lines in Markdown
+    return (([f"**现在**（{at(last)}）：{full(last)}", ""] if last else []) + (["**等你决定**（不回就按建议做能撤回的部分）", "", *(f"- （{at(e)}）{full(e, '  ')}" for e in ask), ""] if ask else [])
+            + ([f"**打算**（{at(plan)}）：{full(plan)}", ""] if plan else []))
+
+
+def moved(ship):
+    """The cases that a commit has changed most."""
+    d = sorted(((x["diff"] / r["us"], c) for c, r in ship.get("cases", {}).items() for x in [r["arms"]["new"]] if "diff" in x), key=lambda x: -abs(x[0]))
+    return "，".join(f"{c} {x:+.1%}" for x, c in d[:3] if abs(x) >= 0.01) or "持平"
 
 
 def report(task, state, log):
-    """report.md: the one page to read."""
-    out = [f"# {task.goal}", "", *now(log), spent(log), ""]
-    if state.get("table"):
-        out += ["## 现在", "", "```", table(state["table"]), "```", "", advice(state["table"]), ""]
-    if last := next((e for e in reversed(log) if e["do"] == "final" and "table" in e), None):
-        out += ["## 和最初的基线比", "", "```", last["table"], "```", ""]
-    ships = [e for e in log if e["do"] == "ship" and e.get("commit")]
+    """report.md: the one page to read, open beside the chat. What is new comes first."""
+    ships = [e for e in reversed(log) if e["do"] == "ship" and e.get("commit")]; last = next((e for e in reversed(log) if e["do"] == "final" and "table" in e), None)
+    out = [f"# {task.goal}", "", *now(log)]
     if ships:
-        out += [f"## 提交（{len(ships)} 次）", ""]
-        for e in reversed(ships):
-            out += [f"### {e['commit'][:10]}", "", "```", e["card"], "```", ""]
-    return "\n".join(out + ["## 过程", "", history(log), ""])
+        out += [f"## 提交（{len(ships)} 次，新的在前）", "", "| 时间 | 做了什么 | 变化最大的 |", "|---|---|---|",
+                *(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['ended']))} | {e['card'].splitlines()[0]} | {moved(e)} |" for e in ships), ""]
+    if last:
+        out += ["## 和最初的基线比", "", "```", last["table"], "```", ""]
+    for e in ships:
+        out += [f"### 卡片 {e['commit'][:10]}", "", "```", e["card"], "```", ""]
+    if state.get("table"):
+        out += ["## 差距", "", "```", table(state["table"]), "```", "", advice(state["table"]), ""]
+    return "\n".join(out + ["## 过程", "", spent(log), "", history(log), ""])

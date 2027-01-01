@@ -103,6 +103,14 @@ def _last(session):
         return 0
 
 
+def _answers(session):
+    """How often the model has answered in a session: without a network a launch writes events too, but no answer."""
+    try:
+        return open(sessions() / session / "events.jsonl", errors="replace").read().count('"assistant.message"')
+    except OSError:
+        return 0
+
+
 def watch(task):
     """The watcher. A launch without an answer (no network, no login) is tried again every few minutes until the end; one that does nothing counts as idle."""
     say = lambda text: type(task)(task.folder).add(do="keep", idea=text, began=time.time(), ended=time.time())  # a new one: the others change its state
@@ -113,7 +121,7 @@ def watch(task):
                 _end(p.pid); say("接手的会话卡住了，重启它")
         elif p or k["since"] or time.time() - _last(k["chat"]) > SILENT:
             if p:  # it stopped by itself
-                answered = _last(k["night"]) > k["launched"] + 1
+                answered = _answers(k["night"]) > before
                 if not answered and not dead:
                     say("接手的会话连不上，每隔几分钟再试"); dead = True
                 done = [e for e in task.log() if e["began"] >= k["launched"] and e["do"] != "keep"]
@@ -125,7 +133,7 @@ def watch(task):
             first = not _last(k["night"])
             if not k["since"]:
                 k["since"] = time.time(); say(f"聊天 {(time.time() - _last(k['chat'])) / 60:.0f} 分钟没有动静，服务器上的另一个会话接手")
-            k["launched"] = time.time()
+            k["launched"], before = time.time(), _answers(k["night"])
             p = call(k, *(("--session-id", k["night"], "-p", TAKE_OVER.format(silent=round(SILENT / 60), folder=task.folder, home=HOME)) if first else (f"--resume={k['night']}", "-p", GO_ON)),
                      cwd=task.folder, stdout=open(task.state / "keep.log", "a"), stderr=subprocess.STDOUT)
             k["pid"] = p.pid

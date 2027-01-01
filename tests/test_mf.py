@@ -151,8 +151,10 @@ if "只回复 ok" in a: print("ok"); sys.exit()
 night = a[a.index("--session-id") + 1] if "--session-id" in a else next(x for x in a if x.startswith("--resume=")).split("=")[1]
 n = here / "launches"; k = len(n.read_text().splitlines()) if n.exists() else 0; n.open("a").write(" ".join(a[:3])[:60].replace(chr(10), " ") + chr(10))
 do = (here / "plan").read_text().splitlines()[k]
+d = here / "session-state" / night; d.mkdir(parents=True, exist_ok=True); time.sleep(1.2); say = lambda t: (d / "events.jsonl").open("a").write('{{"type": "%s"}}' % t + chr(10))
+say("session.resume")
 if do == "offline": sys.exit(1)
-d = here / "session-state" / night; d.mkdir(parents=True, exist_ok=True); time.sleep(1.2); (d / "events.jsonl").open("a").write("x" + chr(10))
+say("assistant.message")
 mf = lambda *w: subprocess.run([{mf!r}, "-C", {here!r}, *w], env=dict(os.environ, COPILOT_AGENT_SESSION_ID=night))
 if do == "hang": time.sleep(600)
 if do == "work": mf("note", "接着做第", str(k), "项")
@@ -174,10 +176,10 @@ class Keep(Toy):
         text = page.read_text(); self.assertIn(until, text); return text, (self.dir / "launches").read_text().splitlines()
 
     def test_takes_over_until_done(self):
-        """Silence, a launch without a network, one that hangs, one that works, one that finishes: then nobody is launched any more."""
-        text, launches = self.night("offline", "hang", "work", "done", "work", until="晨报")
-        self.assertIn("连不上", text); self.assertIn("卡住了，重启它", text); self.assertIn("接着做第 2 项", text); time.sleep(5)
-        self.assertEqual(len((self.dir / "launches").read_text().splitlines()), 4); self.assertTrue(launches[1].startswith("--session-id")); self.assertTrue(launches[2].startswith("--resume="))
+        """Silence, a launch that hangs, two without a network, one that works, one that finishes: then nobody is launched any more."""
+        text, launches = self.night("hang", "offline", "offline", "work", "done", "work", until="晨报")
+        self.assertIn("连不上", text); self.assertIn("卡住了，重启它", text); self.assertIn("接着做第 3 项", text); time.sleep(5)
+        self.assertEqual(len((self.dir / "launches").read_text().splitlines()), 5); self.assertTrue(launches[0].startswith("--session-id")); self.assertTrue(launches[1].startswith("--resume="))
         self.assertFalse((self.dir / ".mf/keep.json").exists())
 
     def test_gives_up_without_progress(self):

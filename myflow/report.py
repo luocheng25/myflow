@@ -3,7 +3,7 @@ import re, time, unicodedata
 
 from .method import ENOUGH, PARTS
 
-WORDS = ("note", "plan", "ask", "tell", "settled", "result", "keep")  # entries that say something and take no time
+WORDS = ("note", "plan", "ask", "tell", "idea", "settled", "result", "keep")  # entries that say something and take no time
 WORTH = 0.03  # of a call: what removing something has to save before it is worth a larger change
 
 
@@ -122,7 +122,13 @@ def spent(log):
 def now(log):
     """For whoever goes on with the work: what is being done, and what waits for the user's decision."""
     last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
-    return ([f"**现在**（{at(last['began'])}）：{last['idea']}", ""] if last else []) + (["**等用户定**", "", *(f"- {e['idea'].splitlines()[0]}" for e in waiting(log)), ""] if waiting(log) else [])
+    return (([f"**现在**（{at(last['began'])}）：{last['idea']}", ""] if last else []) + (["**等用户定**", "", *(f"- {e['idea'].splitlines()[0]}" for e in waiting(log)), ""] if waiting(log) else [])
+            + (["**用户提的，还没估值、没排进方向**", "", *(f"- {e['idea'].splitlines()[0]}" for e in ideas(log)), ""] if ideas(log) else []))
+
+
+def ideas(log):
+    """What the user has thought of since the last plan: nobody has said yet what it is worth and when its turn comes."""
+    return [e for e in log[max((i for i, e in enumerate(log) if e["do"] in ("plan", "result")), default=0):] if e["do"] == "idea"]
 
 
 def waiting(log):
@@ -177,8 +183,8 @@ def sections(task, log):
         elif e["do"] == "ship" and e.get("card"):
             ships += 1; body = "\n".join(x for x in e["card"].splitlines()[1:] if not re.match(r"(Co-authored|Signed-off)-by:", x)).strip()
             short = re.sub(r"^(\[[^]]*] *)+", "", title); out.append((e["ended"], f"提交 {ships}：{short}（{moved(e)}）", [f"`{e['commit'][:10]}`", "", "```", body, "```", ""]))
-        elif e["do"] in ("ask", "tell", "settled", "result"):
-            out.append((e["ended"], {"ask": "请你定：", "tell": "请你知道：", "settled": "你定了：", "result": "结论："}[e["do"]] + title, full(e)))
+        elif e["do"] in ("ask", "tell", "idea", "settled", "result"):
+            out.append((e["ended"], {"ask": "请你定：", "tell": "请你知道：", "idea": "你提的：", "settled": "你定了：", "result": "结论："}[e["do"]] + title, full(e)))
         elif e["do"] == "final" and e.get("results"):
             r = e["results"]; own = [c for c in r if r[c][4] is not None]; kept = [r[c][2] for c in r if r[c][4] is None]
             body = lines([["尺寸", "最初 us", "现在", "变化", "达成率"], *([c, f"{r[c][0]:.0f}", f"{r[c][1]:.0f}", f"{r[c][2]:+.1%}", f"{r[c][4]:.0%}"] for c in shown(task, own or r))])
@@ -194,6 +200,7 @@ def document(task, log):
     out = [f"# {task.goal}", "", "mf 自动写：新的汇报加在最后，写过的不改，只有这一页开头会更新。每次测量的流水账在 [history.md](history.md)，不用看。", ""]
     out += [f"**现在**（{at(last['began'])}）：{last['idea']}", ""] if last else []
     out += ["**等你定**", "", *(f"- 第 {number['请你定：' + q]} 节：{q}" for q in open_), ""] if open_ else ["**等你定**：没有", ""]
+    out += ["**你提的，还没估值、没排进方向**", "", *(f"- {e['idea'].splitlines()[0]}" for e in ideas(log)), ""] if ideas(log) else []
     out += ["| 节 | 时间 | 汇报 |", "|---:|---|---|", *(f"| {n} | {at(t)} | {title} |" for n, (t, title, _) in enumerate(told, 1)), ""]
     for n, (t, title, body) in enumerate(told, 1):
         out += [f"## {n}. {title}", "", *body]

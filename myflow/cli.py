@@ -8,7 +8,7 @@ from .gpus import Lease
 from .repo import RepoError, changed, git, outside, snapshot, tree_at, undefined
 
 CARD_LINES = 20
-SAID = {"plan": "优化方向：从差距得出，每条针对哪一项、依据、估多少、改多大，按顺序", "ask": "要用户定的事：建议、依据、代价", "tell": "不用他定、但该知道的：换了做法、有取舍、意外", "settled": "他定了什么",
+SAID = {"plan": "优化方向：从差距得出，每条针对哪一项、依据、估多少、改多大，按顺序", "ask": "要用户定的事：建议、依据、代价", "tell": "不用他定、但该知道的：换了做法、有取舍、意外", "idea": "他提的新思路，用他的原话", "settled": "他定了什么",
         "result": "结论：每个方向做成了没有、差距还剩什么、下一步"}
 TESTS = float(os.environ.get("MF_TESTS", 3600))  # s that the repository's own tests may take
 MOVED = 0.02  # a change worth a line in a card: less than this can be the luck of a start
@@ -324,7 +324,7 @@ def note(task, a):
     """A line for whoever goes on with the work. With one of SAID it is a report to the user: the first line says it all, the others the details."""
     kind = next((k for k in SAID if getattr(a, k)), "note"); text = " ".join(a.text).strip()
     task.add(do=kind, idea=text, began=time.time(), ended=time.time())
-    if kind not in ("note", "settled"):
+    if kind not in ("note", "idea", "settled"):
         task.told({"plan": "优化方向", "ask": "请你定", "tell": "请你知道", "result": "结论"}[kind], text.splitlines()[0])
 
 
@@ -507,6 +507,8 @@ def main():
         {"start": start, "run": run, "scan": scan, "look": look, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
         if wait:
             wrong = wait(); task.save(ready=not wrong); print(f"\n{wrong}\n这句要告诉用户。" if wrong else "", end="\n" if wrong else "")
+        if a.do != "keep" and (new := report.ideas(task.log())):
+            print("\n**用户提了新思路，还没排进方向**：手上这一项做完以前，估一下它针对哪项差距、省多少，用 mf note --plan 写新一版方向，说明它排第几。\n" + "\n".join(f"- {e['idea'].splitlines()[0]}" for e in new))
         if a.do != "keep" and (quiet := keep.unsaid(task, began)):
             print("\n**还没告诉用户**：聊天里找不到。写在思考里不算；带着工具调用发的长正文也常常到不了。每条再发一行，全文他看 opt.md：\n" + "\n".join(f"- {x}" for x in quiet))
     except (Stop, bench.Failure, RepoError) as e:

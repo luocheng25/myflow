@@ -232,6 +232,8 @@ class Keep(Toy):
         self.mf("note", "--ask", "先问的"); self.mf("note", "--settled", "先问的不用了"); self.mf("note", "--ask", "两条队列：建议做，快 2%")
         out = self.mf("status"); self.assertIn("- 权重只读一遍", out); self.assertIn("- 两条队列：建议做", out); self.assertNotIn("- 先问的", out)
         say("提交 1：权重只读一遍（-40%）"); say("【决定】两条队列：建议做，快 2%"); self.assertNotIn("还没告诉用户", self.mf("status"))
+        self.mf("note", "--idea", "先算本卡就有的行"); self.assertIn("还没排进方向", self.mf("status")); self.assertIn("你提的，还没估值", (self.dir / "opt.md").read_text())  # from any chat: whoever works sees it
+        self.mf("note", "--plan", "两条队列以后，再试先算本卡的行"); self.assertNotIn("还没排进方向", self.mf("status"))
         page = (self.dir / "opt.md").read_text(); self.assertIn("优化方向：权重读了两遍", page); self.assertRegex(page, r"第 \d+ 节：两条队列")
 
     def test_takes_over_until_done(self):

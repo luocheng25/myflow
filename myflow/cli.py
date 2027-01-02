@@ -3,16 +3,18 @@ baseline), status, note (for whoever reads on), keep (who goes on when the chat 
 import argparse, contextlib, fcntl, json, os, random, re, signal, subprocess, sys, time
 from pathlib import Path
 
-from . import bench, keep, method, report
+from . import bench, inside, keep, method, report
 from .gpus import Lease
 from .repo import RepoError, changed, git, outside, snapshot, tree_at, undefined
 
 CARD_LINES = 20
+SAID = {"plan": "优化方向：从差距得出，每条针对哪一项、依据、估多少、改多大，按顺序", "ask": "要用户定的事：建议、依据、代价", "tell": "不用他定、但该知道的：换了做法、有取舍、意外", "settled": "他定了什么",
+        "result": "结论：每个方向做成了没有、差距还剩什么、下一步"}
 TESTS = float(os.environ.get("MF_TESTS", 3600))  # s that the repository's own tests may take
 MOVED = 0.02  # a change worth a line in a card: less than this can be the luck of a start
 SLOWER = lambda us: 0.01 if us >= 1000 else 0.02  # of a call: a case that loses this much on average over the starts of the processes stops a commit
 FIELDS = {"goal": None, "repo": None, "cases": None, "scope": None, "adapter": "adapter.py", "python": "python3", "env": "", "gpus": 1, "dtype": "fp8", "avoid": "",
-          "target": "enough", "tests": "", "push": "", "machine": {}}
+          "show": [], "target": "enough", "tests": "", "push": "", "machine": {}}
 
 
 class Stop(Exception):
@@ -74,7 +76,11 @@ class Task:
         self.added = True
         with open(self._file("log.jsonl"), "a") as f:
             f.write(json.dumps({**kw, "clock": {k: round(v, 1) for k, v in self.clock.items()}, "chat": os.environ.get("COPILOT_AGENT_SESSION_ID", "")}, ensure_ascii=False) + "\n")
-        (self.folder / "report.md").write_text(report.report(self, self.saved, self.log()))
+        log = self.log(); (self.folder / "opt.md").write_text(report.document(self, log)); (self.folder / "history.md").write_text(report.ledger(self, self.saved, log))
+
+    def told(self, kind, text):
+        """The line for the chat; the whole report is the last one in opt.md."""
+        print(f"全文是 opt.md 第 {len(report.sections(self, self.log()))} 节，聊天里发这一行：\n【{kind}】{text}")
 
     def limit(self, do):
         """Seconds a job may take: three times the longest so far, but a minute; the first time long enough to compile everything."""
@@ -114,7 +120,7 @@ def start(task, a):
         raise Stop(f"基线在 {'、'.join(wrong)} 上输出就是错的。先修对：错的基线没有可比性")
     table = gaps if not a.cases else {**task.saved.get("table", {}), **gaps}
     task.save(base=base, first=task.saved.get("first", base), table=table)
-    task.add(do="start", began=began, ended=time.time(), found=f"{len(gaps)} 个 case，{sum(1 for g in gaps.values() if report.room(g))} 个没过线")
+    task.add(do="start", began=began, ended=time.time(), found=f"{len(gaps)} 个 case，{sum(1 for g in gaps.values() if report.room(g))} 个没过线", **({} if a.cases else {"gaps": gaps}))
     print("\n" + report.table(table) + "\n\n" + report.advice(table))
 
 
@@ -193,6 +199,21 @@ def scan(task, a):
     print("\n同一组进程里切换，差 1% 以上可信；没有查对错。改好表以后 mf run 确认。")
 
 
+def look(task, a):
+    """One case from inside, with the code as it is."""
+    commit = snapshot(task.repo, "mf look"); readable(task.repo, based(task), commit)
+    with task.at_work(Lease(task.gpus)) as lease:
+        tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); v = bench.Version("new", tree, task, folder(task, "look"), lease.gpus, None); store = task.state / f"cache{task.place}/new/rank0"
+        try:
+            v.start()
+            for case in a.cases or report.focus(task.saved["table"], 1) or task.cases[-1:]:
+                us = v.ask("case", case=case)[0]["us"]; got = v.ask("look", calls=int(min(800, max(100, 0.4e6 / us))))
+                print("\n\n".join(x for x in (f"{case}：", inside.launches(got), inside.registers(store, got[0]["names"])) if x) + "\n", flush=True)
+        finally:
+            v.close()
+    task.save()
+
+
 def ship(task, a):
     """Commits what mf run has measured: this very code. Nothing is measured again; every case is before the end, by mf final."""
     began, repo, base = time.time(), task.repo, based(task)
@@ -224,7 +245,7 @@ def ship(task, a):
     new = git(repo, "rev-parse", "HEAD")
     task.save(base=new, table=table)
     task.add(do="ship", idea=card.splitlines()[0], began=began, ended=time.time(), cases=found, card=text, commit=new, found=brief(found, ()))
-    print(f"已提交 {new[:10]}，它是新的原版。卡片在 report.md 里了，聊天里发这一行：\n{card.splitlines()[0]}（{report.moved({'cases': found})}）\n\n{report.advice(table)}")
+    print(f"已提交 {new[:10]}，它是新的原版。"); task.told("提交", f"{card.splitlines()[0]}（{report.moved({'cases': found})}）"); print("\n" + report.advice(table))
 
 
 def loss(r):
@@ -266,14 +287,16 @@ def final(task, a):
         raise Stop("还没有提交过，没有可比的")
     with task.at_work(Lease(task.gpus)) as lease:
         odd(task, lease, now)
-        every(task, lease, first, now, task.cases, found, right=("new",), steady=10)
+        every(task, lease, first, now, task.cases, found, right=("new",), steady=10, split=("new",))
         print("重启进程，换个启动顺序再测一遍："); every(task, lease, first, now, task.cases, again, names=("new", "old"))
     both = {c: (loss(found[c]) + loss(again.get(c, found[c]))) / 2 for c in found}
     apart = {c: abs(loss(found[c]) - loss(again.get(c, found[c]))) / 2 for c in found}
     rows = [["case", "最初 us", "现在", "变化", "两次启动差", "达成率"]] + [[c, f"{found[c]['us']:.0f}", f"{found[c]['us'] * (1 + d):.0f}", f"{d:+.1%}", f"±{apart[c]:.1%}", f"{method.reference(found[c]['need'], task.machine)[0] / (found[c]['us'] * (1 + d)):.0%}" if found[c]["need"] else "-"] for c, d in both.items()]
     wrong = [c for c in task.cases if any(c not in x or failed(x[c]) for x in (found, again)) or not found[c]["arms"]["new"]["right"]]
     slow = [c for c in both if c not in wrong and slower(found[c], again[c])]
-    task.save(); task.add(do="final", began=began, ended=time.time(), found="；".join(f"{c} {d:+.1%}" for c, d in both.items()), table=report.cells(rows))
+    gaps = {c: r["gap"]["new"] for c, r in found.items() if "new" in r["gap"]}; task.save(table={**task.saved["table"], **gaps})
+    results = {c: [found[c]["us"], found[c]["us"] * (1 + d), d, apart[c], method.reference(found[c]["need"], task.machine)[0] / (found[c]["us"] * (1 + d)) if found[c]["need"] else None] for c, d in both.items()}
+    task.add(do="final", began=began, ended=time.time(), found="；".join(f"{c} {d:+.1%}" for c, d in both.items()), table=report.cells(rows), results=results, gaps=gaps)
     print("\n" + report.cells(rows))
     tested(task)
     if slow or wrong:
@@ -298,11 +321,11 @@ def odd(task, lease, commit):
 
 
 def note(task, a):
-    """A line for whoever reads on: what is being done, why, what comes next; --plan: the gap, and what is done about it in which order; --ask: what the user has
-    to decide; --settled: what he decided."""
-    text = " ".join(a.text); task.add(do=next((k for k in ("plan", "ask", "settled") if getattr(a, k)), "note"), idea=text, began=time.time(), ended=time.time())
-    if a.ask or a.plan:
-        print(f"全文在 report.md 里了，聊天里发这一行：\n{'【决定】' if a.ask else '【打算】'}{text.splitlines()[0]}")
+    """A line for whoever goes on with the work. With one of SAID it is a report to the user: the first line says it all, the others the details."""
+    kind = next((k for k in SAID if getattr(a, k)), "note"); text = " ".join(a.text).strip()
+    task.add(do=kind, idea=text, began=time.time(), ended=time.time())
+    if kind not in ("note", "settled"):
+        task.told({"plan": "优化方向", "ask": "请你定", "tell": "请你知道", "result": "结论"}[kind], text.splitlines()[0])
 
 
 def night(task, a):
@@ -363,7 +386,7 @@ def status(task, a):
     print(f"{report.table(task.saved['table'])}\n\n{report.advice(task.saved['table'])}\n\n{report.spent(log)}")
     if saved:
         print("上次提交以来的移除实验：" + "；".join(f"{c}：{'，'.join(x)}" for c, x in saved.items()))
-    print(f"全过程见 {task.folder / 'report.md'}")
+    print(f"给用户的汇报在 {task.folder / 'opt.md'}，流水账在 history.md")
 
 
 # ---- helpers
@@ -466,23 +489,26 @@ def main():
     p.add_argument("--try", dest="tries", nargs="+", default=[], metavar="名字", help="几个写法一起比，代码里用环境变量 MF_ARM 区分"); p.add_argument("--remove", nargs="+", default=[], metavar="名字", help="移除实验：只看时间，不查输出")
     p.add_argument("--cases", **cases)
     p = sub.add_parser("scan", help="代码里现成的数字（表里的一行、tile、常量）各是多少最好：同一组进程里切换，不用重启"); p.add_argument("settings", nargs="+", metavar="设置", help="adapter 的 setting() 认得的写法"); p.add_argument("--cases", **cases)
+    p = sub.add_parser("look", help="一个 case 的里面：每张卡每个 kernel 何时结束，慢的调用慢在哪，寄存器和溢出"); p.add_argument("--cases", **cases)
     p = sub.add_parser("ship", help="提交 mf run 测过的这份代码，不再重测"); p.add_argument("card", help="卡片文件，它就是提交信息")
     p = sub.add_parser("final", help="收尾：全部 case，全部提交加起来和最初的基线比，再跑仓库的测试"); p.add_argument("--push", action="store_true", help="都过了就推送，用户同意以后用")
     sub.add_parser("status", help="现在的差距、移除实验、时间花在哪")
-    p = sub.add_parser("note", help="记一行：在做什么、为什么、接下来"); p.add_argument("text", nargs="+"); p.add_argument("--plan", action="store_true", help="差在哪、按什么顺序做、每项值多少"); p.add_argument("--ask", action="store_true", help="要用户决定的事：建议、依据、代价；第一行要能单独看懂"); p.add_argument("--settled", action="store_true", help="用户定了：前面 --ask 的都了结")
+    p = sub.add_parser("note", help="记一行给接手的人：在做什么、为什么、接下来。带选项的是给用户的汇报，第一行要能单独看懂"); p.add_argument("text", nargs="+")
+    for k, text in SAID.items():
+        p.add_argument(f"--{k}", action="store_true", help=text)
     p = sub.add_parser("keep", help="聊天没动静了（断网、关窗口、卡死），由服务器上的另一个会话接着做"); p.add_argument("--hours", type=float, default=14, help="管多久，默认 14 小时"); p.add_argument("--stop", action="store_true", help="把活接回来")
     a, task, began = ap.parse_args(), None, time.time()
     a.cases = [c for part in getattr(a, "cases", None) or () for c in part if c]
     try:
         task = Task(a.C)
-        if a.do in ("start", "run", "scan", "ship", "final") and keep.on_duty(task):
+        if a.do in ("start", "run", "scan", "look", "ship", "final") and keep.on_duty(task):
             raise Stop("服务器上的另一个会话正在做这个任务。先把活接回来：mf keep --stop")
         wait = keep.getting_ready() if a.do == "start" and not task.saved.get("ready") else None  # a new task: who goes on if the chat breaks off?
-        {"start": start, "run": run, "scan": scan, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
+        {"start": start, "run": run, "scan": scan, "look": look, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
         if wait:
             wrong = wait(); task.save(ready=not wrong); print(f"\n{wrong}\n这句要告诉用户。" if wrong else "", end="\n" if wrong else "")
         if a.do != "keep" and (quiet := keep.unsaid(task, began)):
-            print("\n**还没告诉用户**：聊天里找不到。写在思考里不算；带着工具调用发的长正文也常常到不了。每条再发一行，全文他看 report.md：\n" + "\n".join(f"- {x}" for x in quiet))
+            print("\n**还没告诉用户**：聊天里找不到。写在思考里不算；带着工具调用发的长正文也常常到不了。每条再发一行，全文他看 opt.md：\n" + "\n".join(f"- {x}" for x in quiet))
     except (Stop, bench.Failure, RepoError) as e:
         print(f"\nmf {a.do}：{e}", file=sys.stderr)
         if task and not task.added and time.time() - began > 5:  # time went into it: it belongs to the history

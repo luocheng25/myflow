@@ -12,11 +12,11 @@ IDLE = 2  # launches in a row that leave nothing in the record: a person has to 
 
 TAKE_OVER = """你来接手一个没人看着的任务。原来的聊天已经 {silent} 分钟没有动静，用户不在。
 任务目录 {folder}，流程说明 {home}/skills/myflow/SKILL.md，命令 {home}/bin/mf -C {folder}。
-1. 先看 mf status、{folder}/report.md 最上面的“现在”和最近几条过程、被改仓库的 git status；手上没提交的改动先弄清楚再动，不要重复做过的。
+1. 先看 mf status、{folder}/opt.md（给用户的汇报）、{folder}/history.md 最后几条、被改仓库的 git status；手上没提交的改动先弄清楚再动，不要重复做过的。
 2. 接着做下一项。每开始一项、每得出一个结论，用 mf note 记一行：做什么、为什么、接下来。
 3. 需要用户决定的事不要做，用 mf note --ask 记下来（建议、依据、代价），先做别的。不推送。
-4. 清单做完了，或者只剩要用户决定的，用 mf note 写一段晨报（做成了什么、数字、没做成的、等他决定的），然后运行 mf keep --stop。"""
-GO_ON = "你又停下来了，任务还没完，仍然没人看着。看一眼 mf status，接着做；做完了或者只剩要用户决定的，就写晨报并运行 mf keep --stop。"
+4. 清单做完了，或者只剩要用户决定的，用 mf note --result 写结论（做成了什么、数字、没做成的、下一步），然后运行 mf keep --stop。"""
+GO_ON = "你又停下来了，任务还没完，仍然没人看着。看一眼 mf status，接着做；做完了或者只剩要用户决定的，就用 mf note --result 写结论并运行 mf keep --stop。"
 
 
 def sessions():
@@ -108,7 +108,7 @@ def unsaid(task, before):
     bare = lambda text: re.sub(r"\W", "", text.strip().splitlines()[0]) if text.strip() else ""
     said = "\n".join(re.sub(r"\W", "", json.loads(line)["data"].get("content") or "") for line in open(f, errors="replace") if '"assistant.message"' in line[:60])
     settled = max((i for i, e in enumerate(log) if e["do"] == "settled"), default=-1)  # no question before it is open any more
-    out = [e["idea"].splitlines()[0] for i, e in enumerate(log) if e["do"] in ("plan", "ask", "ship") and not (e["do"] == "ask" and i < settled) and bare(e["idea"])[:40] not in said]
+    out = [e["idea"].splitlines()[0] for i, e in enumerate(log) if e["do"] in ("plan", "ask", "tell", "ship", "result") and not (e["do"] == "ask" and i < settled) and bare(e["idea"])[:40] not in said]
     return ["差在哪、打算怎么做：先用 mf note --plan 写下来"] * (log[0]["do"] == "start" and all(e["do"] != "plan" for e in log)) + out
 
 

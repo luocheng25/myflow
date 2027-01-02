@@ -104,8 +104,10 @@ class Toy(unittest.TestCase):
         said = self.git("log", "-1", "--format=%B"); self.assertTrue(said.startswith("权重只读一遍")); self.assertRegex(said, r"16：\d+ → \d+ us（-\d"); self.assertIn("多做的功", said)
         self.assertEqual(self.git("status", "--porcelain"), "")
         self.assertRegex(self.mf("final"), r"16 +\d+ +\d+ +-4\d\.\d%"); self.assertIn("gemm", next((self.dir / ".mf/runs").glob("*run*/launches.txt")).read_text())
-        out = self.mf("status"); self.assertIn("mf 运行", out)
-        page = (self.dir / "report.md").read_text(); self.assertIn("权重只读一遍", page); self.assertIn("去掉 nosum", page)
+        out = self.mf("status"); self.assertIn("mf 运行", out); self.assertRegex(self.mf("look", "--cases", "16"), r"gemm 用时 +3\d\d")
+        page = (self.dir / "opt.md").read_text(); self.assertIn("提交 1：权重只读一遍", page); self.assertIn("开工：差距分析", page)
+        self.assertRegex(page.split("差距的变化")[1], r"\| 16 \| 7\d\d → 4\d\d \| 300 \| 4\d% → 7\d%（78%） \| \d+ → 0 \|")  # what has become of the first gap, with the final code
+        self.assertIn("去掉 nosum", (self.dir / "history.md").read_text())
 
     def test_scan(self):
         self.mf("start"); out = self.mf("scan", "1", "3", "x", "--cases", "16"); self.assertRegex(out, r"16 +\d+ +-4\d\.\d%\* +\+4\d\.\d% +失败"); self.assertIn("x 在 16 上失败", out)
@@ -211,7 +213,7 @@ class Keep(Toy):
         (self.dir / "session-state/chat").mkdir(parents=True); (self.dir / "session-state/chat/events.jsonl").write_text('{"data": {"selectedModel": "m", "reasoningEffort": "max"}}\n')
         fake = self.dir / "copilot"; fake.write_text(FAKE.format(python=sys.executable, here=str(self.dir), mf=str(HOME / "bin/mf"))); fake.chmod(0o755); (self.dir / "plan").write_text("\n".join(plan) + "\n")
         self.env = {"COPILOT_HOME": str(self.dir), "COPILOT_AGENT_SESSION_ID": "chat", "MF_COPILOT": str(fake), "MF_SILENT": "3"}; os.environ.update(self.env); self.addCleanup(lambda: [os.environ.pop(k, None) for k in self.env if k != "MF_COPILOT"])
-        self.assertIn("没有动静", self.mf("keep")); end = time.time() + 60; page = self.dir / "report.md"
+        self.assertIn("没有动静", self.mf("keep")); end = time.time() + 60; page = self.dir / "history.md"
         while time.time() < end and not (page.exists() and until in page.read_text()):
             time.sleep(0.3)
         text = page.read_text(); self.assertIn(until, text); return text, (self.dir / "launches").read_text().splitlines()
@@ -230,7 +232,7 @@ class Keep(Toy):
         self.mf("note", "--ask", "先问的"); self.mf("note", "--settled", "先问的不用了"); self.mf("note", "--ask", "两条队列：建议做，快 2%")
         out = self.mf("status"); self.assertIn("- 权重只读一遍", out); self.assertIn("- 两条队列：建议做", out); self.assertNotIn("- 先问的", out)
         say("提交 1：权重只读一遍（-40%）"); say("【决定】两条队列：建议做，快 2%"); self.assertNotIn("还没告诉用户", self.mf("status"))
-        page = (self.dir / "report.md").read_text(); self.assertIn("**打算**", page); self.assertIn("| 权重只读一遍 | 16 -4", page)
+        page = (self.dir / "opt.md").read_text(); self.assertIn("优化方向：权重读了两遍", page); self.assertRegex(page, r"第 \d+ 节：两条队列")
 
     def test_takes_over_until_done(self):
         """Silence, a launch that hangs, two without a network, one that works, one that finishes: then nobody is launched any more."""
@@ -259,7 +261,7 @@ class Keep(Toy):
             [os.environ.pop(k, None) if v is None else os.environ.update({k: v}) for k, v in old.items()]
 
     def test_waits_for_the_user(self):
-        self.mf("note", "--ask", "4 行用哪条路径"); page = self.dir / "report.md"; self.assertIn("等你决定", page.read_text()); self.mf("note", "--settled", "用 decode"); self.assertNotIn("等你决定", page.read_text())
+        self.mf("note", "--ask", "4 行用哪条路径"); page = self.dir / "opt.md"; self.assertIn("节：4 行用哪条路径", page.read_text()); self.mf("note", "--settled", "用 decode"); self.assertIn("**等你定**：没有", page.read_text())
 
 
 if __name__ == "__main__":

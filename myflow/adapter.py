@@ -183,6 +183,17 @@ class _Rank:
             at[k].append((p[0], self._us(a, p[1]), self._us(a, p[2])))
         return [(at[k][0][0], st.median(x[1] for x in at[k]), st.median(x[2] for x in at[k])) for k in range(count)]
 
+    def look(self, calls):
+        """Of every call, when each launch ends, us from the start of the call, and last the call itself."""
+        marks, names = [], []
+
+        def watch(launch, name):
+            out = launch(); now.append(self._mark()); names.append(name or ""); return out
+        for i in range(calls):
+            names.clear(); self.a.between(); now = [self._mark()]; self._watched(watch, i); now.append(self._mark()); marks.append(now)
+        self._sync()
+        return {"names": names, "ends": [[round(self._us(m[0], x), 1) for x in m[1:]] for m in marks[calls // 4 :]]}
+
     # ---- calls and clocks
     def _call(self, i):
         self.a.between(); self.a.call(i)

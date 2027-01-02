@@ -1,9 +1,9 @@
-"""What mf prints and keeps for people: the table of all cases, a comparison, where to look next, and report.md with everything so far."""
-import time, unicodedata
+"""What mf prints and keeps for people: the table of all cases, a comparison, where to look next; opt.md, all reports to the user, and history.md, every command."""
+import re, time, unicodedata
 
 from .method import ENOUGH, PARTS
 
-WORDS = ("note", "plan", "ask", "settled", "keep")  # entries that say something and take no time
+WORDS = ("note", "plan", "ask", "tell", "settled", "result", "keep")  # entries that say something and take no time
 WORTH = 0.03  # of a call: what removing something has to save before it is worth a larger change
 
 
@@ -120,12 +120,18 @@ def spent(log):
 
 
 def now(log):
-    """What a reader wants first: what is being done, what waits for his decision, and what is planned."""
-    at = lambda e: time.strftime("%m-%d %H:%M", time.localtime(e["began"])); last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
-    ask = [e for e in log[max((i for i, e in enumerate(log) if e["do"] == "settled"), default=0):] if e["do"] == "ask"]; plan = next((e for e in reversed(log) if e["do"] == "plan"), None)
-    full = lambda e, pad="": e["idea"].replace("\n", "  \n" + pad)  # its lines stay lines in Markdown
-    return (([f"**现在**（{at(last)}）：{full(last)}", ""] if last else []) + (["**等你决定**（不回就按建议做能撤回的部分）", "", *(f"- （{at(e)}）{full(e, '  ')}" for e in ask), ""] if ask else [])
-            + ([f"**打算**（{at(plan)}）：{full(plan)}", ""] if plan else []))
+    """For whoever goes on with the work: what is being done, and what waits for the user's decision."""
+    last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
+    return ([f"**现在**（{at(last['began'])}）：{last['idea']}", ""] if last else []) + (["**等用户定**", "", *(f"- {e['idea'].splitlines()[0]}" for e in waiting(log)), ""] if waiting(log) else [])
+
+
+def waiting(log):
+    """The questions since the last decision."""
+    return [e for e in log[max((i for i, e in enumerate(log) if e["do"] == "settled"), default=0):] if e["do"] == "ask"]
+
+
+def at(t):
+    return time.strftime("%m-%d %H:%M", time.localtime(t))
 
 
 def moved(ship):
@@ -134,17 +140,70 @@ def moved(ship):
     return "，".join(f"{c} {x:+.1%}" for x, c in d[:3] if abs(x) >= 0.01) or "持平"
 
 
-def report(task, state, log):
-    """report.md: the one page to read, open beside the chat. What is new comes first."""
-    ships = [e for e in reversed(log) if e["do"] == "ship" and e.get("commit")]; last = next((e for e in reversed(log) if e["do"] == "final" and "table" in e), None)
-    out = [f"# {task.goal}", "", *now(log)]
-    if ships:
-        out += [f"## 提交（{len(ships)} 次，新的在前）", "", "| 时间 | 做了什么 | 变化最大的 |", "|---|---|---|",
-                *(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['ended']))} | {e['card'].splitlines()[0]} | {moved(e)} |" for e in ships), ""]
-    if last:
-        out += ["## 和最初的基线比", "", "```", last["table"], "```", ""]
-    for e in ships:
-        out += [f"### 卡片 {e['commit'][:10]}", "", "```", e["card"], "```", ""]
-    if state.get("table"):
-        out += ["## 差距", "", "```", table(state["table"]), "```", "", advice(state["table"]), ""]
-    return "\n".join(out + ["## 过程", "", spent(log), "", history(log), ""])
+# ---- opt.md: a report has a number and never changes; new ones come last
+def shown(task, cases):
+    """The cases that a report shows: those the task names, else the powers of two. history.md has all."""
+    return [c for c in task.show if c in cases] or [c for c in cases if (n := re.search(r"\d+$", c)) and int(n[0]) & (int(n[0]) - 1) == 0] or list(cases)
+
+
+def lines(rows):
+    return ["| " + " | ".join(rows[0]) + " |", "|---|" + "---:|" * (len(rows[0]) - 1), *("| " + " | ".join(r) + " |" for r in rows[1:]), ""]
+
+
+def gaps(task, new, was=None):
+    """Where the time goes beyond what the machine allows; was: and what has become of that."""
+    us, share = "{:.0f}".format, "{:.0%}".format
+
+    def both(old, x, f):
+        return f(x) if old is None or f(old) == f(x) else f"{f(old)} → {f(x)}"
+    rows = [["尺寸", "实测 us", "最快能到", "达成率（线）", *PARTS.values()]]
+    for c in shown(task, new):
+        g, o = new[c], (was or {}).get(c, {})
+        rows.append([c, both(o.get("call"), g["call"], us), us(g["ref"]), f"{both(o.get('reached'), g['reached'], share)}（{ENOUGH[g['limit']]:.0%}）", *(both(o["parts"][k] if o else None, g["parts"][k], us) for k in PARTS)])
+    return lines(rows)
+
+
+def sections(task, log):
+    """[(when, title, lines)] of every report."""
+    out, first, ships, full = [], None, 0, lambda e: ["  \n".join(e["idea"].splitlines()[1:]), ""]  # its lines stay lines in Markdown
+    for i, e in enumerate(log):
+        title = e.get("idea", "").split("\n")[0]
+        if e["do"] == "start" and e.get("gaps"):
+            out.append((e["ended"], "差距重测" if first else "开工：差距分析", [f"能改：{'、'.join(task.scope)}。" + (f"不能做：{task.avoid}。" if task.avoid else ""), "",
+                        "“最快能到”按必需的字节、FLOPs 和链路，用本机实测的上限算；括号里是好代码目前能到的线。后三列是多花的时间（us），加起来等于实测减去最快能到；小的负数是估算误差。", "",
+                        *gaps(task, e["gaps"]), *("  \n".join(advice(e["gaps"]).splitlines()[:-1]), "")])); first = first or e["gaps"]
+        elif e["do"] == "plan":
+            out.append((e["ended"], f"优化方向：{title}", full(e)))
+        elif e["do"] == "ship" and e.get("card"):
+            ships += 1; body = "\n".join(x for x in e["card"].splitlines()[1:] if not re.match(r"(Co-authored|Signed-off)-by:", x)).strip()
+            short = re.sub(r"^(\[[^]]*] *)+", "", title); out.append((e["ended"], f"提交 {ships}：{short}（{moved(e)}）", [f"`{e['commit'][:10]}`", "", "```", body, "```", ""]))
+        elif e["do"] in ("ask", "tell", "settled", "result"):
+            out.append((e["ended"], {"ask": "请你定：", "tell": "请你知道：", "settled": "你定了：", "result": "结论："}[e["do"]] + title, full(e)))
+        elif e["do"] == "final" and e.get("results"):
+            r = e["results"]; own = [c for c in r if r[c][4] is not None]; kept = [r[c][2] for c in r if r[c][4] is None]
+            body = lines([["尺寸", "最初 us", "现在", "变化", "达成率"], *([c, f"{r[c][0]:.0f}", f"{r[c][1]:.0f}", f"{r[c][2]:+.1%}", f"{r[c][4]:.0%}"] for c in shown(task, own or r))])
+            body += [f"两次启动的平均，共 {len(r)} 个尺寸，全部的在 history.md。" + (f"守着的其他模型 {len(kept)} 个尺寸：{min(kept):+.1%} ～ {max(kept):+.1%}。" if kept else "")
+                     + next((f"仓库自己的测试：{t['found']}。" for t in log[i:] if t["do"] == "tests"), ""), ""]
+            out.append((e["ended"], "结果", body + (["**差距的变化**（最初 → 现在）", "", *gaps(task, e["gaps"], first)] if e.get("gaps") else [])))
+    return out
+
+
+def document(task, log):
+    """opt.md. Only its top changes: what is being done, what waits for the user, the list of the reports."""
+    told = sections(task, log); open_ = [e["idea"].split("\n")[0] for e in waiting(log)]; number = {t: n for n, (_, t, _) in enumerate(told, 1)}; last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
+    out = [f"# {task.goal}", "", "mf 自动写：新的汇报加在最后，写过的不改，只有这一页开头会更新。每次测量的流水账在 [history.md](history.md)，不用看。", ""]
+    out += [f"**现在**（{at(last['began'])}）：{last['idea']}", ""] if last else []
+    out += ["**等你定**", "", *(f"- 第 {number['请你定：' + q]} 节：{q}" for q in open_), ""] if open_ else ["**等你定**：没有", ""]
+    out += ["| 节 | 时间 | 汇报 |", "|---:|---|---|", *(f"| {n} | {at(t)} | {title} |" for n, (t, title, _) in enumerate(told, 1)), ""]
+    for n, (t, title, body) in enumerate(told, 1):
+        out += [f"## {n}. {title}", "", *body]
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def ledger(task, state, log):
+    """history.md: every command, and the tables with all cases."""
+    out = [f"# 流水账：{task.goal}", "", spent(log), "", history(log), ""]
+    for e in log:
+        for title, text in (("差距", e.get("gaps") and table(e["gaps"])), ("和最初的基线比", e.get("table"))):
+            out += [f"## {at(e['ended'])} {title}，全部尺寸", "", "```", text, "```", ""] if text else []
+    return "\n".join(out)

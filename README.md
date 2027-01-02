@@ -19,8 +19,8 @@
 |---|---|
 | 开头 | 说一句话：目标、能改什么、不能碰什么 |
 | 新算子 | 看一页方案（做法、上限、测试用例），同意或改 |
-| 中途 | 想看时看钉在输入框旁边的 `report.md`：现在在做什么、等你决定什么、每次提交的卡片。要你决定的回一句；随时可以插话 |
-| 最后 | 看一页报告，同意推送 |
+| 中途 | 想看时看钉在输入框旁边的 `opt.md`。要你定的回一句；随时可以插话 |
+| 最后 | 看结果、差距的变化和下一步方向，同意推送 |
 
 完整流程只有一份，人和 agent 看同一份：[skills/myflow/SKILL.md](skills/myflow/SKILL.md)。
 
@@ -28,13 +28,26 @@
 ```
 mf start [--plan]                  记下基线，扫全部 case；--plan：还没有代码，只算参考时间
 mf run "试什么，为什么" [--try a b] [--remove c d] [--cases x,y]
+mf scan 设置1 设置2 … --cases x y   代码里现成的数字（路径表的一行、tile）各是多少最好，不用重启
+mf look --cases x                  一个尺寸的里面：每张卡的时间线、慢的调用慢在哪、寄存器和溢出
 mf ship 卡片.md                    提交 mf run 测过的这份代码，不再重测
-mf final [--push]                  收尾：全部 case 和最初的基线比，再跑仓库自己的测试；都过了才推送
+mf final [--push]                  收尾：全部 case 和最初的基线比，用最终代码重测差距，再跑仓库自己的测试；都过了才推送
 mf status                          现在在做什么、等你决定什么、差距、时间花在哪
-mf note "…" [--plan | --ask | --settled]  记一行；--plan：差在哪、打算；--ask：等你决定的事；--settled：你定了什么
+mf note "…" [--plan | --ask | --tell | --result | --settled]
+                                   记一行流水账；带选项的是给你的汇报，写进 opt.md
 mf keep [--stop]                   聊天没动静了，由服务器上的另一个会话接着做；--stop：把活接回来
 ```
-任务目录里放 `task.json` 和 `adapter.py`（写法见 [docs/adapter.md](docs/adapter.md)，例子 [examples/toy](examples/toy)）。`report.md` 自动更新，是你要看的那一页：现在在做什么、等你决定什么、差距、每次提交的卡片、全过程和用时。
+任务目录里放 `task.json` 和 `adapter.py`（写法见 [docs/adapter.md](docs/adapter.md)，例子 [examples/toy](examples/toy)）。
+
+## 每个任务有哪些文件
+| 文件 | 给谁看 | 写什么 |
+|---|---|---|
+| `opt.md` | **你，只看它** | 全部汇报，自动写，每份一节，只追加：开工（差距分析、从差距得出的优化方向）、每次提交、请你定的、意外、结果（和最初比、差距的变化）、结论和下一步方向。开头一页是现在在做什么、等你定什么、目录 |
+| 提交信息 | 看代码的人 | 和 `opt.md` 里那张卡片一样：改前、改后、先读哪里、代价、数字 |
+| `history.md` | agent | 每次测量的流水账，全部尺寸的表 |
+| `task.json`、`adapter.py` | agent | 目标、范围、尺寸；怎么建、怎么调用被测代码 |
+
+被优化的仓库里只有代码和测试，不放文档。新算子的方案也写在 `opt.md` 里。
 
 ## 诊断表怎么看
 ```
@@ -82,6 +95,7 @@ case  受限于  实测 us  参考  达成率   线  多做的功  GEMM 慢  GEM
 | [myflow/keep.py](myflow/keep.py) | 聊天没动静时谁来接着做 |
 | [myflow/bench.py](myflow/bench.py) | 起各版本的进程，轮流测 |
 | [myflow/adapter.py](myflow/adapter.py) | 被测进程这一侧：计时、计数器、输出摘要 |
+| [myflow/inside.py](myflow/inside.py)、[fence.py](myflow/fence.py) | 看一个尺寸的里面；让越界读写立刻报错 |
 | [myflow/gpus.py](myflow/gpus.py)、[repo.py](myflow/repo.py)、[report.py](myflow/report.py)、[peak.py](myflow/peak.py) | 占卡、git、打印、测本机上限 |
 | [docs/](docs) | 测试用例、代码写法、差距分析；带宽、算力两份优化清单；适配脚本 |
 | [knowledge/](knowledge) | 以前踩过的坑，每张卡片一条 |

@@ -421,6 +421,11 @@ def final(task, a):
         raise Stop("还没有提交过，没有可比的")
     if hand(task, 1)[0]:
         raise Stop(f"{at_hand(task, 1)}。先提交，或者用 mf line 1 --new 存成补丁：收尾测的、跑仓库测试的都是提交了的代码")
+    for n, d in list(task.lines().items())[1:]:
+        if hand(task, n)[0]:
+            print(f"没有算进来：{at_hand(task, n)}。不要了就 mf line {n} --new，存成补丁")
+        else:
+            git(task.main, "worktree", "remove", "--force", d)
     counters(task); print("每个尺寸测两遍，第二遍重启进程、换个启动顺序：", flush=True)
 
     def job(task, lease, cases):
@@ -437,11 +442,6 @@ def final(task, a):
     task.add(do="final", began=began, ended=time.time(), found="；".join(f"{c} {d:+.1%}" for c, d in both.items()), table=report.cells(rows), results=results, gaps=gaps)
     print("\n" + report.cells(rows))
     tested(task)
-    for n, d in list(task.lines().items())[1:]:
-        if hand(task, n)[0]:
-            print(f"没有算进来：{at_hand(task, n)}。不要了就 mf line {n} --new，存成补丁")
-        else:
-            git(task.main, "worktree", "remove", "--force", d)
     if slow or wrong:
         raise Stop((f"输出错：{'、'.join(wrong)}。" if wrong else "") + (f"比最初慢的 case：{'、'.join(slow)}。查清是哪次提交（切到那次提交，mf run 这些 case），补回来，或者把代价报告给用户。" if slow else ""))
     if a.push:

@@ -122,6 +122,6 @@ case  受限于  实测 us  参考  达成率   线  多做的功  GEMM 慢  GEM
 | [knowledge/](knowledge) | 以前踩过的坑，每张卡片一条 |
 | [opt_myflow.md](opt_myflow.md) | myflow 自己的优化目标和过程，只追加 |
 
-测试：`python3 tests/test_mf.py`（不需要 GPU，几个一起跑，约 1 分钟）。
+测试：`python3 tests/test_mf.py`（不需要 GPU，几个一起跑，约 1.5 分钟）。
 
 `main` 分支是完整版（多 agent、网页、复核、归档）；lite 去掉了这些，两者的任务目录不通用。

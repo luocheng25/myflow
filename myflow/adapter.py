@@ -288,5 +288,7 @@ def serve(cls):
             out.write("MF " + json.dumps({"ok": True, "is": getattr(rank, do)(**job)}) + "\n")
         except BaseException:  # noqa: BLE001 - mf decides
             out.write("MF " + json.dumps({"ok": False, "error": traceback.format_exc()}) + "\n")
+    if "MF_TRACED" in os.environ and not a.rank:
+        sys.exit(0)  # the profiler writes what it has when the process ends by itself
     os._exit(0)  # no teardown: a hanging peer must not keep the GPU
 

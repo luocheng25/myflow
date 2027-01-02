@@ -17,13 +17,14 @@ class Failure(Exception):
 
 
 class Version:
-    """The processes of one version of the code: `tree` first on PYTHONPATH, MF_ARM = its arm (none for the old version); env: more variables for them."""
+    """The processes of one version of the code: `tree` first on PYTHONPATH, MF_ARM = its arm (none for the old version); under: a profiler that the first
+    process runs under; env: more variables for them."""
 
-    def __init__(self, name, tree, task, gpus, counters, arm="", **env):
+    def __init__(self, name, tree, task, gpus, counters, arm="", under="", **env):
         self.name, self.task, self.log, self.dead, self.up = name, task, Path(task.logs) / f"{name}.log", "", False
         self.world, self.lines, self.procs = len(gpus), queue.Queue(), []
         self.store = tempfile.mktemp(prefix="mf-", suffix=".store")  # where the processes find each other: a port could be taken before they get it
-        env = {**os.environ, "MF_WORLD": str(self.world), "MF_STORE": self.store, "MF_CACHE": str(Path(task.state) / f"cache{task.place}" / name), "MF_ARM": arm, **env}
+        env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "MF_WORLD": str(self.world), "MF_STORE": self.store, "MF_CACHE": str(Path(task.state) / f"cache{task.place}" / name), "MF_ARM": arm, **env}
         if not arm:
             del env["MF_ARM"]
         first = f". {task.env} >/dev/null && " if task.env else ""
@@ -31,7 +32,7 @@ class Version:
         count = f"export MF_COUNTERS={counters} LD_PRELOAD={counters}:$LD_PRELOAD && " if counters else ""  # on one GPU: they all do the same work
         log = open(self.log, "ab")
         for rank in range(self.world):
-            p = subprocess.Popen(["bash", "-c", f"{first}{after}{'' if rank else count}exec {task.python} {task.adapter}"], cwd=tree, env={**env, "MF_RANK": str(rank)}, stdin=subprocess.PIPE,
+            p = subprocess.Popen(["bash", "-c", f"{first}{after}{'' if rank else count}exec {'' if rank else under}{task.python} {task.adapter}"], cwd=tree, env={**env, "MF_RANK": str(rank)}, stdin=subprocess.PIPE,
                                  stdout=subprocess.PIPE, stderr=log, text=True, start_new_session=True)
             threading.Thread(target=self._read, args=(rank, p), daemon=True).start()
             self.procs.append(p)
@@ -84,7 +85,7 @@ class Version:
         text = self.log.read_text(errors="replace").splitlines() if self.log.exists() else []
         return "\n".join(x[:300] for x in [*[x for x in text[:-lines] if "Memory Fault Error" in x][:1], *text[-lines:]])
 
-    def close(self, now=False):
+    def close(self, now=False, patience=20):
         for p in self.procs:
             if not now:
                 try:
@@ -93,7 +94,7 @@ class Version:
                     pass
         for p in self.procs:
             try:
-                p.wait(0 if now else 20)
+                p.wait(0 if now else patience)
             except subprocess.TimeoutExpired:
                 try:
                     os.killpg(p.pid, signal.SIGKILL)

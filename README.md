@@ -25,12 +25,24 @@
 
 完整流程只有一份，人和 agent 看同一份：[skills/myflow/SKILL.md](skills/myflow/SKILL.md)。
 
+## 五个 skill
+第一个是主流程，其余四个它走到那一步才读；每个也能单独用，把链接发给 agent 就行。
+
+| skill | 什么时候用 | 单独用的说法 |
+|---|---|---|
+| [myflow](skills/myflow/SKILL.md) | 优化一个 kernel，或写一个新算子 | 上面那句 |
+| [myflow-review](skills/myflow-review/SKILL.md) | 大改、改同步和通信之后，推送之前 | 「按 <链接> 审查 <仓库> 的 <提交或 PR>」 |
+| [myflow-explain](skills/myflow-explain/SKILL.md) | 看不懂一段代码，要伪代码和图（[样例](examples/explain.md)） | 「按 <链接> 讲一下 <哪个 kernel>」 |
+| [myflow-perf-anomaly](skills/myflow-perf-anomaly/SKILL.md) | 数字太好、不稳、对不上 | 「按 <链接> 查一下为什么 <现象>」 |
+| [myflow-learn](skills/myflow-learn/SKILL.md) | 查以前踩过的坑；收尾时记新的 | 「按 <链接> 记一下：<这次的教训>」 |
+
 ## 命令（agent 用的，你不用运行）
 ```
 mf start [--plan]                  记下基线，扫全部 case；--plan：还没有代码，只算参考时间
 mf run "试什么，为什么" [--try a b] [--remove c d] [--cases x,y]
 mf scan 设置1 设置2 … --cases x y   代码里现成的数字（路径表的一行、tile）各是多少最好，不用重启
-mf look --cases x                  一个尺寸的里面：每张卡的时间线、慢的调用慢在哪、寄存器和溢出
+mf look --cases x [--kernel 名字]  一个尺寸的里面：每张卡的时间线、慢的调用慢在哪、寄存器和溢出；
+                                   --kernel：一个 kernel 的指令跟踪，乘加忙多少、时间停在哪些指令上
 mf ship 卡片.md                    提交 mf run 测过的这份代码，不再重测
 mf line 2 [--new]                  再开一条线，同时做另一个方向：给一个单独的代码目录；上面几个命令加 --line 2 就是指它。
                                    --new：手上的改动存成补丁，从最新提交重新开始
@@ -116,7 +128,8 @@ case  受限于  实测 us  参考  达成率   线  多做的功  GEMM 慢  GEM
 | [myflow/keep.py](myflow/keep.py) | 聊天没动静时谁来接着做 |
 | [myflow/bench.py](myflow/bench.py) | 起各版本的进程，轮流测 |
 | [myflow/adapter.py](myflow/adapter.py) | 被测进程这一侧：计时、计数器、输出摘要 |
-| [myflow/inside.py](myflow/inside.py)、[fence.py](myflow/fence.py) | 看一个尺寸的里面；让越界读写立刻报错 |
+| [myflow/inside.py](myflow/inside.py)、[fence.py](myflow/fence.py) | 看一个尺寸、一个 kernel 的里面；让越界读写立刻报错 |
+| [myflow/cards.py](myflow/cards.py) | 查经验卡的格式，重写索引 |
 | [myflow/gpus.py](myflow/gpus.py)、[repo.py](myflow/repo.py)、[report.py](myflow/report.py)、[peak.py](myflow/peak.py) | 占卡、git、打印、测本机上限 |
 | [docs/](docs) | 测试用例、代码写法、差距分析；带宽、算力两份优化清单；适配脚本 |
 | [knowledge/](knowledge) | 以前踩过的坑，每张卡片一条 |

@@ -274,11 +274,19 @@ def scan(task, a):
 
 
 def look(task, a):
-    """One case from inside, with the code as it is."""
+    """One case from inside, with the code as it is; or one of its kernels, instruction by instruction."""
     base, commit = taken(task, "mf look"); readable(task.repo, base, commit)
 
     def job(task, lease, cases):
-        tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); v = bench.Version("new", tree, task, lease.gpus, None); store = task.state / f"cache{task.place}/new/rank0"
+        tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); store = task.state / f"cache{task.place}/new/rank0"
+        if a.kernel:
+            v = bench.Version("new", tree, task, lease.gpus, None, under=inside.tracing(a.kernel, lease.gpus[0], task.logs / "trace"), MF_TRACED="1")
+            try:
+                v.start(); v.ask("case", case=cases[0])
+            finally:
+                v.close(patience=300)
+            return print(f"{cases[0]}，{inside.traced(task.logs / 'trace')}\n")
+        v = bench.Version("new", tree, task, lease.gpus, None)
         try:
             v.start()
             for case in cases:
@@ -636,6 +644,7 @@ def main():
     p.add_argument("--cases", **cases); line_of(p)
     p = sub.add_parser("scan", help="代码里现成的数字（表里的一行、tile、常量）各是多少最好：同一组进程里切换，不用重启"); p.add_argument("settings", nargs="+", metavar="设置", help="adapter 的 setting() 认得的写法"); p.add_argument("--cases", **cases); line_of(p)
     p = sub.add_parser("look", help="一个 case 的里面：每张卡每个 kernel 何时结束，慢的调用慢在哪，寄存器和溢出"); p.add_argument("--cases", **cases); line_of(p)
+    p.add_argument("--kernel", metavar="名字", help="抓这个 kernel 的指令跟踪：乘加忙多少，等显存、barrier、别的指令各占多少。写编译后的名字，可以只写一段")
     p = sub.add_parser("ship", help="提交 mf run 测过的这份代码，不再重测"); p.add_argument("card", help="卡片文件，它就是提交信息"); line_of(p)
     p = sub.add_parser("line", help="再开一条线，同时做另一个方向：单独的代码目录，在最新的提交上；再运行一次就接到别的线的新提交上"); p.add_argument("number", type=int, help="第几条，2 起；1 是仓库本身"); p.add_argument("--new", action="store_true", help="手上的改动存成补丁，从最新的提交重新开始")
     p = sub.add_parser("final", help="收尾：全部 case，全部提交加起来和最初的基线比，再跑仓库的测试"); p.add_argument("--push", action="store_true", help="都过了就推送，用户同意以后用")

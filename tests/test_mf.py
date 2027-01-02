@@ -1,12 +1,12 @@
 """python3 tests/test_mf.py: the method, then every command on the toy, no GPU needed; every test in a process of its own, several at once. One of them:
 python3 -m unittest tests.test_mf.Toy.test_lines"""
-import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
+import concurrent.futures, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 
 HOME = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HOME))
-from myflow import cli, gpus, method  # noqa: E402
+from myflow import cards, cli, gpus, inside, method  # noqa: E402
 
 CARD = """权重只读一遍
 改前  gemm(读 2 遍权重); sum
@@ -73,6 +73,33 @@ class Share(unittest.TestCase):
                             self.assertEqual(rest.gpus, [0, 1])
                     with gpus.Lease(3, patience=-1) as again:
                         self.assertEqual(again.gpus, [2, 3, 4])
+
+
+class Look(unittest.TestCase):
+    def test_instruction_trace(self):
+        """Two waves that take turns on one SIMD, as the profiler writes them: [time, kind, stall, duration, line of the code]."""
+        with tempfile.TemporaryDirectory() as d:
+            ui = Path(d) / "out/ui_output_agent_1_dispatch_30"; ui.mkdir(parents=True); mfma = "v_mfma_f32_16x16x32_fp8_fp8 v[0:3], v[4:5], v[6:7], v[0:3]"
+            (ui / "code.json").write_text(json.dumps({"code": [["; kernel"], [mfma], ["s_barrier"], ["buffer_load_dwordx4 v[0:3]"]]}))
+            for k, at in enumerate((0, 100)):
+                steps = [[at, 1, 0, 4, 1], [at + 20, 1, 12, 16, 1], [at + 40, 1, 36, 40, 2], [at + 80, 1, 0, 4, 3]]
+                (ui / f"se0_sm0_sl{k}_wv0.json").write_text(json.dumps({"wave": {"simd": 0, "slot": k, "begin": at, "end": at + 100, "instructions": steps}}))
+            said = inside.traced(d); self.assertIn("2 个 wave，平均 80 拍", said); self.assertRegex(said, r"barrier +1 +5\.0% +45\.0%"); self.assertRegex(said, r"s_barrier +2 +50\.0% +40")
+            self.assertIn("忙 43%", said)  # 4 x 16 cycles from 0 to 148
+        self.assertIn("没有抓到", inside.traced("/nowhere"))
+
+
+class Pages(unittest.TestCase):
+    def test_cards(self):
+        """Every card has its head, and the index is the one that cards.py writes."""
+        have = {p: cards.head(p) for p in sorted((HOME / "knowledge/cards").glob("*.md"))}; self.assertEqual(list(cards.problems(have)), [])
+        self.assertEqual((HOME / "knowledge/INDEX.md").read_text(), cards.index(have))
+
+    def test_links(self):
+        """An agent reads page after page by their links."""
+        for page in [HOME / "README.md", *HOME.glob("skills/*/SKILL.md"), *HOME.glob("docs/*.md")]:
+            for link in re.findall(r"\]\(([^)#\s]+)", page.read_text()):
+                self.assertTrue(link.startswith("http") or (page.parent / link).exists(), f"{page}: {link}")
 
 
 class Bed(unittest.TestCase):
@@ -325,7 +352,7 @@ def one(name):
 
 
 if __name__ == "__main__":
-    names = [f"{c.__name__}.{t}" for c in (Method, Share, Toy, Keep) for t in unittest.defaultTestLoader.getTestCaseNames(c)]
+    names = [f"{c.__name__}.{t}" for c in (Method, Share, Look, Pages, Toy, Keep) for t in unittest.defaultTestLoader.getTestCaseNames(c)]
     with concurrent.futures.ThreadPoolExecutor(max(1, min(12, os.cpu_count() // 4))) as pool:
         bad = sum(map(bool, pool.map(one, names)))
     print(f"{len(names)} tests, {bad} failed"); sys.exit(bool(bad))

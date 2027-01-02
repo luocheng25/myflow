@@ -10,7 +10,7 @@
 6. 适当增加 prefetch，在 LDS 和寄存器够用的前提下减少等待内存的时间；
 7. 适当控制 prefetch 数目，使 workgroup 发出的 VMEM in-flight 数目不要过多（一般每 CU 最好不超过 48）；
 8. Down 每一小块的 epilogue 的 VALU 可以适当延迟，和 MFMA co-issue；
-9. 通过分析 ATT，观察遮盖效果；
+9. 通过分析 ATT，观察遮盖效果（`mf look --cases 尺寸 --kernel 编译后的名字`）；
 10. 参考例子（流水排布以及遮盖等技巧）：https://github.com/luocheng25/aiter/blob/luocheng/moe-a8w4-roofline/aiter/ops/flydsl/kernels/moe_gemm_2stage/gfx9_fp8/gemm2_8x1.py
     （aiter 仓库 `gfx9_fp8/gemm2_8x1.py`：`stage_end` / `priority`（s_setprio）分阶段、`vmem_wait_schedule` 显式 vmcnt、打包 VALU 穿插在 MFMA 之间、双槽权重流水）。
 11. WG 优先用大 tile（比如 256x256），计算 / 访存比更高；如果资源（VGPR / LDS）不够，再降低 tile。

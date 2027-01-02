@@ -1,9 +1,12 @@
-"""mf look, the inside of one case: every launch on every GPU, the calls that are slower than the others and where they lose their time, the registers of the kernels."""
-import glob, os, re, statistics as st, subprocess, tempfile, zlib
+"""mf look, the inside of one case: every launch on every GPU, the calls that are slower than the others and where they lose their time, the registers of the kernels;
+and of one kernel, every instruction of the waves on one CU."""
+import collections, glob, json, os, re, statistics as st, subprocess, tempfile, zlib
+from pathlib import Path
 
 from .report import cells
 
-LLVM = "/opt/rocm/llvm/bin/llvm-readelf"
+LLVM, ROCPROF = "/opt/rocm/llvm/bin/llvm-readelf", "/opt/rocm/bin/rocprofv3"
+KINDS = (("乘加", ("v_mfma",)), ("LDS", ("ds_",)), ("显存", ("buffer_", "global_", "flat_")), ("等数据", ("s_waitcnt",)), ("barrier", ("s_barrier",)), ("其他向量", ("v_",)))
 
 
 def launches(got):
@@ -54,3 +57,33 @@ def registers(store, names):
                 continue
             seen.add(name); rows.append([name, *(g(k) for k in ("vgpr_count", "sgpr_count", "vgpr_spill_count", "sgpr_spill_count", "group_segment_fixed_size", "private_segment_fixed_size"))])
     return cells(rows) if len(rows) > 1 else ""
+
+
+def tracing(kernel, gpu, folder):
+    """The profiler in front of a process: one launch of the kernel, once the calls follow each other."""
+    return (f"{ROCPROF} --att --att-gpu-index {gpu} --att-target-cu 1 --att-shader-engine-mask 0x1 --att-buffer-size {1 << 30} --kernel-include-regex '{kernel}' --kernel-iteration-range '[30]' "
+            f"-d {folder} -- ")
+
+
+def traced(folder):
+    """Where the waves of one CU spend their time: an instruction issues, or stalls until it can; and how busy the MFMA units are over the kernel's time."""
+    found = glob.glob(f"{folder}/**/ui_*", recursive=True)
+    if not found:
+        return "没有抓到：--kernel 要写编译后的名字，就是上面寄存器表里的那一列（可以只写一段）"
+    read = lambda f: json.loads(Path(f).read_text()); code = [x[0] for x in read(f"{found[0]}/code.json")["code"]]; waves = [read(f)["wave"] for f in glob.glob(f"{found[0]}/se*_*.json")]
+    waves = [w for w in waves if len(w["instructions"]) > max(len(x["instructions"]) for x in waves) / 2]  # a wave that finds no work ends at once
+    kind = lambda text: "认不出" if text.startswith(";") else next((k for k, starts in KINDS if text.startswith(starts)), "标量"); n, issue, stall, at, busy, whole = *(collections.Counter() for _ in range(4)), collections.defaultdict(list), 0
+    for w in waves:
+        steps = w["instructions"]; whole += steps[-1][0] - steps[0][0]
+        for (t, _, waits, takes, k), (after, *_) in zip(steps, [*steps[1:], [w["end"]]]):
+            n[kind(code[k])] += 1; issue[kind(code[k])] += takes - waits; stall[kind(code[k])] += waits; at[k] += after - t
+            if code[k].startswith("v_mfma"):
+                busy[w["simd"]].append((t + waits, 32 if "_32x32" in code[k] else 16))  # cycles that it keeps the unit
+    out = [f"{os.path.basename(found[0])}：一个计算单元上的 {len(waves)} 个 wave，平均 {whole / len(waves):.0f} 拍", "", cells([["指令", "每个 wave 几条", "发出占", "等待占"], *([k, f"{n[k] / len(waves):.0f}", f"{issue[k] / whole:.1%}", f"{stall[k] / whole:.1%}"] for k in sorted(n, key=lambda k: -issue[k] - stall[k]))])]
+    if busy:
+        every = [x for b in busy.values() for x in b]; first, last = min(t for t, _ in every), max(t + c for t, c in every); part = [0] * 20
+        for t, c in every:
+            part[(t - first) * 20 // (last - first)] += c
+        out += ["", f"乘加单元从第一条到最后一条乘加，忙 {sum(part) / len(busy) / (last - first):.0%}；分 20 段看（%）：{' '.join(f'{x / len(busy) * 20 / (last - first) * 100:.0f}' for x in part)}"]
+    out += ["", "停得最久的指令：", cells([["指令", "第几条", "占全部时间", "平均拍数"], *([code[k][:60], str(k), f"{v / whole:.1%}", f"{v / sum(1 for w in waves for x in w['instructions'] if x[4] == k):.0f}"] for k, v in at.most_common(9) if not code[k].startswith(";"))])]
+    return "\n".join(out)

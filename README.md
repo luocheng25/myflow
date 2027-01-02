@@ -47,7 +47,7 @@ mf keep [--stop]                   聊天没动静了，由服务器上的另一
 | `history.md` | agent | 每次测量的流水账，全部尺寸的表 |
 | `task.json`、`adapter.py` | agent | 目标、范围、尺寸；怎么建、怎么调用被测代码 |
 
-被优化的仓库里只有代码和测试，不放文档。新算子的方案也写在 `opt.md` 里。
+`opt.md` 长什么样见 [examples/opt.md](examples/opt.md)（toy 任务，agent 自动写的）。被优化的仓库里只有代码和测试，不放文档。新算子的方案也写在 `opt.md` 里。
 
 ## 诊断表怎么看
 ```

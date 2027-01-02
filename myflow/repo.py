@@ -37,6 +37,22 @@ def tree_at(repo, commit, path):
     return path
 
 
+def move(repo, new):
+    """Puts a working tree on another commit, with all that it has changed since the two parted on top, not committed. Returns the files where both changed the
+    same lines (marked in there), and a commit that keeps what there was."""
+    fork = git(repo, "merge-base", "HEAD", new); kept = git(repo, "commit-tree", git(repo, "rev-parse", f"{snapshot(repo, 'mf')}^{{tree}}"), "-p", fork, "-m", "mf: before it moved"); left = []
+    git(repo, "add", "-A"); git(repo, "reset", "-q", "--hard", new)  # added first: new files have to go as well
+    if changed(repo, fork, kept):
+        try:
+            git(repo, "cherry-pick", "-n", kept)
+        except RepoError:
+            left = git(repo, "diff", "--name-only", "--diff-filter=U").splitlines()
+            if not left:
+                raise
+        git(repo, "reset", "-q")
+    return left, kept
+
+
 def changed(repo, old, new):
     return [x for x in git(repo, "diff", "--name-only", old, new).splitlines() if x]
 

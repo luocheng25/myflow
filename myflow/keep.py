@@ -12,7 +12,7 @@ IDLE = 2  # launches in a row that leave nothing in the record: a person has to 
 
 TAKE_OVER = """你来接手一个没人看着的任务。原来的聊天已经 {silent} 分钟没有动静，用户不在。
 任务目录 {folder}，流程说明 {home}/skills/myflow/SKILL.md，命令 {home}/bin/mf -C {folder}。
-1. 先看 mf status、{folder}/opt.md（给用户的汇报）、{folder}/history.md 最后几条、被改仓库的 git status；手上没提交的改动先弄清楚再动，不要重复做过的。
+1. 先看 mf status（几条线各在哪个目录、手上改了什么）、{folder}/opt.md（给用户的汇报）、{folder}/history.md 最后几条、被改仓库的 git status；手上没提交的改动先弄清楚再动，不要重复做过的。
 2. 接着做下一项。每开始一项、每得出一个结论，用 mf note 记一行：做什么、为什么、接下来。这里是命令行，一轮结束就退出：要等的命令在前台等，不要结束这一轮。
 3. 需要用户决定的事不要做，用 mf note --ask 记下来（建议、依据、代价），先做别的。不推送。
 4. 清单做完了，或者只剩要用户决定的，用 mf note --result 写结论（做成了什么、数字、没做成的、下一步），然后运行 mf keep --stop。"""

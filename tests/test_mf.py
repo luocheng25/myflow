@@ -1,5 +1,6 @@
-"""python3 -m unittest -v tests/test_mf.py: the method, then every command on the toy, no GPU needed."""
-import json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
+"""python3 tests/test_mf.py: the method, then every command on the toy, no GPU needed; every test in a process of its own, several at once. One of them:
+python3 -m unittest tests.test_mf.Toy.test_lines"""
+import concurrent.futures, json, os, shutil, subprocess, sys, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -61,11 +62,22 @@ class Share(unittest.TestCase):
                 self.assertEqual((a.gpus, b.gpus), ([4, 5, 6, 7], [0, 1, 2, 3]))
                 with self.assertRaises(SystemExit):
                     gpus.Lease(1, patience=-1).__enter__()
-            with gpus.Lease(4, most=True) as c:
+            with gpus.Lease(4, parts=99) as c:
                 self.assertEqual(c.gpus, list(range(8)))
+            with gpus.Lease(3, parts=2) as whole:  # a command that measures in two groups: each goes back on its own, the two GPUs left over at once
+                first, second = whole.split()
+                with first:
+                    with second:
+                        self.assertEqual((first.gpus, second.gpus), ([5, 6, 7], [2, 3, 4]))
+                        with gpus.Lease(2, patience=-1) as rest:
+                            self.assertEqual(rest.gpus, [0, 1])
+                    with gpus.Lease(3, patience=-1) as again:
+                        self.assertEqual(again.gpus, [2, 3, 4])
 
 
-class Toy(unittest.TestCase):
+class Bed(unittest.TestCase):
+    """The toy in a repository of its own."""
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="mf-toy-")); self.repo = self.dir / "repo"; self.repo.mkdir()
         for f in ("adapter.py", "task.json"):
@@ -86,9 +98,11 @@ class Toy(unittest.TestCase):
         self.assertEqual(r.returncode, 0 if ok else 1, r.stdout + r.stderr)
         return r.stdout + r.stderr
 
-    def edit(self, old, new):
-        f = self.repo / "kernel.py"; s = f.read_text(); self.assertIn(old, s); f.write_text(s.replace(old, new))
+    def edit(self, old, new, line=1):
+        f = (self.repo if line == 1 else self.dir / f"line{line}") / "kernel.py"; s = f.read_text(); self.assertIn(old, s); f.write_text(s.replace(old, new))
 
+
+class Toy(Bed):
     def test_whole_flow(self):
         self.assertIn("参考 us", self.mf("start", "--plan"))
         out = self.mf("start"); self.assertIn("多做的功", out); self.assertIn("先看", out)
@@ -128,6 +142,34 @@ class Toy(unittest.TestCase):
         self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16"); slow = threading.Thread(target=self.mf, args=("scan", *"1345678")); slow.start(); time.sleep(2)
         self.mf("ship", str(self.dir / "card.md")); self.edit("launch(\"sum\", 100)", "launch(\"sum\", 50)"); self.assertRegex(self.mf("run", "求和减半", "--cases", "16"), r"new：.*快"); self.assertTrue(slow.is_alive()); slow.join()
         self.assertEqual(json.loads((self.dir / ".mf/state.json").read_text())["base"], self.git("rev-parse", "HEAD"))
+
+    def test_lines(self):
+        """Two directions at the same time. Their commits go one on top of the other, and none that was not measured as it is."""
+        card = str(self.dir / "card.md"); self.mf("start"); self.assertIn("最多 2 条线", self.mf("line", "3", ok=False)); self.assertIn("先 mf line 2", self.mf("run", "x", "--line", "2", ok=False))
+        self.assertIn("手上没有改动", self.mf("line", "2")); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.edit('"sum", 100', '"sum", 50', line=2)
+        other = threading.Thread(target=self.mf, args=("run", "求和减半", "--cases", "16", "--line", "2")); other.start(); self.assertIn("第 1 条线，改了 kernel.py", self.mf("run", "读一遍", "--cases", "16")); other.join()
+        self.mf("ship", card); self.assertIn("别的线先提交了", self.mf("ship", card, "--line", "2", ok=False))  # measured, but not on top of the other one
+        self.edit("import time", "import time  # by hand"); self.assertRegex(self.mf("run", "求和减半", "--cases", "16", "--line", "2"), r"new：3\d\d us.*快"); self.mf("note", "--line", "2", "在提交")
+        self.assertRegex(self.mf("status"), r"现在，第 2 条线.*在提交[\s\S]*第 2 条线：.*line2，最新的代码 \w+，手上改了 kernel.py"); self.mf("ship", card, "--line", "2")
+        code = (self.repo / "kernel.py").read_text(); self.assertEqual(self.git("rev-list", "--count", "HEAD"), "3"); self.assertEqual(self.git("rev-parse", "--abbrev-ref", "HEAD"), f"mf/{self.dir.name}")
+        [self.assertIn(x, code) for x in ("TIMES_READ = 1", '"sum", 50', "# by hand")]; self.assertEqual(self.git("diff", "--stat").count("|"), 1)  # what the first line had at hand is still at hand
+        # both change the same line
+        self.edit("  # by hand", ""); self.edit('"sum", 50', '"sum", 40'); self.edit('"sum", 50', '"sum", 30', line=2); self.mf("run", "再减", "--cases", "16"); self.mf("ship", card)
+        self.assertIn("有冲突：kernel.py", self.mf("run", "也减", "--line", "2", ok=False)); self.assertIn("<<<<<<<", (self.dir / "line2/kernel.py").read_text()); self.assertIn("语法错", self.mf("run", "也减", "--line", "2", ok=False))
+        self.assertIn("line2-1.patch", self.mf("line", "2", "--new")); self.assertIn('"sum", 40', (self.dir / "line2/kernel.py").read_text()); self.assertIn('"sum", 30', (self.dir / "line2-1.patch").read_text())
+        self.edit('"sum", 40', '"sum", 20', line=2); self.edit('"sum", 40', '"sum", 10'); self.mf("run", "线 2 先提交", "--cases", "16", "--line", "2"); self.assertIn("第 1 条线手上的改动和它冲突", self.mf("ship", card, "--line", "2"))
+        self.mf("line", "1", "--new"); self.assertEqual(self.git("status", "--porcelain"), ""); self.mf("final"); self.assertFalse((self.dir / "line2").exists())  # nothing at hand there: it goes
+
+    def test_groups(self):
+        """Two groups of GPUs share the cases of a command; the table keeps their order. Once one group has failed the other does not go on."""
+        with mock.patch.dict(os.environ, MF_GROUPS="2"):
+            d = json.loads((self.dir / "task.json").read_text()); (self.dir / "task.json").write_text(json.dumps({**d, "cases": ["16", "400", "17", "401"]})); self.assertIn("同时能测 2 条线", self.mf("start"))
+            self.assertEqual(list(json.loads((self.dir / ".mf/state.json").read_text())["table"]), ["16", "400", "17", "401"]); self.assertTrue(list((self.dir / ".mf/runs").glob("*start/group2/old.log")))
+            self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.mf("run", "读一遍", "--cases", "16,400,17"); self.assertTrue(list((self.dir / ".mf/runs").glob("*run/group2/new.log"))); self.mf("ship", str(self.dir / "card.md"))
+            self.assertRegex(self.mf("final"), r"401 +\d+ +\d+ +-2\d\.\d%"); self.mf("line", "2"); self.edit("TIMES_READ = 1", "TIMES_READ = 2"); self.edit("import time", "import time  # 2", line=2)
+            self.mf("run", "两条线各占一组", "--cases", "16,400", "--line", "2"); self.assertFalse(list(sorted((self.dir / ".mf/runs").glob("*run"))[-1].glob("group2")))
+            self.edit("    return [rows", "    if rows == 17: raise ValueError('boom')\n    return [rows"); self.git("commit", "-qam", "坏的"); self.mf("line", "2", "--new"); began = time.time()
+            self.assertIn("boom", self.mf("start", ok=False)); self.assertLess(time.time() - began, 15)
 
     def test_refusals(self):
         self.mf("start")
@@ -205,9 +247,8 @@ if do == "done": mf("note", "晨报：都做完了"); mf("keep", "--stop")
 """
 
 
-class Keep(Toy):
+class Keep(Bed):
     """Who goes on when the chat falls silent."""
-    test_whole_flow = test_refusals = test_failures_end_at_once = test_race = test_hang = test_guarded_case = test_fails_when_measured_again = test_left_over = test_seen_before_it_costs_anything = test_tests_that_hang = None
 
     def night(self, *plan, until):
         (self.dir / "session-state/chat").mkdir(parents=True); (self.dir / "session-state/chat/events.jsonl").write_text('{"data": {"selectedModel": "m", "reasoningEffort": "max"}}\n')
@@ -266,5 +307,13 @@ class Keep(Toy):
         self.mf("note", "--ask", "4 行用哪条路径"); page = self.dir / "opt.md"; self.assertIn("节：4 行用哪条路径", page.read_text()); self.mf("note", "--settled", "用 decode"); self.assertIn("**等你定**：没有", page.read_text())
 
 
+def one(name):
+    r = subprocess.run([sys.executable, "-m", "unittest", f"tests.test_mf.{name}"], cwd=HOME, capture_output=True, text=True); print("ok  " if not r.returncode else "FAIL", name, "" if not r.returncode else "\n" + r.stderr, flush=True)
+    return r.returncode
+
+
 if __name__ == "__main__":
-    unittest.main()
+    names = [f"{c.__name__}.{t}" for c in (Method, Share, Toy, Keep) for t in unittest.defaultTestLoader.getTestCaseNames(c)]
+    with concurrent.futures.ThreadPoolExecutor(max(1, min(12, os.cpu_count() // 4))) as pool:
+        bad = sum(map(bool, pool.map(one, names)))
+    print(f"{len(names)} tests, {bad} failed"); sys.exit(bool(bad))

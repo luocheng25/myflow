@@ -1,13 +1,14 @@
 """mf: start (where are we), run (is this change better, or: what is this part worth), scan (which of the numbers it has is best where), ship (commit what run has measured), final (every case against the first
-baseline), status, note (for whoever reads on), keep (who goes on when the chat falls silent)."""
-import argparse, contextlib, fcntl, json, os, random, re, signal, subprocess, sys, time
+baseline), line (one more direction at the same time), status, note (for whoever reads on), keep (who goes on when the chat falls silent)."""
+import argparse, contextlib, copy, fcntl, functools, json, os, random, re, signal, subprocess, sys, threading, time
 from pathlib import Path
 
 from . import bench, inside, keep, method, report
-from .gpus import Lease
-from .repo import RepoError, changed, git, outside, snapshot, tree_at, undefined
+from .gpus import Lease, groups
+from .repo import RepoError, changed, git, move, outside, snapshot, tree_at, undefined
 
 CARD_LINES = 20
+LINES = 4  # of work at the same time, and groups of GPUs for one command: more than that nobody can follow
 SAID = {"plan": "优化方向：从差距得出，每条针对哪一项、依据、估多少、改多大，按顺序", "ask": "要用户定的事：建议、依据、代价", "tell": "不用他定、但该知道的：换了做法、有取舍、意外", "idea": "他提的新思路，用他的原话", "settled": "他定了什么",
         "result": "结论：每个方向做成了没有、差距还剩什么、下一步"}
 TESTS = float(os.environ.get("MF_TESTS", 3600))  # s that the repository's own tests may take
@@ -23,7 +24,8 @@ class Stop(Exception):
 
 class Task:
     """task.json, and in .mf next to it: state.json, log.jsonl, runs/ (logs), trees/ (the versions), cache/ (compiled kernels); trees2/, cache2/ for a second
-    command at the same time."""
+    command, or a second group of GPUs, at the same time. line2/, line3/, ...: the working trees of the other lines of work; the first line is the repository
+    itself. All commits go one on top of the other on its branch."""
 
     def __init__(self, folder):
         self.folder = Path(folder).resolve(); path = self.folder / "task.json"
@@ -34,7 +36,7 @@ class Task:
             raise Stop(f"task.json 的字段不对：{'、'.join(sorted(wrong))}。必填 goal repo cases scope，可选 {'、'.join(k for k, v in FIELDS.items() if v is not None)}")
         for k, v in FIELDS.items():
             setattr(self, k, d.get(k, v))
-        self.repo = str((self.folder / self.repo).resolve()); self.adapter = str((self.folder / self.adapter).resolve()); self.env = self.env and str((self.folder / self.env).resolve())
+        self.line, self.main = 1, str((self.folder / self.repo).resolve()); self.repo = self.main; self.adapter = str((self.folder / self.adapter).resolve()); self.env = self.env and str((self.folder / self.env).resolve())
         self.state = self.folder / ".mf"
         (self.state / "runs").mkdir(parents=True, exist_ok=True); self.place = ""
         self.saved = json.loads(self._file("state.json").read_text()) if self._file("state.json").exists() else {}
@@ -51,19 +53,35 @@ class Task:
         new = f.with_suffix(f".{os.getpid()}"); new.write_text(json.dumps(self.saved, ensure_ascii=False, indent=1)); new.replace(f)
 
     @contextlib.contextmanager
-    def at_work(self, lease):
-        """The GPUs, and a place for the versions that no other command of this task uses."""
-        with lease:
-            for self.place in ("", *map(str, range(2, 9))):
-                with open(self._file(f"place{self.place}.lock"), "w") as f:
-                    try:
-                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    except BlockingIOError:
-                        continue
-                    for d in ("trees", "cache"):
-                        (self.state / f"{d}{self.place}").mkdir(exist_ok=True)
-                    yield lease
-                    return
+    def at_work(self):
+        """A place for the versions that nobody else of this task uses."""
+        for self.place in ("", *map(str, range(2, 17))):
+            with open(self._file(f"place{self.place}.lock"), "w") as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    continue
+                for d in ("trees", "cache"):
+                    (self.state / f"{d}{self.place}").mkdir(exist_ok=True)
+                yield
+                return
+
+    @contextlib.contextmanager
+    def committing(self):
+        """No other line commits meanwhile; what the last one has saved is read."""
+        with open(self._file("ship.lock"), "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX); self.saved = json.loads(self._file("state.json").read_text()) if self._file("state.json").exists() else {}
+            yield
+
+    def lines(self):
+        """{number of a line of work: its working tree}."""
+        return {1: self.main, **{k: str(d) for k in range(2, LINES + 1) if (d := self.folder / f"line{k}").exists()}}
+
+    def on(self, line):
+        """From now on this line of work is meant."""
+        if line not in self.lines():
+            raise Stop(f"没有第 {line} 条线：先 mf line {line}")
+        self.line, self.repo = line, self.lines()[line]
 
     def tree(self, name, commit):
         return tree_at(self.repo, commit, self.state / f"trees{self.place}" / name)
@@ -73,10 +91,11 @@ class Task:
         return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
 
     def add(self, **kw):
-        self.added = True
+        self.added = True; more = {"line": self.line} if self.line > 1 else {}
         with open(self._file("log.jsonl"), "a") as f:
-            f.write(json.dumps({**kw, "clock": {k: round(v, 1) for k, v in self.clock.items()}, "chat": os.environ.get("COPILOT_AGENT_SESSION_ID", "")}, ensure_ascii=False) + "\n")
-        log = self.log(); (self.folder / "opt.md").write_text(report.document(self, log)); (self.folder / "history.md").write_text(report.ledger(self, self.saved, log))
+            fcntl.flock(f, fcntl.LOCK_EX)  # one after the other: the pages are written from the whole log
+            f.write(json.dumps({**kw, **more, "clock": {k: round(v, 1) for k, v in self.clock.items()}, "chat": os.environ.get("COPILOT_AGENT_SESSION_ID", "")}, ensure_ascii=False) + "\n"); f.flush()
+            log = self.log(); (self.folder / "opt.md").write_text(report.document(self, log)); (self.folder / "history.md").write_text(report.ledger(self, self.saved, log))
 
     def told(self, kind, text):
         """The line for the chat; the whole report is the last one in opt.md."""
@@ -92,6 +111,49 @@ class Task:
         self.saved.setdefault("took", {})[do] = round(max(seconds, self.saved.get("took", {}).get(do, 0)), 1)
 
 
+class Share(list):
+    """The cases of one group of GPUs. Going through them ends when another group has failed."""
+
+    def __init__(self, cases, failed):
+        super().__init__(cases); self.failed = failed
+
+    def __iter__(self):
+        return (c for c in super().__iter__() if not self.failed)
+
+
+def spread(task, what, cases, job, most=LINES):
+    """job(task, lease, its cases) on every group of GPUs that is free, at most so many. Each gets a run of neighbours: they share their kernels, and every group has
+    to compile those it needs. The same ones every time: two groups of GPUs differ by up to 4 % in some sizes. They do not disturb each other."""
+    task.out, failed = folder(task, what), []
+
+    def work(k, lease):
+        mine = copy.copy(task); mine.logs = task.out / (f"group{k + 1}" if k else ""); mine.logs.mkdir(exist_ok=True)
+        try:
+            with lease, mine.at_work():
+                job(mine, lease, Share(cases[len(cases) * k // len(parts) : len(cases) * (k + 1) // len(parts)], failed))
+        except BaseException as e:  # noqa: BLE001 - also the end of waiting, and Ctrl-C: told below
+            failed.append(e)
+    with Lease(task.gpus, parts=min(most, len(cases))) as all_:
+        parts = all_.split(); others = [threading.Thread(target=work, args=x, daemon=True) for x in [*enumerate(parts)][1:]]
+        [t.start() for t in others]; work(0, parts[0]); [t.join() for t in others]
+    if failed:
+        raise failed[0]
+
+
+def free(task):
+    """The groups of GPUs a command of the loop may take: all, but one as long as several lines are at work, each needs one."""
+    return 1 if sum(bool(git(d, "status", "--porcelain")) for d in task.lines().values()) > 1 else LINES
+
+
+def aloud(say, lock=threading.RLock()):
+    """For what several groups of GPUs report: one after the other."""
+    @functools.wraps(say)
+    def one(*a):
+        with lock:
+            say(*a)
+    return one
+
+
 def start(task, a):
     if a.plan:
         return plan(task)
@@ -103,31 +165,34 @@ def start(task, a):
         branch = f"mf/{task.folder.name}"; git(repo, "switch", "-q", "-c", branch); print(f"在新分支 {branch} 上改")
     base = git(repo, "rev-parse", "HEAD")
     peak(task)
-    gaps, wrong = {}, []
+    gaps, wrong, cases, lib = {}, [], a.cases or task.cases, counters(task)
 
+    @aloud
     def say(case, r):
         gaps.update({case: r["gap"]["old"]} if "old" in r["gap"] else {}); launches(task, case, r)
         print(f"{case}  {r['us']:.0f} us，输出{'对' if r['right'] else '**错**'}（{r['word']}）{report.issued(r['us'], r['host'])}", flush=True)
         if not r["right"]:
             wrong.append(case)
-    with task.at_work(Lease(task.gpus)) as lease:
-        out = task.out = folder(task, "start"); old = bench.Version("old", task.tree("old", base), task, out, lease.gpus, counters(task))
+
+    def job(task, lease, cases):
+        old = bench.Version("old", task.tree("old", base), task, lease.gpus, lib)
         try:
-            bench.compare(task, lease, [old], a.cases or task.cases, right=("old",), split=("old",), say=say)
+            bench.compare(task, lease, [old], cases, right=("old",), split=("old",), say=say)
         finally:
             old.close()
+    spread(task, "start", cases, job); gaps = {c: gaps[c] for c in cases if c in gaps}
     if wrong:
         raise Stop(f"基线在 {'、'.join(wrong)} 上输出就是错的。先修对：错的基线没有可比性")
     table = gaps if not a.cases else {**task.saved.get("table", {}), **gaps}
     task.save(base=base, first=task.saved.get("first", base), table=table)
     task.add(do="start", began=began, ended=time.time(), found=f"{len(gaps)} 个 case，{sum(1 for g in gaps.values() if report.room(g))} 个没过线", **({} if a.cases else {"gaps": gaps}))
-    print("\n" + report.table(table) + "\n\n" + report.advice(table))
+    print("\n" + report.table(table) + "\n\n" + report.advice(table) + f"\n同时能测 {min(LINES, groups(task.gpus))} 条线：一次测量占 {task.gpus} 张卡。" * (groups(task.gpus) > 1))
 
 
 def plan(task):
     """The references before there is any code: what limits every case, and how fast it could be."""
     peak(task)
-    v = bench.Version("plan", str(task.folder), task, folder(task, "plan"), [None], None)
+    task.logs = folder(task, "plan"); v = bench.Version("plan", str(task.folder), task, [None], None)
     rows = [["case", "必需字节", "必需 FLOPs", "FLOP/B", "受限于", "参考 us"]]
     try:
         for case in task.cases:
@@ -143,8 +208,7 @@ def plan(task):
 
 
 def run(task, a):
-    began, repo, base = time.time(), task.repo, based(task)
-    commit = snapshot(repo, f"mf run: {a.idea}"); diff = git(repo, "diff", base, commit); arms = [*a.tries, *a.remove]
+    began, repo = time.time(), task.repo; base, commit = taken(task, f"mf run: {a.idea}"); diff = git(repo, "diff", base, commit); arms = [*a.tries, *a.remove]
     if not diff:
         raise Stop("和原版没有差别，没有可比的")
     if lost := [x for x in arms if not re.search(rf"['\"]{re.escape(x)}['\"]", diff)]:
@@ -153,29 +217,33 @@ def run(task, a):
         raise Stop("代码里有 MF_ARM 开关，但没有说要测哪个：mf run --try 名字 … 或 --remove 名字 …")
     readable(repo, base, commit); names = arms or ["new"]; tries = a.tries or ([] if arms else ["new"])
     cases = a.cases or report.focus(task.saved["table"]) or task.cases[-1:]
-    found = {}
+    found, lib = {}, counters(task)
+    if len(task.lines()) > 1:
+        print(f"第 {task.line} 条线，改了 {'、'.join(changed(repo, base, commit))}", flush=True)
 
+    @aloud
     def say(case, r):
         found[case] = {**r, "arms": {**found.get(case, r)["arms"], **r["arms"]}, "gap": {**r["gap"], **found.get(case, r)["gap"]}}; print(report.compared(case, r) + "\n", flush=True); launches(task, case, r)
-    with task.at_work(Lease(task.gpus)) as lease:
-        out, lib = folder(task, "run"), counters(task); task.out, new = out, task.tree("new", commit)
-        bench.share_kernels(task, ["old", *names])
-        versions = [bench.Version("old", task.tree("old", base), task, out, lease.gpus, lib)]
+
+    def job(task, lease, cases):
+        new = task.tree("new", commit); bench.share_kernels(task, ["old", *names])
+        versions = [bench.Version("old", task.tree("old", base), task, lease.gpus, lib)]
         fit = max(1, lease.queues()[1] // max(1, task.saved.get("queues", 1)) - 1)  # versions beside the old one that the GPUs have hardware queues for
         try:
             for k in range(0, len(names), fit):
-                versions[1:] = [bench.Version(n, new, task, out, lease.gpus, lib, arm=n if arms else "") for n in names[k : k + fit]]
+                versions[1:] = [bench.Version(n, new, task, lease.gpus, lib, arm=n if arms else "") for n in names[k : k + fit]]
                 bench.compare(task, lease, versions, cases, right=tries, split=["old", *tries] if not k else tries, steady=2 if tries == ["new"] else 0.5, say=say)
                 for v in versions[1:]:
                     v.close()
         finally:
             for v in versions:
                 v.close()
+    spread(task, "run", cases, job, free(task)); found = {c: found[c] for c in cases if c in found}
     task.save()
     task.add(do="run", idea=a.idea, began=began, ended=time.time(), commit=commit, base=base, tree=git(repo, "rev-parse", f"{commit}^{{tree}}") if tries == ["new"] else "", tries=tries, remove=a.remove, cases=found, found=brief(found, a.remove))
     if a.remove:
         print(f"移除后省不到 {report.WORTH:.0%} 的部分不值得为它写新 kernel 或改数据流。")
-    print(f"每个 kernel 从什么时候到什么时候、读了多少：{out}/launches.txt")
+    print(f"每个 kernel 从什么时候到什么时候、读了多少：{task.out}/launches.txt")
     won = {n: [c for c, r in found.items() if r["arms"].get(n, {}).get("verdict") == "快"] for n in tries}; lost = {n: [c for c, r in found.items() if r["arms"].get(n, {}).get("verdict") == "慢"] for n in tries}
     if best := next((n for n in tries if won[n] and not lost[n]), None):
         print(f"{'这个写法' if best == 'new' else best} 有收益、没有变慢的 case：先 mf ship，再做下一项。")
@@ -186,14 +254,17 @@ def run(task, a):
 
 def scan(task, a):
     """Which of the numbers the code already has - a row of its tables, a tile, a constant - is the best one where? The adapter's setting() switches them."""
-    began, found, letters = time.time(), {}, [chr(65 + k) for k in range(len(a.settings))]; commit = snapshot(task.repo, "mf scan"); readable(task.repo, based(task), commit); os.environ["MF_SCAN"] = "1"
+    began, found, cases, letters = time.time(), {}, a.cases or task.cases, [chr(65 + k) for k in range(len(a.settings))]; base, commit = taken(task, "mf scan"); readable(task.repo, base, commit)
     print("\n".join(f"{x}  {s}" for x, s in zip(letters, a.settings)) + "\n", flush=True)
 
+    @aloud
     def say(case, us):
         found[case] = us; print(report.scanned({case: us}, letters, head=len(found) == 1), flush=True)
-    with task.at_work(Lease(task.gpus)) as lease:
-        task.out, tree = folder(task, "scan"), task.tree("new", commit); bench.share_kernels(task, ["new"])
-        bench.scan(lambda: bench.Version("new", tree, task, task.out, lease.gpus, None), lease, a.settings, a.cases or task.cases, say)
+
+    def job(task, lease, cases):
+        tree = task.tree("new", commit); bench.share_kernels(task, ["new"])
+        bench.scan(lambda: bench.Version("new", tree, task, lease.gpus, None, MF_SCAN="1"), lease, a.settings, cases, say)
+    spread(task, "scan", cases, job, free(task)); found = {c: found[c] for c in cases if c in found}
     task.save(); best = {c: min((s for s in us if us[s]), key=us.get) for c, us in found.items()}
     task.add(do="scan", idea=f"{len(a.settings)} 种设置", began=began, ended=time.time(), found="；".join(f"{c} {s or '现在的'} {us[s] / us[''] - 1:+.1%}" for c, us in found.items() for s in [best[c]]))
     print("\n同一组进程里切换，差 1% 以上可信；没有查对错。改好表以后 mf run 确认。")
@@ -201,23 +272,33 @@ def scan(task, a):
 
 def look(task, a):
     """One case from inside, with the code as it is."""
-    commit = snapshot(task.repo, "mf look"); readable(task.repo, based(task), commit)
-    with task.at_work(Lease(task.gpus)) as lease:
-        tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); v = bench.Version("new", tree, task, folder(task, "look"), lease.gpus, None); store = task.state / f"cache{task.place}/new/rank0"
+    base, commit = taken(task, "mf look"); readable(task.repo, base, commit)
+
+    def job(task, lease, cases):
+        tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); v = bench.Version("new", tree, task, lease.gpus, None); store = task.state / f"cache{task.place}/new/rank0"
         try:
             v.start()
-            for case in a.cases or report.focus(task.saved["table"], 1) or task.cases[-1:]:
+            for case in cases:
                 us = v.ask("case", case=case)[0]["us"]; got = v.ask("look", calls=int(min(800, max(100, 0.4e6 / us))))
                 print("\n\n".join(x for x in (f"{case}：", inside.launches(got), inside.registers(store, got[0]["names"])) if x) + "\n", flush=True)
         finally:
             v.close()
-    task.save()
+    spread(task, "look", a.cases or report.focus(task.saved["table"], 1) or task.cases[-1:], job, 1); task.save()
 
 
 def ship(task, a):
     """Commits what mf run has measured: this very code. Nothing is measured again; every case is before the end, by mf final."""
-    began, repo, base = time.time(), task.repo, based(task)
     card = Path(a.card).read_text().strip(); check_card(card)
+    with task.committing():
+        _ship(task, card)
+
+
+def _ship(task, card):
+    began, repo, late = time.time(), task.repo, catch_up(task); base = based(task)
+    if late:
+        raise Stop("别的线先提交了，代码变了：受影响最大的 1–2 个尺寸再 mf run 一次，然后提交")
+    if task.line > 1 and (git(task.main, "rev-parse", "HEAD") != base or git(task.main, "rev-parse", "--abbrev-ref", "HEAD") == "HEAD"):
+        raise Stop(f"{task.main} 不在最新的提交 {base[:10]} 上（手动提交过，或者切走了）：先切回去，提交都落在那里的分支上")
     commit = snapshot(repo, "mf ship"); files = changed(repo, base, commit)
     if not files:
         raise Stop("和上一次提交没有差别")
@@ -233,7 +314,7 @@ def ship(task, a):
     for c, x in starts.items():  # several starts: their mean
         found[c] = {**x[-1], "arms": {"new": {**x[-1]["arms"]["new"], "diff": sum(map(loss, x)) / len(x) * x[-1]["us"]}}}
     if not found:
-        raise Stop("这份代码还没测过：先 mf run \"改了什么\" --cases 受影响的尺寸")
+        raise Stop("这份代码还没测过（接到别的线的提交上以后，也算没测过）：先 mf run \"改了什么\" --cases 受影响的尺寸")
     wrong = [c for c, x in starts.items() if any(failed(r) or not r["arms"]["new"]["right"] for r in x)]
     slow = [f"{c}（{sum(map(loss, x)) / len(x):+.1%}，{len(x)} 次启动）" for c, x in starts.items() if c not in wrong and sum(map(loss, x)) >= len(x) * SLOWER(x[0]["us"])]
     if wrong or slow:
@@ -243,9 +324,52 @@ def ship(task, a):
     body, tail = split_card(card); text = "\n\n".join(x for x in (body, numbers(found, before, table), tail) if x)
     git(repo, "commit", "-q", "-m", text)
     new = git(repo, "rev-parse", "HEAD")
+    try:
+        left = move(task.main, new)[0] if task.line > 1 else []
+    except RepoError:
+        git(repo, "reset", "-q", "--soft", base); raise  # not committed, then: the branch would not have it
     task.save(base=new, table=table)
     task.add(do="ship", idea=card.splitlines()[0], began=began, ended=time.time(), cases=found, card=text, commit=new, found=brief(found, ()))
-    print(f"已提交 {new[:10]}，它是新的原版。"); task.told("提交", f"{card.splitlines()[0]}（{report.moved({'cases': found})}）"); print("\n" + report.advice(table))
+    print(f"已提交 {new[:10]}，它是新的原版。" + (f"\n**第 1 条线手上的改动和它冲突**，先改好冲突标记：{'、'.join(left)}" if left else "第 1 条线的文件也更新了，手上的改动还在。" * (task.line > 1))); task.told("提交", f"{card.splitlines()[0]}（{report.moved({'cases': found})}）"); print("\n" + report.advice(table))
+
+
+def line(task, a):
+    """One more direction at the same time: a working tree of its own, on the newest commit. Called again, its changes go on top of what was committed since."""
+    n, fit, base = a.number, min(LINES, groups(task.gpus)), based(task); most = max(2, fit)  # where a measurement takes all GPUs, the next change can at least be written
+    if not 1 <= n <= most:
+        raise Stop(f"最多 {most} 条线：一次测量占 {task.gpus} 张卡，同时只能测 {fit} 个")
+    if n not in task.lines():
+        git(task.main, "worktree", "add", "-q", "-f", "--detach", str(task.folder / f"line{n}"), base)
+    task.on(n); kept = snapshot(task.repo, "mf line")
+    if a.new and changed(task.repo, "HEAD", kept):
+        patch = next(p for k in range(1, 999) if not (p := task.folder / f"line{n}-{k}.patch").exists()); git(task.repo, "diff", "--binary", f"--output={patch}", "HEAD", kept)
+        git(task.repo, "add", "-A"); git(task.repo, "reset", "-q", "--hard"); print(f"手上的改动存成了 {patch}")
+    catch_up(task); print(at_hand(task, n) + (f"\n在这个目录里改；mf run、scan、look、ship、note 都加 --line {n}" + "。一次测量占满了卡：要等别的线测完才轮到它，先写" * (fit < 2) if n > 1 else ""))
+
+
+def at_hand(task, n):
+    """What a line of work has changed and not committed."""
+    repo = task.lines()[n]; files = changed(repo, "HEAD", snapshot(repo, "mf")); at = git(repo, "rev-parse", "HEAD")
+    return f"第 {n} 条线：{repo}，{'最新' if at == based(task) else '别的线提交以前'}的代码 {at[:10]}，" + (f"手上改了 {'、'.join(files)}" if files else "手上没有改动")
+
+
+def taken(task, note):
+    """What this line of work is compared with, and what it has now, as a commit. Nobody else commits meanwhile: that changes the files of the first line."""
+    with task.committing():
+        catch_up(task)
+        return based(task), snapshot(task.repo, note)
+
+
+def catch_up(task):
+    """Another line has committed since this one began: what it has changed goes on top of that, before anything is measured. True if it did."""
+    new = based(task)
+    if task.line == 1 or git(task.repo, "rev-parse", "HEAD") == new:  # a commit by another line has moved the first one already
+        return False
+    left, kept = move(task.repo, new)
+    if left:
+        raise Stop(f"第 {task.line} 条线接到最新提交 {new[:10]} 上时有冲突：{'、'.join(left)}。改好冲突标记再来；接之前的样子在 {kept[:10]}")
+    print(f"第 {task.line} 条线接到了最新提交 {new[:10]} 上", flush=True)
+    return True
 
 
 def loss(r):
@@ -264,12 +388,12 @@ def failed(r):
 
 def every(task, lease, old, new, cases, into, names=("old", "new"), **kw):
     """Two commits against each other; names: which of them starts first."""
+    @aloud
     def say(case, r):
         into[case] = r; print(report.compared(case, r).splitlines()[1].replace("new", case, 1), flush=True); launches(task, case, r)
     trees = {"old": task.tree("old", old), "new": task.tree("new", new)}
-    task.out, lib = folder(task, "ship"), counters(task)
     bench.share_kernels(task, names)
-    versions = {n: bench.Version(n, trees[n], task, task.out, lease.gpus, lib) for n in names}
+    versions = {n: bench.Version(n, trees[n], task, lease.gpus, counters(task)) for n in names}
     try:
         for n in names:
             versions[n].start()
@@ -285,10 +409,12 @@ def final(task, a):
     began, now, found, again = time.time(), based(task), {}, {}; first = task.saved["first"]
     if now == first:
         raise Stop("还没有提交过，没有可比的")
-    with task.at_work(Lease(task.gpus)) as lease:
-        odd(task, lease, now)
-        every(task, lease, first, now, task.cases, found, right=("new",), steady=10, split=("new",))
-        print("重启进程，换个启动顺序再测一遍："); every(task, lease, first, now, task.cases, again, names=("new", "old"))
+    counters(task); print("每个尺寸测两遍，第二遍重启进程、换个启动顺序：", flush=True)
+
+    def job(task, lease, cases):
+        odd(task, lease, now, cases)
+        every(task, lease, first, now, cases, found, right=("new",), steady=10, split=("new",)); every(task, lease, first, now, cases, again, names=("new", "old"))
+    spread(task, "final", task.cases, job); found = {c: found[c] for c in task.cases if c in found}
     both = {c: (loss(found[c]) + loss(again.get(c, found[c]))) / 2 for c in found}
     apart = {c: abs(loss(found[c]) - loss(again.get(c, found[c]))) / 2 for c in found}
     rows = [["case", "最初 us", "现在", "变化", "两次启动差", "达成率"]] + [[c, f"{found[c]['us']:.0f}", f"{found[c]['us'] * (1 + d):.0f}", f"{d:+.1%}", f"±{apart[c]:.1%}", f"{method.reference(found[c]['need'], task.machine)[0] / (found[c]['us'] * (1 + d)):.0%}" if found[c]["need"] else "-"] for c, d in both.items()]
@@ -299,25 +425,29 @@ def final(task, a):
     task.add(do="final", began=began, ended=time.time(), found="；".join(f"{c} {d:+.1%}" for c, d in both.items()), table=report.cells(rows), results=results, gaps=gaps)
     print("\n" + report.cells(rows))
     tested(task)
+    for n, d in list(task.lines().items())[1:]:
+        if changed(d, "HEAD", snapshot(d, "mf")):
+            print(f"没有算进来：{at_hand(task, n)}。不要了就 mf line {n} --new，存成补丁")
+        else:
+            git(task.main, "worktree", "remove", "--force", d)
     if slow or wrong:
         raise Stop((f"输出错：{'、'.join(wrong)}。" if wrong else "") + (f"比最初慢的 case：{'、'.join(slow)}。查清是哪次提交（切到那次提交，mf run 这些 case），补回来，或者把代价报告给用户。" if slow else ""))
     if a.push:
         push(task)
 
 
-def odd(task, lease, commit):
+def odd(task, lease, commit, cases):
     """What measuring does not see: an access past a buffer, and a call that depends on the one before it. Every case twice, the second time in any order."""
-    out = folder(task, "odd"); tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); os.environ["MF_FENCE"] = "1"
-    v = bench.Version("new", tree, task, out, lease.gpus, None); del os.environ["MF_FENCE"]
+    tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); v = bench.Version("new", tree, task, lease.gpus, None, MF_FENCE="1")
     try:
         v.start()
-        for case in [*task.cases, *random.Random(0).sample(task.cases, len(task.cases))]:
+        for case in [*cases, *random.Random(0).sample(cases, len(cases))]:
             ok, word = bench.judged(v.ask("odd", case=case))
             if not ok:
                 raise Stop(f"{case}：{word}（缓冲贴着内存末尾放、换着尺寸跑）")
     finally:
         v.close()
-    print("缓冲贴着内存末尾放、换着尺寸跑：没有越界，输出都对")
+    print(f"缓冲贴着内存末尾放、换着尺寸跑，{len(cases)} 个尺寸：没有越界，输出都对", flush=True)
 
 
 def note(task, a):
@@ -357,7 +487,7 @@ def tested(task):
     if not task.tests:
         return
     began = time.time()
-    with Lease(task.gpus, most=True) as lease:
+    with Lease(task.gpus, parts=99) as lease:
         see = f"HIP_VISIBLE_DEVICES={','.join(map(str, lease.gpus))}" if task.gpus else ""
         p = subprocess.Popen(["bash", "-c", f"{f'. {task.env} && ' if task.env else ''}export PYTHONPATH={task.repo}:$PYTHONPATH {see} && {task.tests}"],
                              cwd=task.repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
@@ -377,7 +507,7 @@ def status(task, a):
     if not task.saved.get("table"):
         raise Stop("还没有开工：mf start")
     log = task.log(); saved = {}
-    print("\n".join(report.now(log)))
+    print("\n".join(report.now(task, log)) + ("\n".join(at_hand(task, n) for n in task.lines()) + "\n" if len(task.lines()) > 1 else ""))
     for e in log[max((i for i, e in enumerate(log) if e["do"] == "ship" and e.get("commit")), default=0):]:
         for case, r in e.get("cases", {}).items():
             for n in e.get("remove", ()):
@@ -480,6 +610,10 @@ def brief(found, removed):
     return "；".join(out)
 
 
+def line_of(p):
+    p.add_argument("--line", type=int, default=1, metavar="N", help="第几条线，不写就是第 1 条：仓库本身")
+
+
 def main():
     ap = argparse.ArgumentParser(prog="mf", description="GPU kernel 优化：找差距 → 估值 → 改 → 比 → 提交。说明见 README.md")
     ap.add_argument("-C", default=".", metavar="目录", help="任务目录（有 task.json 的那个），默认当前目录")
@@ -487,13 +621,14 @@ def main():
     p = sub.add_parser("start", help="记下基线，扫全部 case：离参考时间多远，差在哪里"); p.add_argument("--plan", action="store_true", help="只算参考时间，还没有代码时用"); p.add_argument("--cases", **cases)
     p = sub.add_parser("run", help="改动和原版比；或者去掉一部分，看它值多少"); p.add_argument("idea", help="一句话：试什么，为什么")
     p.add_argument("--try", dest="tries", nargs="+", default=[], metavar="名字", help="几个写法一起比，代码里用环境变量 MF_ARM 区分"); p.add_argument("--remove", nargs="+", default=[], metavar="名字", help="移除实验：只看时间，不查输出")
-    p.add_argument("--cases", **cases)
-    p = sub.add_parser("scan", help="代码里现成的数字（表里的一行、tile、常量）各是多少最好：同一组进程里切换，不用重启"); p.add_argument("settings", nargs="+", metavar="设置", help="adapter 的 setting() 认得的写法"); p.add_argument("--cases", **cases)
-    p = sub.add_parser("look", help="一个 case 的里面：每张卡每个 kernel 何时结束，慢的调用慢在哪，寄存器和溢出"); p.add_argument("--cases", **cases)
-    p = sub.add_parser("ship", help="提交 mf run 测过的这份代码，不再重测"); p.add_argument("card", help="卡片文件，它就是提交信息")
+    p.add_argument("--cases", **cases); line_of(p)
+    p = sub.add_parser("scan", help="代码里现成的数字（表里的一行、tile、常量）各是多少最好：同一组进程里切换，不用重启"); p.add_argument("settings", nargs="+", metavar="设置", help="adapter 的 setting() 认得的写法"); p.add_argument("--cases", **cases); line_of(p)
+    p = sub.add_parser("look", help="一个 case 的里面：每张卡每个 kernel 何时结束，慢的调用慢在哪，寄存器和溢出"); p.add_argument("--cases", **cases); line_of(p)
+    p = sub.add_parser("ship", help="提交 mf run 测过的这份代码，不再重测"); p.add_argument("card", help="卡片文件，它就是提交信息"); line_of(p)
+    p = sub.add_parser("line", help="再开一条线，同时做另一个方向：单独的代码目录，在最新的提交上；再运行一次就接到别的线的新提交上"); p.add_argument("number", type=int, help="第几条，2 起；1 是仓库本身"); p.add_argument("--new", action="store_true", help="手上的改动存成补丁，从最新的提交重新开始")
     p = sub.add_parser("final", help="收尾：全部 case，全部提交加起来和最初的基线比，再跑仓库的测试"); p.add_argument("--push", action="store_true", help="都过了就推送，用户同意以后用")
     sub.add_parser("status", help="现在的差距、移除实验、时间花在哪")
-    p = sub.add_parser("note", help="记一行给接手的人：在做什么、为什么、接下来。带选项的是给用户的汇报，第一行要能单独看懂"); p.add_argument("text", nargs="+")
+    p = sub.add_parser("note", help="记一行给接手的人：在做什么、为什么、接下来。带选项的是给用户的汇报，第一行要能单独看懂"); p.add_argument("text", nargs="+"); line_of(p)
     for k, text in SAID.items():
         p.add_argument(f"--{k}", action="store_true", help=text)
     p = sub.add_parser("keep", help="聊天没动静了（断网、关窗口、卡死），由服务器上的另一个会话接着做"); p.add_argument("--hours", type=float, default=14, help="管多久，默认 14 小时"); p.add_argument("--stop", action="store_true", help="把活接回来")
@@ -501,10 +636,11 @@ def main():
     a.cases = [c for part in getattr(a, "cases", None) or () for c in part if c]
     try:
         task = Task(a.C)
-        if a.do in ("start", "run", "scan", "look", "ship", "final") and keep.on_duty(task):
+        if a.do in ("start", "run", "scan", "look", "ship", "final", "line") and keep.on_duty(task):
             raise Stop("服务器上的另一个会话正在做这个任务。先把活接回来：mf keep --stop")
+        task.on(getattr(a, "line", 1))
         wait = keep.getting_ready() if a.do == "start" and not task.saved.get("ready") else None  # a new task: who goes on if the chat breaks off?
-        {"start": start, "run": run, "scan": scan, "look": look, "ship": ship, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
+        {"start": start, "run": run, "scan": scan, "look": look, "ship": ship, "line": line, "final": final, "status": status, "note": note, "keep": night}[a.do](task, a)
         if wait:
             wrong = wait(); task.save(ready=not wrong); print(f"\n{wrong}\n这句要告诉用户。" if wrong else "", end="\n" if wrong else "")
         if a.do != "keep" and (new := report.ideas(task.log())):

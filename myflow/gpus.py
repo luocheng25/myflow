@@ -1,5 +1,5 @@
 """One mf command at a time on a GPU, and never beside somebody else's job (also one in another container: the kernel driver lists every process)."""
-import fcntl, statistics as st, threading, time
+import fcntl, os, statistics as st, threading, time
 from pathlib import Path
 
 KFD = Path("/sys/class/kfd/kfd")
@@ -12,6 +12,11 @@ def _gpu_ids():
     nodes = sorted((KFD / "topology/nodes").glob("*"), key=lambda p: int(p.name)) if KFD.exists() else []
     ids = [(n / "gpu_id").read_text().strip() for n in nodes]
     return [x for x in ids if x != "0"]
+
+
+def groups(n):
+    """How many measurements of n GPUs fit on this machine at once; one on a machine without GPUs (MF_GROUPS: for the tests)."""
+    return len(_gpu_ids()) // n if n else int(os.environ.get("MF_GROUPS", 1))
 
 
 class Meter:
@@ -65,31 +70,38 @@ def _users():
 
 
 class Lease:
-    """with Lease(n) as l: l.gpus are n free GPUs (GPU 0 last), [None] on a machine without any; most: all that are free, at least n. Every GPU has a lock of
-    its own: two commands that need half of the GPUs each run side by side."""
+    """with Lease(n) as l: l.gpus are n free GPUs (GPU 0 last), [None] on a machine without any; parts=k: up to k times n, as many as are free. Every GPU has a
+    lock of its own: two commands that need half of the GPUs each run side by side."""
 
-    def __init__(self, n, say=print, patience=3600, most=False):
-        self.n, self.say, self.patience, self.most, self.ours, self.held = n, say, patience, most, set(), {}
+    def __init__(self, n, say=print, patience=3600, parts=1):
+        self.n, self.say, self.patience, self.parts, self.ours, self.held = n, say, patience, parts, set(), {}
 
     def __enter__(self):
-        if not self.n:
-            self.gpus = [None]; self.meter = Meter(self.gpus)
-            return self
-        until = time.time() + self.patience
-        while True:
+        until, told = time.time() + self.patience, False
+        while len(self.held) < self.n:
             with open(f"{LOCK}s.lock", "w") as turn:  # one chooses at a time
                 fcntl.flock(turn, fcntl.LOCK_EX); used = set().union(*_users().values()); self._take(used)
-            if len(self.held) >= self.n:
-                self.gpus = sorted(self.held); self.meter = Meter(self.gpus)
-                return self
-            busy = sorted(set(range(len(_gpu_ids()))) - set(self.held)); self._drop()
-            if time.time() > until:
-                raise SystemExit(f"等了 {self.patience // 60} 分钟，仍没有 {self.n} 张空闲的 GPU（被占用：{busy}）")
-            self.say(f"GPU {busy} 有任务在跑，等它结束……"); time.sleep(20)
+            if len(self.held) < self.n:
+                busy = sorted(set(range(len(_gpu_ids()))) - set(self.held)); self._drop()
+                if time.time() > until:
+                    raise SystemExit(f"等了 {self.patience // 60} 分钟，仍没有 {self.n} 张空闲的 GPU（被占用：{busy}）")
+                if not told:
+                    told = True; self.say(f"GPU {busy} 有任务在跑，等它结束……", flush=True)
+                time.sleep(3)
+        self.gpus = sorted(self.held) or [None]; self.meter = Meter(self.gpus)
+        return self
+
+    def split(self):
+        """The same GPUs as leases of n each, from the last GPU down; each is given back on its own, what is left over at once."""
+        cards, out = sorted(self.held, reverse=True), []
+        for k in range(len(cards) // self.n if self.n else min(self.parts, groups(0))):
+            out.append(Lease(self.n, self.say)); out[-1].held = {g: self.held.pop(g) for g in cards[k * self.n : (k + 1) * self.n]}
+        self._drop(); self.meter.on = False
+        return out
 
     def _take(self, used):
         for g in reversed(range(len(_gpu_ids()))):
-            if g not in used and (self.most or len(self.held) < self.n):
+            if g not in used and len(self.held) < self.n * self.parts:
                 f = open(f"{LOCK}{g}.lock", "w")
                 try:
                     fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); self.held[g] = f
@@ -114,8 +126,8 @@ class Lease:
         for p in self.ours:
             for q in (KFD / "proc" / p / "queues").glob("*"):
                 try:
-                    if (q / "type").read_text().strip() == "0":
-                        g = ids.index((q / "gpuid").read_text().strip()); count[g] = count.get(g, 0) + 1
+                    if (q / "type").read_text().strip() == "0" and (g := ids.index((q / "gpuid").read_text().strip())) in self.gpus:
+                        count[g] = count.get(g, 0) + 1
                 except (OSError, ValueError):
                     continue
         return max(count.values(), default=0), _limit()

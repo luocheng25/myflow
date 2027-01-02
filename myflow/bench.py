@@ -17,13 +17,13 @@ class Failure(Exception):
 
 
 class Version:
-    """The processes of one version of the code: `tree` first on PYTHONPATH, MF_ARM = its arm (none for the old version)."""
+    """The processes of one version of the code: `tree` first on PYTHONPATH, MF_ARM = its arm (none for the old version); env: more variables for them."""
 
-    def __init__(self, name, tree, task, run_dir, gpus, counters, arm=""):
-        self.name, self.task, self.log, self.dead, self.up = name, task, Path(run_dir) / f"{name}.log", "", False
+    def __init__(self, name, tree, task, gpus, counters, arm="", **env):
+        self.name, self.task, self.log, self.dead, self.up = name, task, Path(task.logs) / f"{name}.log", "", False
         self.world, self.lines, self.procs = len(gpus), queue.Queue(), []
         self.store = tempfile.mktemp(prefix="mf-", suffix=".store")  # where the processes find each other: a port could be taken before they get it
-        env = {**os.environ, "MF_WORLD": str(self.world), "MF_STORE": self.store, "MF_CACHE": str(Path(task.state) / f"cache{task.place}" / name), "MF_ARM": arm}
+        env = {**os.environ, "MF_WORLD": str(self.world), "MF_STORE": self.store, "MF_CACHE": str(Path(task.state) / f"cache{task.place}" / name), "MF_ARM": arm, **env}
         if not arm:
             del env["MF_ARM"]
         first = f". {task.env} >/dev/null && " if task.env else ""

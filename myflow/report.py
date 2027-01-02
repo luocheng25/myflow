@@ -103,7 +103,8 @@ def history(log):
     for e in log:
         if last is not None and e["began"] - last > 60:
             out.append(f"| | *（{clock(e['began'] - last)}：读代码、想、写）* | | |")
-        out.append(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['began']))} | {e['do']}{'：' + e['idea'].replace(chr(10), ' / ') if e.get('idea') else ''} | {e.get('found', '')} | {clock(e['ended'] - e['began']) if e['do'] not in WORDS else ''} |")
+        which = f"（线 {e['line']}）" if "line" in e else ""
+        out.append(f"| {time.strftime('%m-%d %H:%M', time.localtime(e['began']))} | {e['do']}{which}{'：' + e['idea'].replace(chr(10), ' / ') if e.get('idea') else ''} | {e.get('found', '')} | {clock(e['ended'] - e['began']) if e['do'] not in WORDS else ''} |")
         last = e["ended"]
     return "\n".join(["| 时间 | 做了什么 | 结果 | 用时 |", "|---|---|---|---:|", *out])
 
@@ -112,17 +113,27 @@ def spent(log):
     log = [e for e in log if e["do"] not in WORDS]
     if not log:
         return "还没有运行过。"
-    mf = sum(e["ended"] - e["began"] for e in log); whole = log[-1]["ended"] - log[0]["began"]
-    by = {}
+    mf, end, by = 0, log[0]["began"], {}
+    for a, b in sorted((e["began"], e["ended"]) for e in log):  # several run at once
+        mf += max(0, b - max(a, end)); end = max(end, b)
     for e in log:
         by.setdefault(e["do"], []).append(e["ended"] - e["began"])
-    return (f"从开工到现在 {clock(whole)}：mf 运行 {clock(mf)}（" + "，".join(f"{k} {len(v)} 次 {clock(sum(v))}" for k, v in by.items()) + f"），其余 {clock(whole - mf)} 在读代码、想和写。")
+    whole = end - log[0]["began"]; each = sum(map(sum, by.values()))
+    return (f"从开工到现在 {clock(whole)}：mf 运行 {clock(mf)}" + f"，几个同时跑，合计 {clock(each)}" * (each > 1.05 * mf) + "（" + "，".join(f"{k} {len(v)} 次 {clock(sum(v))}" for k, v in by.items()) + f"），其余 {clock(whole - mf)} 在读代码、想和写。")
 
 
-def now(log):
+def doing(task, log):
+    """What every line of work is at: its last note."""
+    out, open_ = [], task.lines()
+    for n in open_:
+        last = next((e for e in reversed(log) if e["do"] in ("note", "keep") and e.get("line", 1) == n), None); which = f"，第 {n} 条线" if len(open_) > 1 else ""
+        out += [f"**现在{which}**（{at(last['began'])}）：{last['idea']}", ""] if last else []
+    return out
+
+
+def now(task, log):
     """For whoever goes on with the work: what is being done, and what waits for the user's decision."""
-    last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
-    return (([f"**现在**（{at(last['began'])}）：{last['idea']}", ""] if last else []) + (["**等用户定**", "", *(f"- {e['idea'].splitlines()[0]}" for e in waiting(log)), ""] if waiting(log) else [])
+    return (doing(task, log) + (["**等用户定**", "", *(f"- {e['idea'].splitlines()[0]}" for e in waiting(log)), ""] if waiting(log) else [])
             + (["**用户提的，还没估值、没排进方向**", "", *(f"- {e['idea'].splitlines()[0]}" for e in ideas(log)), ""] if ideas(log) else []))
 
 
@@ -196,9 +207,9 @@ def sections(task, log):
 
 def document(task, log):
     """opt.md. Only its top changes: what is being done, what waits for the user, the list of the reports."""
-    told = sections(task, log); open_ = [e["idea"].split("\n")[0] for e in waiting(log)]; number = {t: n for n, (_, t, _) in enumerate(told, 1)}; last = next((e for e in reversed(log) if e["do"] in ("note", "keep")), None)
+    told = sections(task, log); open_ = [e["idea"].split("\n")[0] for e in waiting(log)]; number = {t: n for n, (_, t, _) in enumerate(told, 1)}
     out = [f"# {task.goal}", "", "mf 自动写：新的汇报加在最后，写过的不改，只有这一页开头会更新。每次测量的流水账在 [history.md](history.md)，不用看。", ""]
-    out += [f"**现在**（{at(last['began'])}）：{last['idea']}", ""] if last else []
+    out += doing(task, log)
     out += ["**等你定**", "", *(f"- 第 {number['请你定：' + q]} 节：{q}" for q in open_), ""] if open_ else ["**等你定**：没有", ""]
     out += ["**你提的，还没估值、没排进方向**", "", *(f"- {e['idea'].splitlines()[0]}" for e in ideas(log)), ""] if ideas(log) else []
     out += ["| 节 | 时间 | 汇报 |", "|---:|---|---|", *(f"| {n} | {at(t)} | {title} |" for n, (t, title, _) in enumerate(told, 1)), ""]

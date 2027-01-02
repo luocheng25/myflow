@@ -132,7 +132,9 @@ class Toy(Bed):
         self.edit("1 + nowhere", "1 +"); self.assertIn("语法错", self.mf("scan", "1", ok=False)); self.assertLess(time.time() - began, 5)
 
     def test_left_over(self):
-        """A call that is wrong only behind one of another size: measuring calls the same size again and again and does not see it."""
+        """A call that is wrong only behind one of another size: measuring calls the same size again and again and does not see it. Two groups of GPUs with a
+        size each do."""
+        os.environ["MF_GROUPS"] = "2"; self.addCleanup(os.environ.pop, "MF_GROUPS")
         self.mf("start"); self.edit("TIMES_READ = 2", "TIMES_READ = 1"); self.edit("def layer(rows):", "last = [0]\n\n\ndef layer(rows):\n    other, last[0] = last[0] not in (0, rows), rows")
         self.edit("    return [rows * k for k", "    return [rows * k + other for k"); self.assertIn("输出对", self.mf("run", "换尺寸就错", "--cases", "16")); self.mf("ship", str(self.dir / "card.md"))
         self.assertIn("换着尺寸跑", self.mf("final", ok=False))
@@ -158,7 +160,15 @@ class Toy(Bed):
         self.assertIn("有冲突：kernel.py", self.mf("run", "也减", "--line", "2", ok=False)); self.assertIn("<<<<<<<", (self.dir / "line2/kernel.py").read_text()); self.assertIn("语法错", self.mf("run", "也减", "--line", "2", ok=False))
         self.assertIn("line2-1.patch", self.mf("line", "2", "--new")); self.assertIn('"sum", 40', (self.dir / "line2/kernel.py").read_text()); self.assertIn('"sum", 30', (self.dir / "line2-1.patch").read_text())
         self.edit('"sum", 40', '"sum", 20', line=2); self.edit('"sum", 40', '"sum", 10'); self.mf("run", "线 2 先提交", "--cases", "16", "--line", "2"); self.assertIn("第 1 条线手上的改动和它冲突", self.mf("ship", card, "--line", "2"))
-        self.mf("line", "1", "--new"); self.assertEqual(self.git("status", "--porcelain"), ""); self.mf("final"); self.assertFalse((self.dir / "line2").exists())  # nothing at hand there: it goes
+        self.assertIn("先提交，或者", self.mf("final", ok=False)); self.mf("line", "1", "--new"); self.assertEqual(self.git("status", "--porcelain"), "")
+        self.edit('"sum", 20', '"sum", 5', line=2); subprocess.run(["git", "-C", str(self.dir / "line2"), "commit", "-qam", "by hand"], check=True); self.assertRegex(self.mf("status"), r"第 2 条线：.*手上改了 kernel.py")
+        self.assertIn("没有算进来：第 2 条线", self.mf("final")); self.mf("line", "2", "--new"); self.assertIn('"sum", 5', (self.dir / "line2-2.patch").read_text()); self.mf("final"); self.assertFalse((self.dir / "line2").exists())  # nothing at hand: it goes
+
+    def test_start_while_another_line_commits(self):
+        """The baseline is not put back behind what was committed meanwhile."""
+        self.mf("start"); self.mf("line", "2"); self.edit("TIMES_READ = 2", "TIMES_READ = 1", line=2); self.mf("run", "读一遍", "--cases", "16", "--line", "2")
+        seen = []; slow = threading.Thread(target=lambda: seen.append(self.mf("start", ok=False))); slow.start(); time.sleep(1.5); self.mf("ship", str(self.dir / "card.md"), "--line", "2"); slow.join()
+        self.assertIn("有了新的提交", seen[0]); self.assertEqual(json.loads((self.dir / ".mf/state.json").read_text())["base"], self.git("rev-parse", "HEAD"))
 
     def test_groups(self):
         """Two groups of GPUs share the cases of a command; the table keeps their order. Once one group has failed the other does not go on."""
@@ -179,6 +189,8 @@ class Toy(Bed):
         self.assertIn("没有 typo 这个名字", self.mf("run", "拼错", "--remove", "typo", ok=False))
         (self.dir / "bad.md").write_text("只有标题\n"); self.assertIn("卡片缺", self.mf("ship", str(self.dir / "bad.md"), ok=False))
         self.assertIn("还没测过", self.mf("ship", str(self.dir / "card.md"), ok=False))
+        with open(self.dir / ".mf/log.jsonl", "a") as log:  # as a run leaves it that failed late: it does not stop a commit
+            log.write(json.dumps({"do": "run", "idea": "没有这个尺寸", "began": 0, "ended": 9, "found": "失败"}) + "\n")
         self.edit("rows * k", "rows * k + 1"); self.assertIn("输出错", self.mf("run", "算错", ok=False)); self.assertIn("输出错", self.mf("ship", str(self.dir / "card.md"), ok=False))
         self.edit("rows * k + 1", "rows * k"); self.edit("+ rows", "+ rows * (2 if rows > 100 else 1)"); self.mf("run", "16 快、400 慢")
         self.assertIn("变慢的 case：400", self.mf("ship", str(self.dir / "card.md"), ok=False))

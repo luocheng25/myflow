@@ -47,10 +47,11 @@ class Task:
 
     def save(self, **kw):
         """What this command has found out; the rest stays as another command may have saved it meanwhile."""
-        f, mine = self._file("state.json"), self.saved; now = json.loads(f.read_text()) if f.exists() else {}
-        took = {k: max(d.get("took", {}).get(k, 0) for d in (now, mine)) for k in {**now.get("took", {}), **mine.get("took", {})}}
-        self.saved = {**now, "took": took, "queues": max(now.get("queues", 0), mine.get("queues", 0)), **kw}
-        new = f.with_suffix(f".{os.getpid()}"); new.write_text(json.dumps(self.saved, ensure_ascii=False, indent=1)); new.replace(f)
+        with open(self._file("state.lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX); f, mine = self._file("state.json"), self.saved; now = json.loads(f.read_text()) if f.exists() else {}
+            took = {k: max(d.get("took", {}).get(k, 0) for d in (now, mine)) for k in {**now.get("took", {}), **mine.get("took", {})}}
+            self.saved = {**now, "took": took, "queues": max(now.get("queues", 0), mine.get("queues", 0)), **kw}
+            new = f.with_suffix(f".{os.getpid()}"); new.write_text(json.dumps(self.saved, ensure_ascii=False, indent=1)); new.replace(f)
 
     @contextlib.contextmanager
     def at_work(self):
@@ -70,7 +71,7 @@ class Task:
     def committing(self):
         """No other line commits meanwhile; what the last one has saved is read."""
         with open(self._file("ship.lock"), "w") as f:
-            fcntl.flock(f, fcntl.LOCK_EX); self.saved = json.loads(self._file("state.json").read_text()) if self._file("state.json").exists() else {}
+            fcntl.flock(f, fcntl.LOCK_EX); self.save()
             yield
 
     def lines(self):
@@ -142,7 +143,7 @@ def spread(task, what, cases, job, most=LINES):
 
 def free(task):
     """The groups of GPUs a command of the loop may take: all, but one as long as several lines are at work, each needs one."""
-    return 1 if sum(bool(git(d, "status", "--porcelain")) for d in task.lines().values()) > 1 else LINES
+    return 1 if sum(bool(hand(task, n)[0]) for n in task.lines()) > 1 else LINES
 
 
 def aloud(say, lock=threading.RLock()):
@@ -183,8 +184,10 @@ def start(task, a):
     spread(task, "start", cases, job); gaps = {c: gaps[c] for c in cases if c in gaps}
     if wrong:
         raise Stop(f"基线在 {'、'.join(wrong)} 上输出就是错的。先修对：错的基线没有可比性")
-    table = gaps if not a.cases else {**task.saved.get("table", {}), **gaps}
-    task.save(base=base, first=task.saved.get("first", base), table=table)
+    with task.committing():
+        if git(repo, "rev-parse", "HEAD") != base:
+            raise Stop("测的时候有了新的提交：再运行一次")
+        table = gaps if not a.cases else {**task.saved.get("table", {}), **gaps}; task.save(base=base, first=task.saved.get("first", base), table=table)
     task.add(do="start", began=began, ended=time.time(), found=f"{len(gaps)} 个 case，{sum(1 for g in gaps.values() if report.room(g))} 个没过线", **({} if a.cases else {"gaps": gaps}))
     print("\n" + report.table(table) + "\n\n" + report.advice(table) + f"\n同时能测 {min(LINES, groups(task.gpus))} 条线：一次测量占 {task.gpus} 张卡。" * (groups(task.gpus) > 1))
 
@@ -308,7 +311,7 @@ def _ship(task, card):
         raise Stop("代码里还有 MF_ARM 开关。只留下要提交的写法")
     tree, found, starts = git(repo, "rev-parse", f"{commit}^{{tree}}"), {}, {}
     for e in task.log():
-        if e["do"] == "run" and e["tree"] == tree and e["base"] == base:
+        if e["do"] == "run" and e.get("tree") == tree and e["base"] == base:
             for c, r in e["cases"].items():
                 starts.setdefault(c, []).append(r)
     for c, x in starts.items():  # several starts: their mean
@@ -338,19 +341,26 @@ def line(task, a):
     n, fit, base = a.number, min(LINES, groups(task.gpus)), based(task); most = max(2, fit)  # where a measurement takes all GPUs, the next change can at least be written
     if not 1 <= n <= most:
         raise Stop(f"最多 {most} 条线：一次测量占 {task.gpus} 张卡，同时只能测 {fit} 个")
-    if n not in task.lines():
-        git(task.main, "worktree", "add", "-q", "-f", "--detach", str(task.folder / f"line{n}"), base)
-    task.on(n); kept = snapshot(task.repo, "mf line")
-    if a.new and changed(task.repo, "HEAD", kept):
-        patch = next(p for k in range(1, 999) if not (p := task.folder / f"line{n}-{k}.patch").exists()); git(task.repo, "diff", "--binary", f"--output={patch}", "HEAD", kept)
-        git(task.repo, "add", "-A"); git(task.repo, "reset", "-q", "--hard"); print(f"手上的改动存成了 {patch}")
-    catch_up(task); print(at_hand(task, n) + (f"\n在这个目录里改；mf run、scan、look、ship、note 都加 --line {n}" + "。一次测量占满了卡：要等别的线测完才轮到它，先写" * (fit < 2) if n > 1 else ""))
+    with task.committing():
+        if n not in task.lines():
+            git(task.main, "worktree", "add", "-q", "-f", "--detach", str(task.folder / f"line{n}"), base)
+        task.on(n); files, fork, kept = hand(task, n)
+        if a.new and files:
+            patch = next(p for k in range(1, 999) if not (p := task.folder / f"line{n}-{k}.patch").exists()); git(task.repo, "diff", "--binary", f"--output={patch}", fork, kept)
+            git(task.repo, "add", "-A"); git(task.repo, "reset", "-q", "--hard", fork); print(f"手上的改动存成了 {patch}")
+        catch_up(task)
+    print(at_hand(task, n) + (f"\n在这个目录里改；mf run、scan、look、ship、note 都加 --line {n}" + "。一次测量占满了卡：要等别的线测完才轮到它，先写" * (fit < 2) if n > 1 else ""))
+
+
+def hand(task, n):
+    """What a line of work has that the branch has not, also committed by hand: the files, the commit it began from, and a commit with all of it."""
+    repo = task.lines()[n]; fork, kept = git(repo, "merge-base", "HEAD", based(task)), snapshot(repo, "mf")
+    return changed(repo, fork, kept), fork, kept
 
 
 def at_hand(task, n):
-    """What a line of work has changed and not committed."""
-    repo = task.lines()[n]; files = changed(repo, "HEAD", snapshot(repo, "mf")); at = git(repo, "rev-parse", "HEAD")
-    return f"第 {n} 条线：{repo}，{'最新' if at == based(task) else '别的线提交以前'}的代码 {at[:10]}，" + (f"手上改了 {'、'.join(files)}" if files else "手上没有改动")
+    files, fork, _ = hand(task, n)
+    return f"第 {n} 条线：{task.lines()[n]}，{'最新' if fork == based(task) else '别的线提交以前'}的代码 {fork[:10]}，" + (f"手上改了 {'、'.join(files)}" if files else "手上没有改动")
 
 
 def taken(task, note):
@@ -409,6 +419,8 @@ def final(task, a):
     began, now, found, again = time.time(), based(task), {}, {}; first = task.saved["first"]
     if now == first:
         raise Stop("还没有提交过，没有可比的")
+    if hand(task, 1)[0]:
+        raise Stop(f"{at_hand(task, 1)}。先提交，或者用 mf line 1 --new 存成补丁：收尾测的、跑仓库测试的都是提交了的代码")
     counters(task); print("每个尺寸测两遍，第二遍重启进程、换个启动顺序：", flush=True)
 
     def job(task, lease, cases):
@@ -426,7 +438,7 @@ def final(task, a):
     print("\n" + report.cells(rows))
     tested(task)
     for n, d in list(task.lines().items())[1:]:
-        if changed(d, "HEAD", snapshot(d, "mf")):
+        if hand(task, n)[0]:
             print(f"没有算进来：{at_hand(task, n)}。不要了就 mf line {n} --new，存成补丁")
         else:
             git(task.main, "worktree", "remove", "--force", d)
@@ -437,17 +449,17 @@ def final(task, a):
 
 
 def odd(task, lease, commit, cases):
-    """What measuring does not see: an access past a buffer, and a call that depends on the one before it. Every case twice, the second time in any order."""
+    """What measuring does not see: an access past a buffer, and a call that depends on the one before it. Its own cases, then all of them in any order."""
     tree = task.tree("new", commit); bench.share_kernels(task, ["new"]); v = bench.Version("new", tree, task, lease.gpus, None, MF_FENCE="1")
     try:
         v.start()
-        for case in [*cases, *random.Random(0).sample(cases, len(cases))]:
+        for case in [*cases, *random.Random(cases[0]).sample(task.cases, len(task.cases))]:
             ok, word = bench.judged(v.ask("odd", case=case))
             if not ok:
                 raise Stop(f"{case}：{word}（缓冲贴着内存末尾放、换着尺寸跑）")
     finally:
         v.close()
-    print(f"缓冲贴着内存末尾放、换着尺寸跑，{len(cases)} 个尺寸：没有越界，输出都对", flush=True)
+    print(f"缓冲贴着内存末尾放、换着尺寸跑，{len(task.cases)} 个尺寸：没有越界，输出都对", flush=True)
 
 
 def note(task, a):

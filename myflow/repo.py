@@ -38,18 +38,12 @@ def tree_at(repo, commit, path):
 
 
 def move(repo, new):
-    """Puts a working tree on another commit, with all that it has changed since the two parted on top, not committed. Returns the files where both changed the
-    same lines (marked in there), and a commit that keeps what there was."""
-    fork = git(repo, "merge-base", "HEAD", new); kept = git(repo, "commit-tree", git(repo, "rev-parse", f"{snapshot(repo, 'mf')}^{{tree}}"), "-p", fork, "-m", "mf: before it moved"); left = []
-    git(repo, "add", "-A"); git(repo, "reset", "-q", "--hard", new)  # added first: new files have to go as well
-    if changed(repo, fork, kept):
-        try:
-            git(repo, "cherry-pick", "-n", kept)
-        except RepoError:
-            left = git(repo, "diff", "--name-only", "--diff-filter=U").splitlines()
-            if not left:
-                raise
-        git(repo, "reset", "-q")
+    """Puts a working tree on another commit. What it has changed since the two parted stays there, not committed, merged where the other commit has changed the same
+    file. Returns the files where both changed the same lines (marked in there), and a commit that keeps how it was."""
+    kept, branch = snapshot(repo, "mf: before it moved"), git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    git(repo, "reset", "-q", git(repo, "merge-base", "HEAD", new))  # a commit made by hand is a change like the others
+    git(repo, "checkout", "-q", "-m", *(("--detach", new) if branch == "HEAD" else ("-B", branch, new)))
+    left = git(repo, "diff", "--name-only", "--diff-filter=U").splitlines(); git(repo, "reset", "-q")
     return left, kept
 
 
